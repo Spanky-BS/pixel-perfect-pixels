@@ -26,6 +26,8 @@ import {
 import { extraLabour, quotedLabour } from "@/lib/project-quote";
 import { SupplierSearch } from "@/components/job/SupplierSearch";
 import { addCatalogHitAsExtraMaterial } from "@/lib/suppliers/add-to-offer";
+import { parseVoiceTime } from "@/lib/voice-time";
+import { useDictation } from "@/components/job/useDictation";
 
 export function useTimeEntries(jobId: string) {
   return useQuery({
@@ -59,6 +61,8 @@ export function AusfuehrungWorkspace({
   const entries = times.data ?? [];
   const technician = defaultTechnician(settings.data);
   const [timeFor, setTimeFor] = useState<"day" | "extra" | null>(null);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [prefill, setPrefill] = useState<{ hours: string; note: string } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [actualQty, setActualQty] = useState<Record<string, string>>({});
 
@@ -143,6 +147,9 @@ export function AusfuehrungWorkspace({
       <section className="space-y-2">
         <Button className="h-14 w-full gap-2 text-base font-semibold" onClick={() => setTimeFor("day")}>
           <Plus className="h-5 w-5" /> Arbeitszeit erfassen
+        </Button>
+        <Button variant="outline" className="h-12 w-full gap-2 text-base" onClick={() => setVoiceOpen(true)}>
+          <Mic className="h-5 w-5" /> Per Sprache erfassen
         </Button>
         {!entries.length && <p className="text-sm text-muted-foreground">Noch keine Einsätze erfasst.</p>}
         {entries.length > 0 && (
@@ -244,12 +251,34 @@ export function AusfuehrungWorkspace({
         }}
       />
 
+      <Sheet open={voiceOpen} onOpenChange={setVoiceOpen}>
+        <SheetContent side="bottom" className="rounded-t-2xl">
+          <SheetHeader><SheetTitle>Arbeitszeit per Sprache</SheetTitle></SheetHeader>
+          <div className="p-4 pt-0">
+            <p className="mb-2 text-sm text-muted-foreground">Z. B. «6.5 Stunden, Vorwand montiert und Abwasser verlegt»</p>
+            {voiceOpen && (
+              <VoiceRecorder
+                onCancel={() => setVoiceOpen(false)}
+                onSave={async (_audio, transcript) => {
+                  const r = parseVoiceTime(transcript);
+                  if (r.hours == null) toast.info("Keine Stunden erkannt – bitte im Formular ergänzen");
+                  setPrefill({ hours: r.hours != null ? String(r.hours) : "8", note: r.note });
+                  setVoiceOpen(false);
+                  setTimeFor("day");
+                }}
+              />
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+
       {timeFor && (
         <TimeEntrySheet
           jobId={jobId}
           extra={timeFor === "extra"}
           technician={technician}
-          onClose={() => setTimeFor(null)}
+          initial={timeFor === "day" ? prefill : null}
+          onClose={() => { setTimeFor(null); setPrefill(null); }}
         />
       )}
     </div>
@@ -260,17 +289,20 @@ function TimeEntrySheet({
   jobId,
   extra,
   technician,
+  initial,
   onClose,
 }: {
   jobId: string;
   extra: boolean;
   technician: string;
+  initial?: { hours: string; note: string } | null;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
   const [description, setDescription] = useState("");
-  const [hours, setHours] = useState(extra ? "1" : "8");
-  const [note, setNote] = useState("");
+  const [hours, setHours] = useState(initial?.hours ?? (extra ? "1" : "8"));
+  const [note, setNote] = useState(initial?.note ?? "");
+  const dictation = useDictation((t) => setNote((n) => (n ? n + " " : "") + t));
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [tech, setTech] = useState(technician);
   const [saving, setSaving] = useState(false);
@@ -325,6 +357,11 @@ function TimeEntrySheet({
           </div>
           <Field label="Techniker"><Input className="h-12 text-base" value={tech} onChange={(e) => setTech(e.target.value)} /></Field>
           <Field label={extra ? "Notiz (optional)" : "Kurzer Rapport (optional)"}>
+            {dictation.supported && (
+              <button type="button" onClick={dictation.toggle} className={`mb-2 flex h-10 items-center gap-2 rounded-lg border px-3 text-sm font-medium ${dictation.active ? "border-destructive text-destructive" : "text-primary"}`}>
+                <Mic className="h-4 w-4" /> {dictation.active ? "Diktat stoppen" : "Diktieren"}
+              </button>
+            )}
             <Textarea className="min-h-20 text-base" value={note} onChange={(e) => setNote(e.target.value)} placeholder={extra ? "" : "z.B. Altes Bad demontiert, Vorwand gestellt"} />
           </Field>
           <Button className="h-12 w-full font-semibold" disabled={saving} onClick={() => void save()}>Speichern</Button>
