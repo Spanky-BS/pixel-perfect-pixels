@@ -79,3 +79,21 @@ export async function addCatalogHitAsExtraMaterial(jobId: string, hit: CatalogHi
   });
   if (error) throw error;
 }
+
+/** Service/Regie material: snapshot the live article and add it as a service material entry (VK = shop price + markup). */
+export async function addCatalogHitToService(jobId: string, hit: CatalogHit, markupPercent: number) {
+  const { uid, product } = await snapshotHit(hit);
+  const ek = Number(product.purchase_price ?? 0);
+  const { error } = await supabase.from("service_material_entries").insert({
+    user_id: uid,
+    job_id: jobId,
+    description: hit.productName,
+    quantity: 1,
+    unit: hit.priceUnit ?? "Stk",
+    purchase_price: ek,
+    sales_price: Math.round(ek * (1 + markupPercent / 100) * 100) / 100,
+    supplier: product.supplier_name,
+    supplier_article_no: hit.supplierArticleNumber,
+  });
+  if (error) throw error;
+}

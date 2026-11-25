@@ -22,7 +22,9 @@ import {
 import { Row } from "@/components/job/Kalkulation";
 import { ServiceReportAction } from "@/components/job/ServiceReport";
 import { address, customerName, displayServiceStatus, formatCHF, formatDate, servicePhotoCategory, signedUrls, uploadMedia, type Customer, type Job } from "@/lib/app";
-import { isTravelLabour, serviceBill } from "@/lib/service-billing";
+import { isTravelLabour, serviceBill, serviceInvoiceLines } from "@/lib/service-billing";
+import { InvoiceRow, useCustomerInvoices } from "@/components/job/Rechnung";
+import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
 import { cancelJob } from "@/lib/lifecycle";
 import { settingsQuery } from "@/lib/queries";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -261,42 +263,81 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
   const t = useServiceTotals(job.id);
-  const vatRate = Number(settings.data?.vat_rate ?? 8.1);
+  const invoices = useCustomerInvoices(job.id);
+  const [busy, setBusy] = useState(false);
+  const s = settings.data;
+  const vatRate = Number(s?.vat_rate ?? 8.1);
   const b = serviceBill(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? [], vatRate);
-  const status = displayServiceStatus(job.status);
-
-  async function markInvoiced() {
-    if (!confirm("Als verrechnet markieren und ins Archiv verschieben?")) return;
-    const { error } = await supabase.from("jobs").update({
-      status: "Verrechnet",
-      lifecycle_status: "completed",
-      completed_at: job.completed_at ?? new Date().toISOString(),
-    }).eq("id", job.id);
-    if (error) throw error;
+  const lines = serviceInvoiceLines(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? []);
+  const totals = invoiceTotals(sumLines(lines), vatRate, 0);
+  const inv = (invoices.data ?? []).find((i) => i.kind === "schluss" && i.status !== "storniert");
+  const outdated = !!inv && Math.abs(Number(inv.amount_due) - totals.amountDue) >= 0.01;
+  const iban = ibanStatus(s?.iban);
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["customer_invoices", job.id] });
     qc.invalidateQueries({ queryKey: ["job", job.id] });
     qc.invalidateQueries({ queryKey: ["jobs"] });
-    toast.success("Auftrag verrechnet – im Archiv");
+  };
+  const amounts = { lines: lines as never, net: totals.net, vat_rate: vatRate, vat: totals.vat, total: totals.total, akonto_deducted: 0, amount_due: totals.amountDue };
+
+  async function create() {
+    if (!lines.length) return toast.error("Noch keine Arbeit oder kein Material erfasst");
+    setBusy(true);
+    try {
+      const { data } = await supabase.from("customer_invoices").select("number");
+      const today = todayISO();
+      const { error } = await supabase.from("customer_invoices").insert({
+        job_id: job.id, kind: "schluss", title: job.title,
+        number: nextInvoiceNumber((data ?? []).map((r) => r.number), new Date().getFullYear()),
+        invoice_date: today, due_date: addDays(today, Number(s?.invoice_payment_days ?? 30)),
+        ...amounts,
+      });
+      if (error) throw error;
+      await supabase.from("jobs").update({ status: "Verrechnet", completed_at: job.completed_at ?? new Date().toISOString() }).eq("id", job.id);
+      toast.success("Rechnung erstellt");
+      refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Fehler");
+    } finally { setBusy(false); }
+  }
+  async function recalc() {
+    if (!inv || !confirm("Rechnung mit den aktuellen Positionen neu berechnen?")) return;
+    const { error } = await supabase.from("customer_invoices").update(amounts).eq("id", inv.id);
+    if (error) return toast.error(error.message);
+    toast.success("Rechnung aktualisiert");
+    refresh();
   }
 
   return (
     <section className="space-y-3 rounded-xl border bg-card p-4">
       <h2 className="section-title">Abrechnung</h2>
-      <p className="text-sm text-muted-foreground">Aus den erfassten Regie-Positionen (Ist-Werte). Kundenrechnung in Bexio folgt.</p>
+      <p className="text-sm text-muted-foreground">Aus den erfassten Regie-Positionen (Ist-Werte).</p>
       <Row label={`Arbeit (${b.workHours} h)`} value={formatCHF(b.workCHF)} />
       <Row label="Material" value={formatCHF(b.materialCHF)} />
       <Row label="Fahrzeugpauschale" value={formatCHF(b.vehicleCHF)} />
       <Row label="Zusatzkosten" value={formatCHF(b.extrasCHF)} />
       <div className="border-t pt-2">
-        <Row label="Zwischensumme" value={formatCHF(b.subtotal)} />
-        <Row label={`MWST ${vatRate}%`} value={formatCHF(b.vat)} />
-        <Row label="Total CHF" value={formatCHF(b.total)} bold />
+        <Row label="Zwischensumme" value={formatCHF(totals.net)} />
+        <Row label={`MWST ${vatRate}%`} value={formatCHF(totals.vat)} />
+        <Row label="Total CHF" value={formatCHF(totals.total)} bold />
       </div>
-      <button disabled className="flex h-12 w-full items-center justify-center gap-2 rounded-lg border font-semibold text-muted-foreground opacity-70">
-        <FileText className="h-4 w-4" /> Rechnung in Bexio erstellen
-      </button>
-      {(status === "Offen" || status === "Erledigt") && (
-        <Button variant="outline" className="h-12 w-full font-semibold" onClick={() => void markInvoiced().catch((e) => toast.error(e instanceof Error ? e.message : "Fehler"))}>
-          Als verrechnet markieren
+      {iban !== "ok" && (
+        <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
+          Ohne gültige IBAN wird kein QR-Einzahlungsschein angehängt. <Link to="/einstellungen" className="font-medium text-primary">IBAN erfassen</Link>
+        </p>
+      )}
+      {inv ? (
+        <div className="-mx-4 border-t">
+          <InvoiceRow inv={inv} job={job} onChange={refresh} />
+          {outdated && (
+            <div className="px-4 pb-1">
+              <Button variant="outline" className="h-11 w-full" onClick={() => void recalc()}>Positionen geändert – Rechnung neu berechnen</Button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <Button className="h-12 w-full font-semibold" disabled={busy} onClick={() => void create()}>
+          <FileText className="h-4 w-4" /> QR-Rechnung erstellen
         </Button>
       )}
     </section>

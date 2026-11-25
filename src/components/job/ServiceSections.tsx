@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Trash2, Plus, FileText, CheckCircle2 } from "lucide-react";
+import { Trash2, Plus, CheckCircle2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,8 @@ import { cropCanvasInk } from "@/lib/signature";
 import { isTravelLabour, isVehicleExtra, pickVehicleExtra } from "@/lib/service-billing";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { Row } from "./Kalkulation";
+import { SupplierSearch } from "./SupplierSearch";
+import { addCatalogHitToService } from "@/lib/suppliers/add-to-offer";
 
 export { isTravelLabour };
 
@@ -144,12 +146,14 @@ export function ServiceMaterial({
   const qc = useQueryClient();
   const { mat, material } = useServiceTotals(jobId);
   const products = useQuery(productsQuery());
+  const settings = useQuery(settingsQuery());
   const [d, setD] = useState<AnyRow | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: ["service_material_entries", jobId] });
 
   useEffect(() => {
     if (!startWith) return;
-    setD({ job_id: jobId, quantity: 1, unit: "Stk", sales_price: 0 });
+    setSearchOpen(true);
     onStarted?.();
   }, [startWith]);
   const txt = (k: string, label: string, ph?: string) => d && (
@@ -161,7 +165,7 @@ export function ServiceMaterial({
   return (
     <div className={hideQuickActions ? "" : "space-y-3"}>
       {!hideQuickActions && (
-        <button className="action-tile-primary w-full" onClick={() => setD({ job_id: jobId, quantity: 1, unit: "Stk", sales_price: 0 })}><Plus className="h-6 w-6" />Material erfassen</button>
+        <button className="action-tile-primary w-full" onClick={() => setSearchOpen(true)}><Plus className="h-6 w-6" />Material erfassen</button>
       )}
       {hideQuickActions ? null : <h3 className="text-sm font-medium">Material</h3>}
       {(mat.data ?? []).map((r) => (
@@ -171,6 +175,24 @@ export function ServiceMaterial({
       ))}
       {!mat.data?.length && <Empty text="Noch kein Material erfasst." />}
       {(mat.data?.length ?? 0) > 0 && <div className="rounded-lg bg-muted px-4 py-2"><Row label="Material total" value={formatCHF(material)} bold /></div>}
+      <SupplierSearch
+        open={searchOpen}
+        title="Material"
+        onClose={() => setSearchOpen(false)}
+        footer={
+          <button type="button" onClick={() => { setSearchOpen(false); setD({ job_id: jobId, quantity: 1, unit: "Stk", sales_price: 0 }); }} className="h-11 w-full rounded-xl border border-dashed border-border text-sm font-medium text-primary">Manuell erfassen (ohne Katalog)</button>
+        }
+        onPick={async (hit) => {
+          try {
+            await addCatalogHitToService(jobId, hit, Number(settings.data?.default_material_markup ?? 0));
+            toast.success("Material erfasst – Menge anpassen falls nötig");
+            refresh();
+            setSearchOpen(false);
+          } catch (e) {
+            toast.error(e instanceof Error ? e.message : "Übernehmen fehlgeschlagen");
+          }
+        }}
+      />
       <EditSheet title="Material" row={d} onClose={() => setD(null)} onSave={async () => { await saveRow("service_material_entries", { ...d!, sales_price: Number(d!["sales_price"] ?? 0), quantity: Number(d!["quantity"] ?? 1) }); refresh(); setD(null); }}>
         {d && <>
           {txt("description", "Beschreibung", "z.B. Siphon 5/4\"")}
@@ -452,9 +474,6 @@ export function ServiceCompletion({ job, onStatus }: { job: Job; onStatus: (s: s
       </section>
 
       <Button className="h-14 w-full text-base font-semibold" onClick={complete}>Auftrag abschliessen</Button>
-      <button disabled className="flex h-12 w-full items-center justify-center gap-2 rounded-lg border font-semibold text-muted-foreground opacity-70">
-        <FileText className="h-4 w-4" /> Rechnung in Bexio erstellen (folgt)
-      </button>
       {job.completed_at && <p className="text-center text-xs text-muted-foreground">Abgeschlossen am {formatDate(job.completed_at, true)}</p>}
 
       <Sheet open={sigOpen} onOpenChange={setSigOpen}>

@@ -1,3 +1,4 @@
+import type { InvoiceLine } from "./customer-invoice";
 import { EXTRA_COST_KINDS, VEHICLE_KIND } from "./app";
 
 export function isTravelLabour(r: Record<string, unknown>) {
@@ -65,4 +66,35 @@ export function mapExtraKind(art: string | null | undefined): string {
   if (/spesen/.test(t)) return "Spesen";
   if (EXTRA_COST_KINDS.includes(art as (typeof EXTRA_COST_KINDS)[number])) return art as string;
   return "Sonstiges";
+}
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Invoice snapshot lines for a service job: work (without travel), material, vehicle, extras. */
+export function serviceInvoiceLines(
+  lab: Record<string, unknown>[],
+  mat: Record<string, unknown>[],
+  ext: Record<string, unknown>[],
+): InvoiceLine[] {
+  const lines: InvoiceLine[] = [];
+  for (const r of lab.filter((x) => !isTravelLabour(x))) {
+    const h = Number(r["hours"]) || 0;
+    if (h <= 0) continue;
+    const rate = Number(r["hourly_rate"]) || 0;
+    lines.push({ kind: "arbeit", description: String(r["description"] || "Arbeit"), qty: r2(h), unit: "h", price: rate, amount: r2(h * rate) });
+  }
+  for (const r of mat) {
+    const q = Number(r["quantity"]) || 0;
+    if (q <= 0) continue;
+    const p = Number(r["sales_price"]) || 0;
+    lines.push({ kind: "material", description: String(r["description"] || "Material"), qty: q, unit: String(r["unit"] || "Stk"), price: p, amount: r2(q * p) });
+  }
+  for (const r of [...vehicleRows(ext), ...ext.filter((x) => !isVehicleExtra(x))]) {
+    const q = Number(r["quantity"]) || 0;
+    const p = Number(r["price"]) || 0;
+    if (q * p === 0) continue;
+    const label = String(r["description"] || kindOf(r) || "Zusatzkosten");
+    lines.push({ kind: "material", extra: true, description: label, qty: q, unit: "Pausch.", price: p, amount: r2(q * p) });
+  }
+  return lines;
 }

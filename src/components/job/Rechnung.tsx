@@ -382,7 +382,7 @@ function AkontoSheet({ open, onClose, job, count, onCreated }: { open: boolean; 
   );
 }
 
-function InvoiceRow({ inv, job, onChange }: { inv: Invoice; job: JobWithCustomer; onChange: () => void }) {
+export function InvoiceRow({ inv, job, onChange }: { inv: Invoice; job: JobWithCustomer; onChange: () => void }) {
   const settings = useQuery(settingsQuery());
   const ref = useRef<HTMLDivElement>(null);
   const [render, setRender] = useState(false);
@@ -494,19 +494,26 @@ function InvoiceRow({ inv, job, onChange }: { inv: Invoice; job: JobWithCustomer
                   <dt>Datum:</dt><dd>{formatISODate(inv.invoice_date)}</dd>
                   <dt>Zahlbar bis:</dt><dd>{formatISODate(inv.due_date)}</dd>
                   <dt>Objekt:</dt><dd>{address(job) || "–"}</dd>
-                  <dt>Offerte:</dt><dd>{offerNumber(job)}</dd>
+                  {job.job_type !== "service" && <><dt>Offerte:</dt><dd>{offerNumber(job)}</dd></>}
+                  {job.job_type === "service" && job.report_number && <><dt>Rapport:</dt><dd>{job.report_number}</dd></>}
                 </dl>
               </div>
             </div>
-            <RubricInvoiceTables lines={offerLines} texts={texts} />
-            <InvoiceTable title="Nachverrechnung Ausführung" qtyLabel="Menge" lines={extraLines} />
+            {job.job_type === "service" ? <>
+              <InvoiceTable title="Arbeit" qtyLabel="Std." lines={offerLines.filter((l) => l.kind === "arbeit")} />
+              <InvoiceTable title="Material" qtyLabel="Menge" lines={offerLines.filter((l) => l.kind === "material")} />
+              <InvoiceTable title="Fahrzeug & Zusatzkosten" qtyLabel="Menge" lines={extraLines} />
+            </> : <>
+              <RubricInvoiceTables lines={offerLines} texts={texts} />
+              <InvoiceTable title="Nachverrechnung Ausführung" qtyLabel="Menge" lines={extraLines} />
+            </>}
             <InvoiceTable title="Leistung" qtyLabel="" lines={akontoLines} />
             <div className="sr-tot">
               <h3>Zusammenfassung</h3>
               <table><tbody>
                 {rabatt !== 0 && <tr><td>Offerte vor Rabatt:</td><td className="num">{formatCHF(sumLines(offerLines))}</td></tr>}
                 {rabatt !== 0 && <tr><td>Rabatt:</td><td className="num">−{formatCHF(-rabatt)}</td></tr>}
-                {extraLines.length > 0 && <tr><td>Nachverrechnung:</td><td className="num">{formatCHF(sumLines(extraLines))}</td></tr>}
+                {extraLines.length > 0 && job.job_type !== "service" && <tr><td>Nachverrechnung:</td><td className="num">{formatCHF(sumLines(extraLines))}</td></tr>}
                 <tr><td>Total netto:</td><td className="num">{formatCHF(Number(inv.net))}</td></tr>
                 <tr><td>MWST {Number(inv.vat_rate)}%:</td><td className="num">{formatCHF(Number(inv.vat))}</td></tr>
                 <tr><td>Total inkl. MWST:</td><td className="num">{formatCHF(Number(inv.total))}</td></tr>
