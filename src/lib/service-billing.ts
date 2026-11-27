@@ -98,3 +98,15 @@ export function serviceInvoiceLines(
   }
   return lines;
 }
+
+/** Joins the AI's work report, damage finding and recommendations into one report text. */
+export function buildServiceNotes(out: { abschlussnotiz?: string; befund?: string; empfehlungen?: string[] }): string {
+  const report = (out.abschlussnotiz ?? "").trim();
+  const finding = (out.befund ?? "").trim();
+  const recs = (out.empfehlungen ?? []).map((r) => r.trim()).filter(Boolean);
+  return [
+    report,
+    finding && `Befund: ${finding}`,
+    recs.length ? `Empfehlungen:\n${recs.map((r) => `- ${r}`).join("\n")}` : "",
+  ].filter(Boolean).join("\n\n");
+}

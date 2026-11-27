@@ -6,7 +6,7 @@ import { inlineImageParts } from "@/lib/ai/inline-images.server";
 import { classifyDoc, extractDocumentBytes } from "@/lib/ai/extract-document";
 import { nameOverlap } from "@/lib/invoice-match";
 import { unitSalesPrice } from "@/lib/products";
-import { mapExtraKind } from "@/lib/service-billing";
+import { buildServiceNotes, mapExtraKind } from "@/lib/service-billing";
 
 const SYSTEM = `Du bist ein erfahrener Sanitärinstallateur in der Schweiz (Haustechnik Nordwestschweiz).
 Du wertest eine Bestandesaufnahme (Fotos, Sprachnotizen, Textnotizen, Unterlagen) aus und erstellst strukturierte Anforderungen.
@@ -174,6 +174,10 @@ Der Techniker beschreibt die erledigte Arbeit frei (Sprache oder Text). Du struk
 Erfinde KEINE Positionen, die nicht erwähnt wurden.
 KEINE Fahrzeit, KEINE Anfahrt als eigene Position.
 Fahrzeugpauschale nur, wenn der Techniker sie erwähnt oder klar eine Anfahrt/Fahrzeugpauschale gemeint ist – dann als pauschaler CHF-Betrag, nie als Stunden.
+MATERIAL: Erfasse jedes Bauteil, das ersetzt, getauscht, montiert oder benötigt wird – auch wenn es angekündigt ist ("muss ersetzen", "wird getauscht", "braucht neue …", "ersetze noch"). Je Bauteil eine eigene Position mit Menge (Standard 1) und Einheit (Stk, m, Pauschal). Dimensionen, Marken oder Modelle nur, wenn genannt.
+BEFUND: Fasse Schadensbild und vermutete Ursache sachlich zusammen (z.B. Feuchtigkeit, betroffene Bauteile/Böden, undichte Stelle). Nur was beschrieben wurde.
+EMPFEHLUNGEN: Liste empfohlene Folgemassnahmen oder Dritte auf (z.B. Trocknungsfirma aufbieten, Feuchtigkeitsmessung, Versicherung informieren, Folgeauftrag), je als kurzer Satz. Keine erfinden.
+Arbeitsstunden nur übernehmen, wenn genannt; sonst stunden weglassen.
 Antworte auf Deutsch (Schweiz, ohne ß).`;
 
 const serviceCaptureTool = {
@@ -226,9 +230,11 @@ const serviceCaptureTool = {
             required: ["beschreibung"],
           },
         },
-        abschlussnotiz: { type: "string" },
+        befund: { type: "string", description: "Schadensbild und vermutete Ursache, sachlich" },
+        empfehlungen: { type: "array", items: { type: "string" }, description: "Empfohlene Folgemassnahmen" },
+        abschlussnotiz: { type: "string", description: "Kurzer Arbeitsrapport der erledigten Arbeit" },
       },
-      required: ["arbeit", "material", "zusatzkosten"],
+      required: ["arbeit", "material", "zusatzkosten", "befund", "empfehlungen"],
     },
   },
 };
@@ -299,6 +305,8 @@ export const extractServiceCapture = createServerFn({ method: "POST" })
       fahrzeugpauschale?: { anwenden?: boolean; betrag?: number };
       zusatzkosten?: Array<{ art?: string; beschreibung?: string; betrag?: number }>;
       abschlussnotiz?: string;
+      befund?: string;
+      empfehlungen?: string[];
     };
 
     const lib = products ?? [];
@@ -348,7 +356,7 @@ export const extractServiceCapture = createServerFn({ method: "POST" })
       material,
       vehicle,
       extras,
-      notes: String(out.abschlussnotiz ?? "").trim(),
+      notes: buildServiceNotes(out),
     };
   });
 
