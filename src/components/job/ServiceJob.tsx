@@ -27,6 +27,7 @@ import { InvoiceRow, useCustomerInvoices } from "@/components/job/Rechnung";
 import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
 import { cancelJob } from "@/lib/lifecycle";
 import { settingsQuery } from "@/lib/queries";
+import { StepBar } from "@/components/job/StatusStepper";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 
 type Section = "auftrag" | "erfassung" | "abrechnung" | "abschluss";
@@ -60,22 +61,23 @@ export function ServiceJobView({
   const [matStart, setMatStart] = useState(false);
   const [extraStart, setExtraStart] = useState<string | null>(null);
   const [vehicleStart, setVehicleStart] = useState(false);
+  const totals = useServiceTotals(job.id);
+  const invoices = useCustomerInvoices(job.id);
+  const st = displayServiceStatus(job.status);
+  const captured = (totals.lab.data?.length ?? 0) + (totals.mat.data?.length ?? 0) > 0;
+  const billed = (invoices.data ?? []).some((i) => i.status !== "storniert") || st === "Verrechnet";
+  const doneMap: Record<Section, boolean> = {
+    auftrag: !!(job.customer_request || job.problem_description || job.customer_id),
+    erfassung: captured,
+    abrechnung: billed,
+    abschluss: st === "Erledigt" || st === "Verrechnet",
+  };
+  const serviceSteps = SECTIONS.map(([k, l]) => ({ key: k, label: l, done: doneMap[k] }));
 
   return (
     <>
-      <div className="sticky top-14 z-20 -mx-4 border-b border-border/80 bg-background px-4">
-        <div className="grid grid-cols-4">
-          {SECTIONS.map(([k, l]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setSection(k)}
-              className={`h-12 text-sm font-medium ${section === k ? "border-b-2 border-primary text-primary" : "text-muted-foreground"}`}
-            >
-              {l}
-            </button>
-          ))}
-        </div>
+      <div className="sticky top-14 z-20 -mx-4 bg-background px-4 py-2">
+        <StepBar label="Service-Phasen" fill steps={serviceSteps} selected={section} onSelect={(k) => setSection(k as Section)} />
       </div>
       {section === "auftrag" && <ServiceAuftrag job={job} />}
       {section === "erfassung" && (
