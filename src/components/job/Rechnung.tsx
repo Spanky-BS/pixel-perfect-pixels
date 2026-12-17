@@ -399,7 +399,7 @@ export function InvoiceRow({ inv, job, onChange }: { inv: Invoice; job: JobWithC
     const okIban = ibanStatus(s?.iban) === "ok";
     return elementToPdf(ref.current, filename, okIban ? async (pdf) => {
       const svg = new SwissQRBill(qrBillData({
-        iban: s!.iban!, companyName: company, amount: Number(inv.amount_due), number: inv.number,
+        iban: s!.iban!, companyName: COMPANY.accountHolder, amount: Number(inv.amount_due), number: inv.number,
         debtor: c ? { name: customerName(c as Customer), street: c.street, zip: c.zip, city: c.city } : null,
       }), { language: "DE" }).toString();
       await appendQrBillPage(pdf, svg, `Zahlteil · ${INVOICE_KIND_LABEL[inv.kind as "akonto" | "schluss"]} ${inv.number}`);
