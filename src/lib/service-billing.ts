@@ -1,6 +1,15 @@
 import type { InvoiceLine } from "./customer-invoice";
 import { EXTRA_COST_KINDS, VEHICLE_KIND } from "./app";
 
+export const SERVICE_EXTRA_DEFAULTS: Record<string, number> = { Kleinmaterial: 10, Entsorgung: 10 };
+
+/** Existing amounts, including deliberately disabled zero amounts, stay unchanged. */
+export function missingServiceExtras(rows: Record<string, unknown>[]) {
+  return Object.entries(SERVICE_EXTRA_DEFAULTS)
+    .filter(([kind]) => !rows.some((row) => row["kind"] === kind))
+    .map(([kind, price]) => ({ kind, description: kind, quantity: 1, price }));
+}
+
 export function isTravelLabour(r: Record<string, unknown>) {
   return /fahrt|anfahr|reise/i.test(String(r["description"] ?? ""));
 }

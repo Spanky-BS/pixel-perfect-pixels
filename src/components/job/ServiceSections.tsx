@@ -11,7 +11,7 @@ import { Field } from "@/components/CustomerForm";
 import { settingsQuery, productsQuery } from "@/lib/queries";
 import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, UNITS, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
 import { cropCanvasInk } from "@/lib/signature";
-import { isTravelLabour, isVehicleExtra, pickVehicleExtra } from "@/lib/service-billing";
+import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, missingServiceExtras } from "@/lib/service-billing";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { Row } from "./Kalkulation";
 import { SupplierSearch } from "./SupplierSearch";
@@ -327,6 +327,7 @@ export function ServiceVehicleFee({ jobId, startEdit, onStarted }: { jobId: stri
 }
 
 // ---------- Additional costs ----------
+const seedingExtras = new Set<string>();
 export function ServiceExtras({
   jobId,
   hideQuickActions,
@@ -339,17 +340,47 @@ export function ServiceExtras({
   onStarted?: () => void;
 }) {
   const qc = useQueryClient();
-  const settings = useQuery(settingsQuery());
   const { ext } = useServiceTotals(jobId);
   const [d, setD] = useState<AnyRow | null>(null);
+  const initialized = useRef<string | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["service_additional_costs", jobId] });
-  const defaults: Record<string, number> = {
-    Kleinmaterial: Number(settings.data?.small_material_allowance ?? 0),
-  };
+  const defaults = SERVICE_EXTRA_DEFAULTS;
+  useEffect(() => {
+    if (!ext.data || initialized.current === jobId || seedingExtras.has(jobId)) return;
+    seedingExtras.add(jobId);
+    void (async () => {
+      try {
+        const [job, invoices, existing] = await Promise.all([
+          supabase.from("jobs").select("status, lifecycle_status").eq("id", jobId).single(),
+          supabase.from("customer_invoices").select("id").eq("job_id", jobId).neq("status", "storniert").limit(1),
+          supabase.from("service_additional_costs").select("kind").eq("job_id", jobId),
+        ]);
+        if (job.error) throw job.error;
+        if (invoices.error) throw invoices.error;
+        if (existing.error) throw existing.error;
+        // Never alter an already billed, completed or archived service job automatically.
+        if (["Verrechnet", "Erledigt", "Abgesagt"].includes(job.data.status) || job.data.lifecycle_status !== "active" || invoices.data.length) {
+          initialized.current = jobId;
+          return;
+        }
+        const missing = missingServiceExtras(existing.data);
+        if (missing.length) {
+          const { error } = await supabase.from("service_additional_costs").insert(missing.map((r) => ({ ...r, job_id: jobId })));
+          if (error) throw error;
+          await qc.invalidateQueries({ queryKey: ["service_additional_costs", jobId] });
+        }
+        initialized.current = jobId;
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Pauschalen konnten nicht gespeichert werden.");
+      } finally {
+        seedingExtras.delete(jobId);
+      }
+    })();
+  }, [ext.data, jobId, qc]);
   useEffect(() => {
     if (!startWith) return;
     const k = startWith;
-    setD({ job_id: jobId, kind: k, description: k, quantity: 1, price: defaults[k] ?? 0 });
+    setD(ext.data?.find((r) => r["kind"] === k) ?? { job_id: jobId, kind: k, description: k, quantity: 1, price: defaults[k] ?? 0 });
     onStarted?.();
   }, [startWith]);
   const other = (ext.data ?? []).filter((r) => !isVehicleExtra(r));
@@ -362,7 +393,7 @@ export function ServiceExtras({
           <h2 className="section-title">Zusatzkosten</h2>
           <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1">
             {EXTRA_COST_KINDS.map((k) => (
-              <button key={k} onClick={() => setD({ job_id: jobId, kind: k, description: k, quantity: 1, price: defaults[k] ?? 0 })} className="h-10 shrink-0 rounded-full border bg-card px-4 text-sm font-medium">+ {k}</button>
+              <button key={k} onClick={() => setD(ext.data?.find((r) => r["kind"] === k) ?? { job_id: jobId, kind: k, description: k, quantity: 1, price: defaults[k] ?? 0 })} className="h-10 shrink-0 rounded-full border bg-card px-4 text-sm font-medium">+ {k}</button>
             ))}
           </div>
         </>
@@ -371,7 +402,14 @@ export function ServiceExtras({
       {other.map((r) => (
         <ItemCard key={r.id} title={String(r["description"] || r["kind"])} right={formatCHF(Number(r["quantity"]) * Number(r["price"]))}
           sub={`${Number(r["quantity"])} × ${formatCHF(Number(r["price"]))}`}
-          onEdit={() => setD(r)} onDelete={async () => { await supabase.from("service_additional_costs").delete().eq("id", r.id!); refresh(); }} />
+          onEdit={() => setD(r)} onDelete={async () => {
+            const query = Object.hasOwn(defaults, String(r["kind"]))
+              ? supabase.from("service_additional_costs").update({ price: 0, quantity: 1 }).eq("id", r.id!)
+              : supabase.from("service_additional_costs").delete().eq("id", r.id!);
+            const { error } = await query;
+            if (error) return toast.error(error.message);
+            refresh();
+          }} />
       ))}
       {!other.length && <Empty text="Keine Zusatzkosten erfasst." />}
       {other.length > 0 && <div className="rounded-lg bg-muted px-4 py-2"><Row label="Zusatzkosten total" value={formatCHF(otherTotal)} bold /></div>}
