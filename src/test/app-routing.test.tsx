@@ -14,4 +14,11 @@ describe("App routing", () => {
 
     expect(matches.at(-1)?.routeId).not.toBe(rootRouteId);
   });
+
+  it("keeps password recovery reachable without the signed-in layout", () => {
+    const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
+    const matches = router.matchRoutes("/reset-password");
+    expect(matches.at(-1)?.routeId).toBe("/reset-password");
+    expect(matches.some((match) => match.routeId.startsWith("/_authenticated"))).toBe(false);
+  });
 });

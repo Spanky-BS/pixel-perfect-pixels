@@ -110,6 +110,10 @@ function RootComponent() {
   const router = useRouter();
   useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") {
+        void router.navigate({ to: "/reset-password", replace: true });
+        return;
+      }
       if (event === "SIGNED_IN" || event === "SIGNED_OUT") router.invalidate();
     });
     return () => data.subscription.unsubscribe();
