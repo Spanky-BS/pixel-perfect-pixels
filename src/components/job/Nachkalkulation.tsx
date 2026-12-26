@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { settingsQuery } from "@/lib/queries";
 import { formatCHF } from "@/lib/app";
 import { unitSalesPrice, type Product } from "@/lib/products";
-import { fetchJobInvoices, invoiceNetCost } from "@/lib/invoices";
+import { costedJobInvoicesQueryKey, fetchJobInvoices, invoiceNetCost, isCostedInvoice } from "@/lib/invoices";
 import { labourQuoteAmount, quotedLabour } from "@/lib/project-quote";
 import { useMaterials } from "./MaterialList";
 import { useLabour } from "./LabourList";
@@ -22,7 +22,7 @@ export function Nachkalkulation({ jobId }: { jobId: string }) {
   const labour = useLabour(jobId);
   const times = useTimeEntries(jobId);
   const invoices = useQuery({
-    queryKey: ["supplier-invoices", jobId],
+    queryKey: costedJobInvoicesQueryKey(jobId),
     queryFn: () => fetchJobInvoices(jobId, true),
   });
   const fallbackMarkup = Number(settings.data?.default_material_markup ?? 0);
@@ -48,7 +48,7 @@ export function Nachkalkulation({ jobId }: { jobId: string }) {
     if (vk != null) plannedVk += vk * qty;
   });
 
-  const confirmed = invoices.data ?? [];
+  const confirmed = (invoices.data ?? []).filter(isCostedInvoice);
   let actualMaterial = 0;
   let materialIncomplete = !confirmed.length;
   confirmed.forEach((inv) => {
