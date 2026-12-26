@@ -180,7 +180,7 @@ export function CostEstimate({ jobId, onWantsOffer, onDeclined, questions }: { j
         <p className="px-1 text-xs leading-relaxed text-muted-foreground">{ESTIMATE_DISCLAIMER}</p>
       </section>
 
-      <section className="surface space-y-3 p-4">
+      <section data-workflow-target="estimate-decision" tabIndex={-1} className="surface space-y-3 p-4">
         <div>
           <h3 className="text-[15px] font-semibold">Kundenentscheid</h3>
           <p className="text-xs text-muted-foreground">{shown ? "Schätzung wurde dem Kunden gezeigt." : "Nachdem du dem Kunden die Schätzung gezeigt hast."}</p>
@@ -188,7 +188,7 @@ export function CostEstimate({ jobId, onWantsOffer, onDeclined, questions }: { j
         <div className="grid grid-cols-[1fr_auto] gap-2">
           <button
             onClick={async () => { await supabase.from("cost_estimates").update({ visibility: "dem Kunden gezeigt" }).eq("id", cur.id); onWantsOffer(); }}
-            className="flex h-12 items-center justify-center gap-2 rounded-xl bg-primary text-[15px] font-semibold text-primary-foreground"
+            className="flex h-12 items-center justify-center gap-2 rounded-xl bg-workflow text-[15px] font-semibold text-workflow-foreground"
           ><FileCheck2 className="h-5 w-5" /> Kunde will Offerte</button>
           <button
             onClick={async () => { await supabase.from("cost_estimates").update({ visibility: "dem Kunden gezeigt" }).eq("id", cur.id); onDeclined(); }}

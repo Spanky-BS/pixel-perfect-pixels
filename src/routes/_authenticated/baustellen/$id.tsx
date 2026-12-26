@@ -14,6 +14,7 @@ import { MaterialEditor, MaterialList, useMaterials } from "@/components/job/Mat
 import { LabourEditor, LabourList, useLabour } from "@/components/job/LabourList";
 import { settingsQuery } from "@/lib/queries";
 import { StatusStepper } from "@/components/job/StatusStepper";
+import { ProjectWorkflowGuide } from "@/components/job/ProjectWorkflowGuide";
 import { OpenQuestions } from "@/components/job/AiAnalysis";
 import { CostEstimate } from "@/components/job/CostEstimate";
 import { Row } from "@/components/job/Kalkulation";
@@ -271,10 +272,6 @@ function JobPage() {
             }
           }}
           onDeleted={() => navigate({ to: "/baustellen" })}
-          onGoEstimate={async () => {
-            if (persisted === "Begehung") await setStatus("Grobkosten");
-            setSelectedWorkflowStep("Grobkosten");
-          }}
           onWantsOffer={async () => {
             const curIdx = PROJECT_STEPS.indexOf(persisted as (typeof PROJECT_STEPS)[number]);
             if (curIdx < PROJECT_STEPS.indexOf("Offerte")) await setStatus("Offerte");
@@ -297,6 +294,11 @@ function JobPage() {
           onDeleted={() => navigate({ to: "/baustellen" })}
         />
       )}
+
+      {!service && isActiveJob(j) && <ProjectWorkflowGuide jobId={id} step={viewStep} persisted={persisted} onSelect={async (step) => {
+        if (viewStep === "Begehung" && step === "Grobkosten" && persisted === "Begehung") await setStatus("Grobkosten");
+        setSelectedWorkflowStep(step);
+      }} />}
 
       <MaterialEditor key={mat ? (mat.id ?? "new" + (mat.description ?? "")) : "mat-none"} draft={mat} onClose={() => {
         setMat(null);
@@ -365,7 +367,6 @@ function ProjectStepContent({
   onTouchOfferte,
   onComplete,
   onDeleted,
-  onGoEstimate,
   onWantsOffer,
   onDeclined,
   onDeclinedOffer,
@@ -385,7 +386,6 @@ function ProjectStepContent({
   onTouchOfferte: () => void;
   onComplete: () => void;
   onDeleted: () => void;
-  onGoEstimate: () => void;
   onWantsOffer: () => void;
   onDeclined: () => void;
   onDeclinedOffer: () => void;
@@ -399,11 +399,6 @@ function ProjectStepContent({
           <NotesList jobId={jobId} hideEmpty />
           <PhotoGallery jobId={jobId} hideEmpty />
           <DocumentList jobId={jobId} hideEmpty />
-          <div className="fixed inset-x-3 bottom-[calc(5.75rem+env(safe-area-inset-bottom))] z-20 mx-auto max-w-2xl">
-            <Button className="h-13 w-full rounded-xl text-base font-semibold" style={{ boxShadow: "var(--shadow-float)" }} onClick={onGoEstimate}>
-              Weiter zu Grobkosten <ChevronRight className="ml-1 h-5 w-5" />
-            </Button>
-          </div>
         </div>
       );
     case "Analyse":
@@ -510,7 +505,7 @@ function CompletionChecklist({ jobId, onComplete }: { jobId: string; onComplete:
     hasSchluss ? null : "Noch keine Schlussrechnung erstellt",
   ].filter(Boolean) as string[];
   return (
-    <section className="space-y-3 rounded-xl border bg-card p-4">
+    <section data-workflow-target="project-complete" tabIndex={-1} className="space-y-3 rounded-xl border bg-card p-4">
       {warnings.length > 0 && (
         <div className="space-y-1 rounded-lg border border-warning bg-warning/15 p-3 text-sm">
           {warnings.map((w) => <p key={w}>{w}</p>)}

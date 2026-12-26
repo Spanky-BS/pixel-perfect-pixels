@@ -28,6 +28,8 @@ import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayI
 import { cancelJob } from "@/lib/lifecycle";
 import { settingsQuery } from "@/lib/queries";
 import { StepBar } from "@/components/job/StatusStepper";
+import { WorkflowGuide } from "@/components/job/WorkflowGuide";
+import { serviceGuidance } from "@/lib/workflow-guidance";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 
 type Section = "auftrag" | "erfassung" | "abrechnung" | "abschluss";
@@ -73,6 +75,7 @@ export function ServiceJobView({
     abschluss: st === "Erledigt" || st === "Verrechnet",
   };
   const serviceSteps = SECTIONS.map(([k, l]) => ({ key: k, label: l, done: doneMap[k] }));
+  const previous = SECTIONS[SECTIONS.findIndex(([key]) => key === section) - 1]?.[0];
 
   return (
     <>
@@ -147,6 +150,7 @@ export function ServiceJobView({
       )}
       {section === "abrechnung" && <ServiceBilling job={job} />}
       {section === "abschluss" && <ServiceClose job={job} />}
+      {st !== "Abgesagt" && <WorkflowGuide step={section} action={serviceGuidance(section, (invoices.data ?? []).some((invoice) => invoice.kind === "schluss" && invoice.status !== "storniert"))} {...(previous ? { previous } : {})} onSelect={(key) => setSection(key as Section)} />}
     </>
   );
 }
@@ -338,7 +342,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
           )}
         </div>
       ) : (
-        <Button className="h-12 w-full font-semibold" disabled={busy} onClick={() => void create()}>
+        <Button data-workflow-target="service-invoice" className="h-12 w-full bg-workflow text-workflow-foreground hover:bg-workflow/90 font-semibold" disabled={busy} onClick={() => void create()}>
           <FileText className="h-4 w-4" /> QR-Rechnung erstellen
         </Button>
       )}
@@ -415,6 +419,7 @@ function ServiceClose({ job }: { job: ServiceJob }) {
         {sig.data ? <img src={sig.data} alt="Unterschrift" className="h-32 w-full rounded-xl border bg-card object-contain" /> : null}
         <Button variant="outline" className="h-12 w-full" onClick={() => setSigOpen(true)}>{job.signature_path ? "Neu unterschreiben" : "Unterschrift erfassen"}</Button>
       </section>
+      <section data-workflow-target="service-complete" tabIndex={-1} className="space-y-4">
       <ServiceReportAction job={job} />
       {warnings.length > 0 && (
         <div className="space-y-1 rounded-lg border border-warning bg-warning/15 p-3 text-sm">
@@ -425,10 +430,11 @@ function ServiceClose({ job }: { job: ServiceJob }) {
         <Row label="Zu verrechnen" value={formatCHF(b.total)} bold />
       </section>
       {status === "Offen" && (
-        <Button className="h-14 w-full text-base font-semibold" onClick={() => void markDone().catch((e) => toast.error(e instanceof Error ? e.message : "Fehler"))}>
+        <Button className="h-14 w-full bg-workflow text-workflow-foreground hover:bg-workflow/90 text-base font-semibold" onClick={() => void markDone().catch((e) => toast.error(e instanceof Error ? e.message : "Fehler"))}>
           <CheckCircle2 className="h-5 w-5" /> Auftrag erledigt
         </Button>
       )}
+      </section>
       {status !== "Abgesagt" && status !== "Verrechnet" && (
         <button type="button" className="h-12 w-full rounded-lg border text-sm font-semibold text-destructive" onClick={() => void markCancelled().catch((e) => toast.error(e instanceof Error ? e.message : "Fehler"))}>
           Auftrag absagen

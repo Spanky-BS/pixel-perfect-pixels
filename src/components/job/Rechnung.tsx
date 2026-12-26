@@ -201,6 +201,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
             <Plus className="h-4 w-4 text-primary" /> Akontorechnung
           </button>
           <button
+            data-workflow-target="project-invoice"
             onClick={() => setCondOpen(true)}
             disabled={creating || (!schluss && !actual.lines.length)}
             className="flex h-12 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-50"

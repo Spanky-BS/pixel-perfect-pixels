@@ -196,7 +196,7 @@ export function OfferteWorkspace({
       />
 
       {!locked && (
-        <section className="surface space-y-3 p-4">
+        <section data-workflow-target="offer-decision" tabIndex={-1} className="surface space-y-3 p-4">
           <div>
             <h3 className="text-[15px] font-semibold">Kundenentscheid</h3>
             <p className="text-xs text-muted-foreground">Bei Zusage startet die Ausführung. Die Offerte bleibt als SOLL erhalten.</p>
@@ -204,7 +204,7 @@ export function OfferteWorkspace({
           <div className="grid grid-cols-[1fr_auto] gap-2">
             <button
               onClick={() => { if (confirm("Offerte vom Kunden bestätigt? Das Projekt wechselt in die Ausführung.")) onConfirmed(); }}
-              className="flex h-12 items-center justify-center gap-2 rounded-xl bg-primary text-[15px] font-semibold text-primary-foreground"
+              className="flex h-12 items-center justify-center gap-2 rounded-xl bg-workflow text-[15px] font-semibold text-workflow-foreground"
             ><CheckCircle2 className="h-5 w-5" /> Kunde hat bestätigt</button>
             <button onClick={onDeclined} className="flex h-12 items-center justify-center gap-1.5 rounded-xl border border-border px-4 text-sm font-medium text-destructive">
               <XCircle className="h-4 w-4" /> Abgesagt

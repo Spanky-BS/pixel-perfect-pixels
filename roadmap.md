@@ -14,6 +14,7 @@
 
 # Prozessführung
 
-- [ ] Einheitliche smaragdgrüne nächste Aktion für Projekt und Regie, ohne automatische Bestätigungen
-- [ ] Schrittwechsel zum Anfang sowie Hinweise und erreichbare Entscheidungs-Knöpfe
-- [ ] Navigation und Darstellung am Desktop und im iPhone-Format prüfen
+- [x] Einheitliche smaragdgrüne nächste Aktion für Projekt und Regie, ohne automatische Bestätigungen
+- [x] Schrittwechsel zum Anfang sowie Hinweise und erreichbare Entscheidungs-Knöpfe
+- [x] Navigation und Darstellung am Desktop und im iPhone-Format in isolierten Ansichten mit der echten Leiste prüfen
+- [ ] Führung in einem echten Projekt und Regieauftrag prüfen — wartet auf Anmeldung in der Vorschau; separates Testkonto nicht freigegeben
