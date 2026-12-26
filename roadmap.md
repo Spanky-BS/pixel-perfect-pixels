@@ -11,3 +11,9 @@
 - [x] Öffentliche Seite für neues Passwort mit Bestätigung und Behandlung ungültiger Links
 - [x] Berechtigungs- und Passworttests sowie Desktop-/Mobilablauf mit simulierten Auth-Anfragen prüfen
 - [ ] E-Mail-Empfang und echten Wiederherstellungslink prüfen — wartet auf den Kontoinhaber nach Veröffentlichung
+
+# Prozessführung
+
+- [ ] Einheitliche smaragdgrüne nächste Aktion für Projekt und Regie, ohne automatische Bestätigungen
+- [ ] Schrittwechsel zum Anfang sowie Hinweise und erreichbare Entscheidungs-Knöpfe
+- [ ] Navigation und Darstellung am Desktop und im iPhone-Format prüfen
