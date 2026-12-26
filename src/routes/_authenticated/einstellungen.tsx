@@ -38,13 +38,13 @@ function SettingsPage() {
   const [s, setS] = useState({
     company_name: "Haustechnik Nordwestschweiz",
     vat_rate: 8.1,
-    default_hourly_rate: 120,
+    default_hourly_rate: Number.NaN,
     default_material_markup: 0,
     estimate_tolerance: 20,
     estimate_vehicle_per_day: 50,
     estimate_small_material_pct: 5,
-    service_hourly_rate: 120,
-    travel_rate: 120,
+    service_hourly_rate: Number.NaN,
+    travel_rate: Number.NaN,
     vehicle_fee: 0,
     small_material_allowance: 0,
     default_technician: "Timo Simonato",
@@ -157,6 +157,7 @@ function SettingsPage() {
         s={s}
         setS={(p) => setS((cur) => ({ ...cur, ...p }))}
         signaturePath={settings.data?.technician_signature_path ?? null}
+        settingsReady={!!settings.data}
       />
 
       <details className="rounded-2xl border border-border/70 bg-card p-4">
@@ -203,10 +204,12 @@ function EmployeeProfile({
   s,
   setS,
   signaturePath,
+  settingsReady,
 }: {
   s: ProfileState;
   setS: (patch: Partial<ProfileState>) => void;
   signaturePath: string | null;
+  settingsReady: boolean;
 }) {
   const qc = useQueryClient();
   const [sigOpen, setSigOpen] = useState(false);
@@ -217,6 +220,7 @@ function EmployeeProfile({
   });
 
   async function saveProfile() {
+    if (!settingsReady) return toast.error("Einstellungen werden noch geladen. Bitte den Stundenansatz danach speichern.");
     const user_id = await requireUserId();
     const rateError = hourlyRateError(s.default_hourly_rate);
     if (rateError) return toast.error(rateError);

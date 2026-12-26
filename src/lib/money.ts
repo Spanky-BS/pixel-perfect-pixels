@@ -10,7 +10,12 @@
  * - Das Endtotal verwendet die bestehende Schweizer 5-Rappen-Rundung.
  * - Die Rundungsdifferenz ist Endtotal minus (Netto + MWST) und wird ausgewiesen, wenn sie nicht 0 ist.
  * - Ein Stundenansatz von 0 ist eine gültige Kulanz. Fehlende oder ungültige Ansätze werden nicht verrechnet.
+ * - Der fachliche Standardansatz für neue Einstellungen ist CHF 130/h. Gespeicherte individuelle Ansätze bleiben unverändert.
+ * - Negative Stunden und Mengen sind keine unterstützten Korrekturpositionen.
  */
+
+/** Fachlicher Standardansatz für neu angelegte Einstellungen. Kein Ersatzwert für ungeladene oder bestehende Einstellungen. */
+export const PROFESSIONAL_HOURLY_RATE = 130;
 
 export type HourlyRateStatus = "zero" | "positive" | "missing" | "invalid";
 
@@ -73,6 +78,64 @@ export function hourlyRateError(value: unknown): string | null {
   const { status } = classifyHourlyRate(value);
   if (status === "missing") return "Stundenansatz fehlt. CHF 0 muss ausdrücklich als Kulanz erfasst werden.";
   if (status === "invalid") return "Stundenansatz ungültig. Bitte 0 oder einen positiven Betrag eingeben.";
+  return null;
+}
+
+export function parseAmountInput(value: unknown): number | null {
+  if (value == null) return null;
+  if (typeof value === "string") {
+    const trimmed = value.trim().replace(",", ".");
+    if (!trimmed) return null;
+    value = trimmed;
+  }
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Stunden und Mengen dürfen 0 sein, aber nicht negativ. Negative Korrekturen laufen über Rabatt oder Gutschrift, nicht über Mengen. */
+export function hoursError(value: unknown, opts?: { requirePositive?: boolean }): string | null {
+  const n = parseAmountInput(value);
+  if (n == null) return "Stunden ungültig. Bitte 0 oder einen positiven Wert eingeben.";
+  if (n < 0) return "Negative Stunden werden nicht unterstützt. Bitte 0 oder einen positiven Wert eingeben.";
+  if (opts?.requirePositive && n <= 0) return "Stunden angeben";
+  return null;
+}
+
+export function quantityError(value: unknown): string | null {
+  const n = parseAmountInput(value);
+  if (n == null) return "Menge ungültig. Bitte 0 oder einen positiven Wert eingeben.";
+  if (n < 0) return "Negative Mengen werden nicht unterstützt. Bitte 0 oder einen positiven Wert eingeben.";
+  return null;
+}
+
+export function isBillableQuantity(value: unknown) {
+  const n = parseAmountInput(value);
+  return n != null && n >= 0;
+}
+
+export type SettingsRateSource = {
+  default_hourly_rate?: unknown;
+  service_hourly_rate?: unknown;
+} | null | undefined;
+
+/**
+ * Liest den gespeicherten Einstellungsansatz. Liefert null, solange die Einstellungen fehlen
+ * oder der gespeicherte Wert ungültig ist. Erfindet weder CHF 120 noch CHF 130.
+ * Regie verwendet den separaten service_hourly_rate, sonst den Projektansatz.
+ */
+export function settingsHourlyRate(settings: SettingsRateSource, kind: "project" | "service" = "project"): number | null {
+  if (!settings) return null;
+  if (kind === "service") {
+    const service = classifyHourlyRate(settings.service_hourly_rate);
+    if (service.rate != null) return service.rate;
+  }
+  return classifyHourlyRate(settings.default_hourly_rate).rate;
+}
+
+export function documentRateBlockReason(unresolvedRates: number, invalidQuantities = 0): string | null {
+  if (unresolvedRates > 0) return "Stundenansätze fehlen oder sind ungültig. Bitte vor der Freigabe klären.";
+  if (invalidQuantities > 0) return "Negative Stunden oder Mengen sind ungültig. Bitte vor der Freigabe korrigieren.";
   return null;
 }
 

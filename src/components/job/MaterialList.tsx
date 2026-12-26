@@ -11,6 +11,7 @@ import { Field } from "@/components/CustomerForm";
 import { StatusBadge } from "@/components/Brand";
 import { categoriesQuery } from "@/lib/queries";
 import { MATERIAL_STATUSES, UNITS, displayMaterialStatus, type Material } from "@/lib/app";
+import { quantityError } from "@/lib/money";
 import { ProductSearch } from "./ProductSearch";
 
 type Draft = Partial<Material> & { job_id: string };
@@ -34,6 +35,12 @@ export function MaterialEditor({ draft, onClose }: { draft: Draft | null; onClos
 
   async function save() {
     if (!cur) return;
+    const qtyErr = quantityError(cur.quantity ?? 0);
+    if (qtyErr) return toast.error(qtyErr);
+    if (cur.actual_quantity != null) {
+      const actualErr = quantityError(cur.actual_quantity);
+      if (actualErr) return toast.error(actualErr);
+    }
     const { id, created_at, updated_at, user_id, products: _products, ...rest } = cur as Draft & { products?: unknown };
     void created_at; void updated_at; void user_id; void _products;
     const payload = { ...rest, description: rest.description ?? "", job_id: cur.job_id };

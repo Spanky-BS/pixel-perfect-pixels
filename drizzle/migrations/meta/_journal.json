@@ -141,6 +141,13 @@
       "when": 1795104420598,
       "tag": "0019_invoice_conditions",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798310820000,
+      "tag": "0020_default_hourly_rate_130",
+      "breakpoints": true
     }
   ]
 }

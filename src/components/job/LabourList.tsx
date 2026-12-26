@@ -11,7 +11,7 @@ import { Field } from "@/components/CustomerForm";
 import { IconBtn } from "./MaterialList";
 import { settingsQuery } from "@/lib/queries";
 import { formatCHF, type Labour } from "@/lib/app";
-import { classifyHourlyRate, documentTotals, hourlyRateError, lineAmount, sumAmounts } from "@/lib/money";
+import { classifyHourlyRate, documentTotals, hoursError, hourlyRateError, lineAmount, sumAmounts } from "@/lib/money";
 
 type Draft = Partial<Labour> & { job_id: string };
 
@@ -37,6 +37,8 @@ export function LabourEditor({ draft, onClose }: { draft: Draft | null; onClose:
     if (!cur) return;
     const rateError = hourlyRateError(rateText);
     if (rateError) return toast.error(rateError);
+    const hoursErr = hoursError(cur.hours ?? 0);
+    if (hoursErr) return toast.error(hoursErr);
     const rate = classifyHourlyRate(rateText).rate;
     if (rate == null) return;
     const { id, created_at, updated_at, user_id, ...rest } = cur;

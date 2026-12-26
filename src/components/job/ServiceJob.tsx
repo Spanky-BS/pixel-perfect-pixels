@@ -25,6 +25,7 @@ import { Row } from "@/components/job/Kalkulation";
 import { ServiceReportAction } from "@/components/job/ServiceReport";
 import { address, customerName, displayServiceStatus, formatCHF, formatDate, signedUrls, uploadMedia, type Customer, type Job } from "@/lib/app";
 import { isTravelLabour, serviceBill, serviceInvoiceLines, serviceInvoiceLabelsChanged } from "@/lib/service-billing";
+import { documentRateBlockReason } from "@/lib/money";
 import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/Rechnung";
 import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
 import { cancelJob } from "@/lib/lifecycle";
@@ -294,7 +295,8 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   const amounts = { lines: lines as never, net: totals.net, vat_rate: vatRate, vat: totals.vat, total: totals.total, akonto_deducted: 0, amount_due: totals.amountDue };
 
   async function create() {
-    if (b.unresolvedRates > 0) return toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor der Rechnung klären.");
+    const blocked = documentRateBlockReason(b.unresolvedRates, b.invalidQuantities);
+    if (blocked) return toast.error(blocked);
     if (!lines.length) return toast.error("Noch keine Arbeit oder kein Material erfasst");
     setBusy(true);
     try {
@@ -316,7 +318,8 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   }
   async function recalc() {
     if (!inv) return;
-    if (b.unresolvedRates > 0) return toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor der Neuberechnung klären.");
+    const blocked = documentRateBlockReason(b.unresolvedRates, b.invalidQuantities);
+    if (blocked) return toast.error(blocked);
     if (!confirm("Rechnung mit den aktuellen Positionen neu berechnen?")) return;
     const { error } = await supabase.from("customer_invoices").update(amounts).eq("id", inv.id);
     if (error) return toast.error(error.message);
@@ -338,6 +341,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
         {totals.roundingDiff !== 0 && <Row label="Rundungsdifferenz" value={formatCHF(totals.roundingDiff)} />}
         <Row label="Total CHF" value={formatCHF(totals.total)} bold />
       {b.unresolvedRates > 0 && <p className="text-xs text-muted-foreground">{b.unresolvedRates} Arbeitsposition ohne gültigen Stundenansatz – vor der Rechnung klären.</p>}
+      {b.invalidQuantities > 0 && <p className="text-xs text-muted-foreground">{b.invalidQuantities} Position mit negativen Stunden oder Mengen – vor der Rechnung korrigieren.</p>}
       </div>
       {iban !== "ok" && (
         <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
@@ -383,6 +387,7 @@ function ServiceRapport({ job }: { job: ServiceJob }) {
   const warnings = [
     !work.length ? "Keine Arbeitszeit erfasst" : null,
     b.unresolvedRates > 0 ? "Stundenansatz fehlt oder ist ungültig" : null,
+    b.invalidQuantities > 0 ? "Negative Stunden oder Mengen sind ungültig" : null,
   ].filter(Boolean) as string[];
 
   async function patch(v: TablesUpdate<"jobs">) {

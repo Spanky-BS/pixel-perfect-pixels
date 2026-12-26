@@ -28,6 +28,7 @@ import {
 import { computeQuote, quoteDiscountPercent, quotedLabour } from "@/lib/project-quote";
 import { unitSalesPrice } from "@/lib/products";
 import { round5 } from "@/lib/customer-invoice";
+import { documentRateBlockReason, settingsHourlyRate } from "@/lib/money";
 import { ExclusionsSection, OfferRubrics } from "@/components/job/OfferRubrics";
 import { offerRows, type OfferRow } from "@/lib/offer-editor";
 import { effectiveExclusions, groupByRubric, rubricByCode } from "@/lib/rubrics";
@@ -80,7 +81,7 @@ export function OfferteWorkspace({
   const offerDiscount = quoteDiscountPercent(job);
   const totals = computeQuote(labour.data, materials.data, vatRate, markup, offerDiscount);
   const lastSent = (sent.data ?? []).find((q) => q.status === "Versendet");
-  const rate = Number(settings.data?.default_hourly_rate ?? 120);
+  const rate = settingsHourlyRate(settings.data);
   const rows = offerRows(quoted, materials.data ?? [], markup, job.offer_text_rows);
   const texts = (job.offer_rubric_texts && typeof job.offer_rubric_texts === "object" && !Array.isArray(job.offer_rubric_texts) ? job.offer_rubric_texts : {}) as Record<string, string>;
   const exclusions = effectiveExclusions(job.offer_exclusions, settings.data?.offer_exclusions);
@@ -98,6 +99,7 @@ export function OfferteWorkspace({
 
   async function seedDefaults() {
     if (seedingJobs.has(jobId)) return;
+    if (rate == null) return toast.error("Stundenansatz aus den Einstellungen wird noch geladen.");
     seedingJobs.add(jobId);
     try {
       const { data: existing } = await supabase.from("labour_items").select("description").eq("job_id", jobId);
@@ -133,6 +135,9 @@ export function OfferteWorkspace({
 
       {!locked && totals.unresolvedRates > 0 && (
         <p className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">{totals.unresolvedRates} Arbeitsposition{totals.unresolvedRates === 1 ? "" : "en"} ohne gültigen Stundenansatz. Bitte vor dem Versand oder der Bestätigung klären.</p>
+      )}
+      {!locked && totals.invalidQuantities > 0 && (
+        <p className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">{totals.invalidQuantities} Position{totals.invalidQuantities === 1 ? "" : "en"} mit negativen Stunden oder Mengen. Bitte vor dem Versand oder der Bestätigung korrigieren.</p>
       )}
 
       {!locked && <JobHints jobId={jobId} stage="offerte" snapshot={snapshot} />}
@@ -207,7 +212,8 @@ export function OfferteWorkspace({
           <div className="grid grid-cols-[1fr_auto] gap-2">
             <button
               onClick={() => {
-                if (totals.unresolvedRates > 0) return toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor der Bestätigung klären.");
+                const blocked = documentRateBlockReason(totals.unresolvedRates, totals.invalidQuantities);
+                if (blocked) return toast.error(blocked);
                 if (confirm("Offerte vom Kunden bestätigt? Das Projekt wechselt in die Ausführung.")) onConfirmed();
               }}
               className="flex h-12 items-center justify-center gap-2 rounded-xl bg-workflow text-[15px] font-semibold text-workflow-foreground"
@@ -326,8 +332,9 @@ function OffertePdfActions({
 
   async function run(mode: "download" | "mail", previewFile?: File) {
     if (!ref.current) return;
-    if (mode === "mail" && totals.unresolvedRates > 0) {
-      toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor dem Versand klären.");
+    const blocked = documentRateBlockReason(totals.unresolvedRates, totals.invalidQuantities);
+    if (blocked && (mode === "mail" || mode === "download")) {
+      toast.error(blocked);
       return;
     }
     setBusy(true);

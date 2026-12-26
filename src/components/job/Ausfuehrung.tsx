@@ -24,7 +24,7 @@ import {
   type Material,
 } from "@/lib/app";
 import { extraLabour, quotedLabour } from "@/lib/project-quote";
-import { classifyHourlyRate } from "@/lib/money";
+import { hoursError, quantityError, settingsHourlyRate } from "@/lib/money";
 import { SupplierSearch } from "@/components/job/SupplierSearch";
 import { addCatalogHitAsExtraMaterial } from "@/lib/suppliers/add-to-offer";
 import { parseVoiceTime } from "@/lib/voice-time";
@@ -87,8 +87,9 @@ export function AusfuehrungWorkspace({
 
   async function saveActualQty(m: Material) {
     const raw = actualQty[m.id] ?? String(m.actual_quantity ?? "");
-    const n = Number(raw);
-    if (!Number.isFinite(n)) return toast.error("Menge ungültig");
+    const qtyErr = quantityError(raw);
+    if (qtyErr) return toast.error(qtyErr);
+    const n = Number(String(raw).replace(",", "."));
     const { error } = await supabase.from("material_requirements").update({ actual_quantity: n }).eq("id", m.id);
     if (error) return toast.error(error.message);
     qc.invalidateQueries({ queryKey: ["materials", jobId] });
@@ -310,20 +311,21 @@ function TimeEntrySheet({
   const [saving, setSaving] = useState(false);
 
   async function save() {
+    const hoursErr = hoursError(hours.replace(",", "."), { requirePositive: true });
+    if (hoursErr) return toast.error(hoursErr);
     const h = Number(hours.replace(",", "."));
-    if (!Number.isFinite(h) || h <= 0) return toast.error("Stunden angeben");
     setSaving(true);
     try {
       let labourId: string | null = null;
       if (extra) {
         if (!description.trim()) return toast.error("Beschreibung angeben");
-        const defaultRate = classifyHourlyRate(settings.data?.default_hourly_rate);
-        if (defaultRate.rate == null) return toast.error("Standard-Stundensatz in den Einstellungen prüfen");
+        const defaultRate = settingsHourlyRate(settings.data);
+        if (defaultRate == null) return toast.error("Standard-Stundensatz in den Einstellungen prüfen");
         const { data, error } = await supabase.from("labour_items").insert({
           job_id: jobId,
           description: description.trim(),
           hours: 0,
-          hourly_rate: defaultRate.rate,
+          hourly_rate: defaultRate,
           notes: note.trim() || null,
           source: EXECUTION_SOURCE,
           sort_order: Date.now() % 1e9,
@@ -426,15 +428,17 @@ export function ProjectExecutionCapture({
     const today = new Date().toISOString().slice(0, 10);
     try {
       for (const row of labour.filter((r) => r.keep)) {
+        const hoursErr = hoursError(row.hours, { requirePositive: true });
+        if (hoursErr) throw new Error(hoursErr);
         let labourId = row.labourItemId;
         if (row.extra || !labourId) {
-          const defaultRate = classifyHourlyRate(settings.data?.default_hourly_rate);
-          if (defaultRate.rate == null) throw new Error("Standard-Stundensatz in den Einstellungen prüfen");
+          const defaultRate = settingsHourlyRate(settings.data);
+          if (defaultRate == null) throw new Error("Standard-Stundensatz in den Einstellungen prüfen");
           const { data, error } = await supabase.from("labour_items").insert({
             job_id: jobId,
             description: row.description,
             hours: 0,
-            hourly_rate: defaultRate.rate,
+            hourly_rate: defaultRate,
             notes: row.note || null,
             source: EXECUTION_SOURCE,
             sort_order: Date.now() % 1e9,
@@ -453,6 +457,8 @@ export function ProjectExecutionCapture({
         if (error) throw error;
       }
       for (const row of material.filter((r) => r.keep)) {
+        const qtyErr = quantityError(row.quantity);
+        if (qtyErr) throw new Error(qtyErr);
         if (row.materialId) {
           const { error } = await supabase.from("material_requirements").update({ actual_quantity: row.quantity }).eq("id", row.materialId);
           if (error) throw error;

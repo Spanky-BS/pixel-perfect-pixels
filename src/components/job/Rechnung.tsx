@@ -27,6 +27,7 @@ import {
   INVOICE_KIND_LABEL, addDays, formatISODate, ibanStatus, invoiceLinesFromActuals, invoiceTotals,
   nextInvoiceNumber, qrBillData, round2, sumLines, todayISO, type InvoiceLine,
 } from "@/lib/customer-invoice";
+import { documentRateBlockReason, settingsHourlyRate } from "@/lib/money";
 import type { Database } from "@/integrations/supabase/types";
 
 type Invoice = Database["public"]["Tables"]["customer_invoices"]["Row"];
@@ -74,7 +75,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
     labour: labour.data ?? [],
     times: times.data ?? [],
     materials: (materials.data ?? []) as never,
-    defaultRate: Number(s?.default_hourly_rate ?? 120),
+    defaultRate: settingsHourlyRate(s) ?? 0,
     markup,
     discountPercent: Number(job.offer_discount_percent ?? 0),
   });
@@ -118,8 +119,9 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
       setCondOpen(false);
       return refresh();
     }
+    const blocked = documentRateBlockReason(actual.unresolvedRates, actual.invalidQuantities);
+    if (blocked) return toast.error(blocked);
     if (!actual.lines.length) return toast.error("Noch keine Stunden oder kein Material erfasst");
-    if (actual.unresolvedRates > 0) return toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor der Rechnung klären.");
     if (actual.unpriced && !confirm(`${actual.unpriced} Material ohne Preis wird nicht verrechnet. Trotzdem erstellen?`)) return;
     setCreating(true);
     try {
@@ -150,7 +152,8 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
 
   async function recalc() {
     if (!schluss) return;
-    if (actual.unresolvedRates > 0) return toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor der Neuberechnung klären.");
+    const blocked = documentRateBlockReason(actual.unresolvedRates, actual.invalidQuantities);
+    if (blocked) return toast.error(blocked);
     if (!confirm("Schlussrechnung mit den aktuellen Zahlen aus Offerte und Ausführung neu berechnen?")) return;
     const { error } = await supabase.from("customer_invoices").update(amounts).eq("id", schluss.id);
     if (error) return toast.error(error.message);
@@ -175,7 +178,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         )}
       </section>
 
-      {(iban !== "ok" || actual.unpriced > 0 || actual.unresolvedRates > 0) && (
+      {(iban !== "ok" || actual.unpriced > 0 || actual.unresolvedRates > 0 || actual.invalidQuantities > 0) && (
         <div className="flex gap-2.5 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <div className="space-y-0.5">
@@ -183,6 +186,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
             {iban === "invalid" && <p>Die IBAN in den Einstellungen ist ungültig. <Link to="/einstellungen" className="font-medium text-primary">Prüfen</Link></p>}
             {actual.unpriced > 0 && <p>{actual.unpriced} Material ohne Preis – wird nicht verrechnet.</p>}
             {actual.unresolvedRates > 0 && <p>{actual.unresolvedRates} Arbeitsposition ohne gültigen Stundenansatz – vor der Rechnung klären.</p>}
+            {actual.invalidQuantities > 0 && <p>{actual.invalidQuantities} Position mit negativen Stunden oder Mengen – vor der Rechnung korrigieren.</p>}
           </div>
         </div>
       )}

@@ -1,6 +1,6 @@
 import { isQuotedLabour, type Labour, type Material } from "@/lib/app";
 import { discountPercent, discountedAmount } from "@/lib/discount";
-import { classifyHourlyRate, discountAmount, documentTotals, lineAmount, sumAmounts } from "@/lib/money";
+import { classifyHourlyRate, discountAmount, documentTotals, isBillableQuantity, lineAmount, sumAmounts } from "@/lib/money";
 import { unitSalesPrice, type Product } from "@/lib/products";
 
 export function linkedProduct(row: { products?: Product | Product[] | null }): Product | null {
@@ -10,6 +10,7 @@ export function linkedProduct(row: { products?: Product | Product[] | null }): P
 }
 
 export function labourQuoteAmount(l: Pick<Labour, "hours" | "hourly_rate">) {
+  if (!isBillableQuantity(l.hours)) return null;
   const rate = classifyHourlyRate(l.hourly_rate);
   if (rate.rate == null) return null;
   return lineAmount(Number(l.hours), rate.rate);
@@ -36,6 +37,7 @@ export type QuoteTotals = {
   roundingDiff: number;
   total: number;
   unresolvedRates: number;
+  invalidQuantities: number;
   incomplete: boolean;
 };
 
@@ -47,10 +49,16 @@ export function computeQuote(
   offerDiscount = 0,
 ): QuoteTotals {
   const lab = quotedLabour(labour);
-  const hours = lab.reduce((s, l) => s + Number(l.hours), 0);
   let unresolvedRates = 0;
+  let invalidQuantities = 0;
   const labourAmounts: number[] = [];
+  let hours = 0;
   lab.forEach((l) => {
+    if (!isBillableQuantity(l.hours)) {
+      invalidQuantities += 1;
+      return;
+    }
+    hours += Number(l.hours);
     const amount = labourQuoteAmount(l);
     if (amount == null) unresolvedRates += 1;
     else labourAmounts.push(amount);
@@ -59,6 +67,10 @@ export function computeQuote(
   const materialAmounts: number[] = [];
   let unpriced = 0;
   (materials ?? []).forEach((m) => {
+    if (!isBillableQuantity(m.quantity)) {
+      invalidQuantities += 1;
+      return;
+    }
     const p = linkedProduct(m);
     const qty = Number(m.quantity);
     const vk = p ? unitSalesPrice(p, fallbackMarkup) : null;
@@ -83,7 +95,8 @@ export function computeQuote(
     roundingDiff: totals.roundingDiff,
     total: totals.total,
     unresolvedRates,
-    incomplete: unpriced > 0 || unresolvedRates > 0,
+    invalidQuantities,
+    incomplete: unpriced > 0 || unresolvedRates > 0 || invalidQuantities > 0,
   };
 }
 

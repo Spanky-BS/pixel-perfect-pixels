@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyHourlyRate, discountAmount, documentTotals, lineAmount, round2, sumAmounts } from "./money";
+import { PROFESSIONAL_HOURLY_RATE, classifyHourlyRate, discountAmount, documentRateBlockReason, documentTotals, hoursError, lineAmount, quantityError, round2, settingsHourlyRate, sumAmounts } from "./money";
 
 describe("gemeinsame Betragsrechnung", () => {
   it("rundet Positionen auf Rappen und addiert die gerundeten Beträge", () => {
@@ -33,5 +33,28 @@ describe("gemeinsame Betragsrechnung", () => {
     expect(classifyHourlyRate("").status).toBe("missing");
     expect(classifyHourlyRate(-1).status).toBe("invalid");
     expect(classifyHourlyRate("abc").status).toBe("invalid");
+  });
+
+  it("nimmt für ungeladene Einstellungen keinen Ersatzansatz", () => {
+    expect(PROFESSIONAL_HOURLY_RATE).toBe(130);
+    expect(settingsHourlyRate(undefined)).toBeNull();
+    expect(settingsHourlyRate(null)).toBeNull();
+    expect(settingsHourlyRate({})).toBeNull();
+    expect(settingsHourlyRate({ default_hourly_rate: 120 })).toBe(120);
+    expect(settingsHourlyRate({ default_hourly_rate: 145.5 })).toBe(145.5);
+    expect(settingsHourlyRate({ default_hourly_rate: 130, service_hourly_rate: 0 }, "service")).toBe(0);
+    expect(settingsHourlyRate({ default_hourly_rate: 130, service_hourly_rate: 140 }, "service")).toBe(140);
+    expect(settingsHourlyRate({ default_hourly_rate: 130 }, "service")).toBe(130);
+  });
+
+  it("lehnt negative Stunden und Mengen ab", () => {
+    expect(hoursError(-1)).toMatch(/Negative Stunden/);
+    expect(hoursError(0)).toBeNull();
+    expect(hoursError(1.5)).toBeNull();
+    expect(quantityError(-0.5)).toMatch(/Negative Mengen/);
+    expect(quantityError(0)).toBeNull();
+    expect(documentRateBlockReason(1)).toMatch(/Stundenansätze/);
+    expect(documentRateBlockReason(0, 1)).toMatch(/Negative Stunden/);
+    expect(documentRateBlockReason(0, 0)).toBeNull();
   });
 });

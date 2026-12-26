@@ -12,7 +12,7 @@ import { settingsQuery, productsQuery } from "@/lib/queries";
 import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, UNITS, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
 import { cropCanvasInk } from "@/lib/signature";
 import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, missingServiceExtras, serviceExtraLabel } from "@/lib/service-billing";
-import { classifyHourlyRate, hourlyRateError, lineAmount, sumAmounts } from "@/lib/money";
+import { classifyHourlyRate, hoursError, hourlyRateError, isBillableQuantity, lineAmount, quantityError, settingsHourlyRate, sumAmounts } from "@/lib/money";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { Row } from "./Kalkulation";
 import { SupplierSearch } from "./SupplierSearch";
@@ -48,12 +48,13 @@ export function useServiceTotals(jobId: string) {
   const ext = useRows("service_additional_costs", jobId);
   const billedLab = (lab.data ?? []).filter((r) => !isTravelLabour(r));
   const labour = sumAmounts(billedLab.flatMap((r) => {
+    if (!isBillableQuantity(r["hours"] ?? 0)) return [];
     const rate = classifyHourlyRate(r["hourly_rate"]);
     return rate.rate == null ? [] : [lineAmount(Number(r["hours"]) || 0, rate.rate)];
   }));
-  const material = sumAmounts((mat.data ?? []).map((r) => lineAmount(Number(r["quantity"]) || 0, Number(r["sales_price"]) || 0)));
-  const extras = sumAmounts((ext.data ?? []).filter((r) => !isVehicleExtra(r)).map((r) => lineAmount(Number(r["quantity"]) || 0, Number(r["price"]) || 0)));
-  const hours = billedLab.reduce((s, r) => s + Number(r["hours"]), 0);
+  const material = sumAmounts((mat.data ?? []).flatMap((r) => isBillableQuantity(r["quantity"] ?? 0) ? [lineAmount(Number(r["quantity"]) || 0, Number(r["sales_price"]) || 0)] : []));
+  const extras = sumAmounts((ext.data ?? []).filter((r) => !isVehicleExtra(r)).flatMap((r) => isBillableQuantity(r["quantity"] ?? 0) ? [lineAmount(Number(r["quantity"]) || 0, Number(r["price"]) || 0)] : []));
+  const hours = billedLab.reduce((s, r) => s + (isBillableQuantity(r["hours"] ?? 0) ? Number(r["hours"]) : 0), 0);
   return { labour, material, extras, hours, lab, mat, ext };
 }
 
@@ -80,8 +81,7 @@ export function ServiceLabour({
   const settings = useQuery(settingsQuery());
   const { lab } = useServiceTotals(jobId);
   const [d, setD] = useState<AnyRow | null>(null);
-  const configuredRate = classifyHourlyRate(settings.data?.service_hourly_rate ?? settings.data?.default_hourly_rate);
-  const rate = configuredRate.rate;
+  const rate = settingsHourlyRate(settings.data, "service");
   const technician = defaultTechnician(settings.data);
   const refresh = () => qc.invalidateQueries({ queryKey: ["service_labour_entries", jobId] });
 
@@ -123,6 +123,8 @@ export function ServiceLabour({
       <EditSheet title="Arbeitszeit" row={d} onClose={() => setD(null)} onSave={async () => {
         const rateError = hourlyRateError(d?.["hourly_rate"]);
         if (rateError) throw new Error(rateError);
+        const hoursErr = hoursError(d?.["hours"] ?? 0);
+        if (hoursErr) throw new Error(hoursErr);
         const savedRate = classifyHourlyRate(d?.["hourly_rate"]).rate;
         if (savedRate == null) return;
         await saveRow("service_labour_entries", { ...d!, hourly_rate: savedRate });
@@ -209,7 +211,13 @@ export function ServiceMaterial({
           }
         }}
       />
-      <EditSheet title="Material" row={d} onClose={() => setD(null)} onSave={async () => { await saveRow("service_material_entries", { ...d!, sales_price: Number(d!["sales_price"] ?? 0), quantity: Number(d!["quantity"] ?? 1) }); refresh(); setD(null); }}>
+      <EditSheet title="Material" row={d} onClose={() => setD(null)} onSave={async () => {
+        const qtyErr = quantityError(d?.["quantity"] ?? 1);
+        if (qtyErr) throw new Error(qtyErr);
+        await saveRow("service_material_entries", { ...d!, sales_price: Number(d!["sales_price"] ?? 0), quantity: Number(d!["quantity"] ?? 1) });
+        refresh();
+        setD(null);
+      }}>
         {d && <>
           {txt("description", "Beschreibung", "z.B. Siphon 5/4\"")}
           {(products.data?.length ?? 0) > 0 && (
@@ -301,7 +309,7 @@ export function ServiceVehicleFee({ jobId, startEdit, onStarted }: { jobId: stri
 
   async function saveAmount() {
     const price = Number(amount);
-    if (!Number.isFinite(price)) return toast.error("Betrag ungültig");
+    if (!Number.isFinite(price) || price < 0) return toast.error("Betrag ungültig. Negative Korrekturen werden nicht unterstützt.");
     const id = row?.["id"];
     if (typeof id === "string") {
       const { error } = await supabase.from("service_additional_costs").update({ price, quantity: 1, description: VEHICLE_KIND }).eq("id", id);
@@ -429,7 +437,13 @@ export function ServiceExtras({
       ))}
       {!other.length && <Empty text="Keine Zusatzkosten erfasst." />}
       {other.length > 0 && <div className="rounded-lg bg-muted px-4 py-2"><Row label="Zusatzkosten total" value={formatCHF(otherTotal)} bold /></div>}
-      <EditSheet title="Zusatzkosten" row={d} onClose={() => setD(null)} onSave={async () => { await saveRow("service_additional_costs", d!); refresh(); setD(null); }}>
+      <EditSheet title="Zusatzkosten" row={d} onClose={() => setD(null)} onSave={async () => {
+        const qtyErr = quantityError(d?.["quantity"] ?? 1);
+        if (qtyErr) throw new Error(qtyErr);
+        await saveRow("service_additional_costs", d!);
+        refresh();
+        setD(null);
+      }}>
         {d && <>
           <Field label="Art">
             <select className="h-12 w-full rounded-md border border-input bg-card px-3 text-base" value={String(d["kind"] ?? "Sonstiges")} onChange={(e) => setD({ ...d, kind: e.target.value, description: String(d["description"] || e.target.value) })}>
