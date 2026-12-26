@@ -30,6 +30,8 @@ vi.mock("@/lib/mail", () => ({ greeting: () => "", signature: () => "", sendPdfB
 
 import { OfferteWorkspace } from "./Offerte";
 import { StatusStepper } from "./StatusStepper";
+import { WorkflowGuide } from "./WorkflowGuide";
+import { projectGuidance } from "@/lib/workflow-guidance";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -60,6 +62,15 @@ describe("Navigation ist keine fachliche Bestätigung", () => {
     fireEvent.click(screen.getByRole("button", { name: "Standard-Arbeiten hinzufügen" }));
     await waitFor(() => expect(db.insert).toHaveBeenCalledTimes(1));
     expect(db.insert.mock.calls[0]?.[0]).toEqual(expect.arrayContaining([expect.objectContaining({ hours: 0, hourly_rate: 130, job_id: "test-job" })]));
+    expect(db.update).not.toHaveBeenCalled();
+  });
+
+  it("wechselt von Grobkosten direkt zur Offerte, ohne etwas zu bestätigen", () => {
+    const select = vi.fn();
+    render(<WorkflowGuide step="Grobkosten" action={projectGuidance("Grobkosten", false, false)} previous="Begehung" onSelect={select} />);
+    fireEvent.click(screen.getByRole("button", { name: "Weiter zur Offerte" }));
+    expect(select).toHaveBeenCalledWith("Offerte");
+    expect(db.insert).not.toHaveBeenCalled();
     expect(db.update).not.toHaveBeenCalled();
   });
 

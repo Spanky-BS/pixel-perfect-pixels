@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ChevronDown, Minus, Plus, RefreshCw, Sparkles, Trash2, FileCheck2, XCircle } from "lucide-react";
+import { ArrowRight, ChevronDown, Minus, Plus, RefreshCw, Sparkles, Trash2, FileCheck2, XCircle } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
 import { settingsQuery } from "@/lib/queries";
@@ -41,7 +41,7 @@ async function hasCaptures(jobId: string) {
   return r.some((x) => (x.count ?? 0) > 0);
 }
 
-export function CostEstimate({ jobId, onWantsOffer, onDeclined, questions }: { jobId: string; onWantsOffer: () => void; onDeclined: () => void; questions?: React.ReactNode }) {
+export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, questions }: { jobId: string; onWantsOffer: () => void; onSkipEstimate: () => void; onDeclined: () => void; questions?: React.ReactNode }) {
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
   const ai = useAnalyzeAndApply(jobId);
@@ -122,6 +122,12 @@ export function CostEstimate({ jobId, onWantsOffer, onDeclined, questions }: { j
           <button onClick={analyzeAndCalc} disabled={ai.busy} className="flex h-13 w-full items-center justify-center gap-2 rounded-xl bg-primary text-base font-semibold text-primary-foreground disabled:opacity-60" style={{ boxShadow: "var(--shadow-primary)" }}>
             <Sparkles className="h-5 w-5" /> {ai.busy ? "KI wertet Begehung aus…" : "Mit KI analysieren"}
           </button>
+          <div className="border-t border-border pt-3">
+            <button type="button" onClick={onSkipEstimate} className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-border bg-card text-[15px] font-semibold text-primary active:bg-muted">
+              Ohne Grobkosten zur Offerte <ArrowRight className="h-5 w-5" />
+            </button>
+            <p className="mt-2 text-xs text-muted-foreground">Direkt zur Offerte – ohne KI-Analyse und ohne Kundenbestätigung.</p>
+          </div>
         </section>
         {questions}
       </div>
@@ -225,6 +231,9 @@ export function CostEstimate({ jobId, onWantsOffer, onDeclined, questions }: { j
             className="flex h-12 items-center justify-center gap-1.5 rounded-xl border border-border px-4 text-sm font-medium text-destructive"
           ><XCircle className="h-4 w-4" /> Abgesagt</button>
         </div>
+        <button type="button" onClick={onSkipEstimate} className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-semibold text-primary active:bg-muted">
+          Direkt zur Offerte <ArrowRight className="h-4 w-4" />
+        </button>
       </section>
     </div>
   );

@@ -10,9 +10,9 @@ describe("Projektführung", () => {
     expect(projectGuidance("Offerte", false, false).next).toBeUndefined();
     expect(projectGuidance("Offerte", true, false).next).toBe("Ausführung");
   });
-  it("führt vor der Offerte zum ausdrücklichen Kundenentscheid", () => {
-    expect(projectGuidance("Grobkosten", false, false).target).toBe("estimate-decision");
-    expect(projectGuidance("Grobkosten", false, false).next).toBeUndefined();
+  it("ermöglicht die Offerte ohne Grobkosten und ohne Kundenbestätigung", () => {
+    expect(projectGuidance("Grobkosten", false, false)).toMatchObject({ next: "Offerte", label: "Weiter zur Offerte" });
+    expect(projectGuidance("Grobkosten", false, false).target).toBeUndefined();
   });
   it("führt erst mit einer Rechnung zum Abschluss", () => {
     expect(projectGuidance("Rechnung", true, false).target).toBe("project-invoice");

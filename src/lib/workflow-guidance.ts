@@ -4,7 +4,7 @@ export type WorkflowAction = { label: string; hint: string; next?: string; targe
 export function projectGuidance(step: string, offerConfirmed: boolean, invoiceCreated: boolean): WorkflowAction {
   switch (step) {
     case "Begehung": return { label: "Weiter zu Grobkosten", hint: "Aufnahmen auswerten und Kosten prüfen.", next: "Grobkosten" };
-    case "Grobkosten": return { label: "Kundenentscheid prüfen", hint: "Erst nach Kundenzusage die Offerte erstellen.", target: "estimate-decision" };
+    case "Grobkosten": return { label: "Weiter zur Offerte", hint: "Grobkosten sind optional. Es wird nichts automatisch bestätigt.", next: "Offerte" };
     case "Offerte": return offerConfirmed
       ? { label: "Weiter zur Ausführung", hint: "Die Offerte ist bestätigt.", next: "Ausführung" }
       : { label: "Offerte prüfen & bestätigen", hint: "PDF prüfen / senden. Nur nach Kundenzusage bestätigen.", target: "offer-decision" };

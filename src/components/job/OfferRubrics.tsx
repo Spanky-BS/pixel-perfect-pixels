@@ -193,9 +193,15 @@ export function OfferRubrics({
           const total = list.reduce((s, r) => s + (r.amount ?? 0), 0);
           return (
             <section key={rub.code} className="space-y-2">
-              <div className="flex items-baseline justify-between gap-2 px-1">
-                <h2 className="section-title"><span className="tabular text-muted-foreground">{rub.code}</span> {rub.title}</h2>
-                <span className="shrink-0 text-sm font-semibold tabular">{formatCHF(total)}</span>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-primary/15 bg-primary/[0.07] px-3 py-3 sm:px-4">
+                <h2 className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[15px] font-bold leading-snug text-primary sm:text-base">
+                  <span className="shrink-0 text-base font-extrabold tabular sm:text-lg">{rub.code}</span>
+                  <span className="min-w-0">{rub.title}</span>
+                </h2>
+                <div className="shrink-0 text-right">
+                  <span className="block text-[10px] font-semibold uppercase tracking-wide text-primary/70">Total</span>
+                  <span className="block text-base font-bold tabular text-foreground sm:text-lg">{formatCHF(total)}</span>
+                </div>
               </div>
               <div className="list-group">
                 <RubricText

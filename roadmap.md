@@ -1,3 +1,9 @@
+# Optionale Grobkosten & Rubrikdarstellung
+
+- [x] Direkter Wechsel von Grobkosten zur Offerte ohne KI-Analyse oder Kundenbestätigung
+- [x] BKP-Rubriken in der Offertenmaske mit kräftiger blauer Kopfzeile und rechtsbündigem Total
+- [x] Beide Anpassungen sowie unveränderte Navigation und Offertenfunktionen testen
+
 # Offerten-Erweiterungen
 
 - [x] Ein einziger Offertenrabatt vor MWST und Schlusstotal statt Rabatten auf einzelnen Positionen

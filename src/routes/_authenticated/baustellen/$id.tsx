@@ -279,6 +279,7 @@ function JobPage() {
             setSelectedWorkflowStep("Offerte");
             toast.success("Kunde will Offerte – weiter mit der Offerte");
           }}
+          onSkipEstimate={() => setSelectedWorkflowStep("Offerte")}
           onDeclined={() => { setCancelReason("Kunde hat nach Grobkosten abgesagt"); setCancelOpen(true); }}
           onDeclinedOffer={() => { setCancelReason("Offerte abgelehnt"); setCancelOpen(true); }}
         />
@@ -357,6 +358,7 @@ function ProjectStepContent({
   onComplete,
   onDeleted,
   onWantsOffer,
+  onSkipEstimate,
   onDeclined,
   onDeclinedOffer,
 }: {
@@ -375,6 +377,7 @@ function ProjectStepContent({
   onComplete: () => void;
   onDeleted: () => void;
   onWantsOffer: () => void;
+  onSkipEstimate: () => void;
   onDeclined: () => void;
   onDeclinedOffer: () => void;
 }) {
@@ -392,7 +395,7 @@ function ProjectStepContent({
     case "Analyse":
     case "Grobkosten":
       return (
-        <CostEstimate jobId={jobId} onWantsOffer={onWantsOffer} onDeclined={onDeclined} questions={<OpenQuestions jobId={jobId} />} />
+        <CostEstimate jobId={jobId} onWantsOffer={onWantsOffer} onSkipEstimate={onSkipEstimate} onDeclined={onDeclined} questions={<OpenQuestions jobId={jobId} />} />
       );
     case "Produktauswahl":
     case "Kalkulation":
