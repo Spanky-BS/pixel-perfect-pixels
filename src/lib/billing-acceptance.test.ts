@@ -154,4 +154,76 @@ describe("Abnahme Betragsrechnung und Kulanz", () => {
     expect(invoiceTotals(0, 8.1).total).toBe(0);
     expect(invoiceTotals(10.005, 0).net).toBe(10.01);
   });
+
+  it("lässt bewusst gespeicherte Zusatzarbeit zu CHF 0 als Kulanz und ersetzt sie nicht", () => {
+    const invoice = invoiceLinesFromActuals({
+      labour: [{ id: "x", description: "Alte Zusatzarbeit", hourly_rate: 0, hours: 0, source: "execution" }],
+      times: [{ labour_item_id: "x", hours: 2 }],
+      materials: [],
+      defaultRate: 130,
+      markup: 0,
+    });
+    expect(invoice.lines).toEqual([
+      { kind: "arbeit", rubric: expect.any(String), description: "Alte Zusatzarbeit", qty: 2, unit: "h", price: 0, amount: 0, extra: true },
+    ]);
+    expect(invoice.unresolvedRates).toBe(0);
+    expect(invoice.extraNet).toBe(0);
+  });
+
+  it("verrechnet negative Stunden und Mengen in Offerte, Rapport und Rechnung nicht still", () => {
+    const quote = computeQuote(
+      [{ hours: -2, hourly_rate: 130, source: "manual" } as Labour],
+      [{ quantity: -1, products: { sales_price: 40, purchase_price: null, markup: null } } as never],
+      8.1,
+      0,
+    );
+    expect(quote.labourTotal).toBe(0);
+    expect(quote.materialTotal).toBe(0);
+    expect(quote.invalidQuantities).toBe(2);
+    expect(quote.incomplete).toBe(true);
+
+    const invoice = invoiceLinesFromActuals({
+      labour: [{ id: "n", description: "Korrektur", hourly_rate: 130, hours: -2, source: "manual" }],
+      times: [],
+      materials: [{ description: "Rohr", unit: "m", quantity: -3, products: { sales_price: 10, purchase_price: null, markup: null } as never }],
+      defaultRate: 130,
+      markup: 0,
+    });
+    expect(invoice.lines).toEqual([]);
+    expect(invoice.invalidQuantities).toBe(2);
+
+    const report = serviceBill([{ description: "Service", hours: -1, hourly_rate: 130 }], [{ quantity: -2, sales_price: 20 }], [{ kind: "Entsorgung", quantity: -1, price: 10 }], 8.1);
+    expect(report.workCHF).toBe(0);
+    expect(report.materialCHF).toBe(0);
+    expect(report.extrasCHF).toBe(0);
+    expect(report.invalidQuantities).toBe(3);
+    expect(serviceInvoiceLines([{ description: "Service", hours: -1, hourly_rate: 130 }], [{ quantity: -2, sales_price: 20 }], [{ kind: "Entsorgung", quantity: -1, price: 10 }])).toEqual([]);
+  });
+
+  it("verrechnet negative Preise in Offerte, Rapport und Rechnung nicht still", () => {
+    const quote = computeQuote(
+      [{ hours: 1, hourly_rate: 130, source: "manual" } as Labour],
+      [{ quantity: 1, products: { sales_price: -40, purchase_price: null, markup: null } } as never],
+      8.1,
+      0,
+    );
+    expect(quote.materialTotal).toBe(0);
+    expect(quote.invalidQuantities).toBe(1);
+
+    const invoice = invoiceLinesFromActuals({
+      labour: [],
+      times: [],
+      materials: [{ description: "Rohr", unit: "m", quantity: 1, products: { sales_price: -10, purchase_price: null, markup: null } as never }],
+      defaultRate: 130,
+      markup: 0,
+    });
+    expect(invoice.lines).toEqual([]);
+    expect(invoice.invalidQuantities).toBe(1);
+
+    const report = serviceBill([], [{ quantity: 1, sales_price: -20 }], [{ kind: "Entsorgung", quantity: 1, price: -10 }], 8.1);
+    expect(report.materialCHF).toBe(0);
+    expect(report.extrasCHF).toBe(0);
+    expect(report.invalidQuantities).toBe(2);
+    expect(serviceInvoiceLines([], [{ quantity: 1, sales_price: -20 }], [{ kind: "Entsorgung", quantity: 1, price: -10 }])).toEqual([]);
+  });
 });

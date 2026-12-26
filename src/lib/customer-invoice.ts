@@ -3,7 +3,7 @@ import type { Data as QrBillData } from "swissqrbill/types";
 import { COMPANY } from "@/lib/company";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { rubricOf } from "@/lib/rubrics";
-import { classifyHourlyRate, discountAmount, documentTotals, lineAmount, round2, round5, sumAmounts } from "@/lib/money";
+import { classifyHourlyRate, discountAmount, documentTotals, isBillablePrice, isBillableQuantity, lineAmount, round2, round5, sumAmounts } from "@/lib/money";
 
 export { round2, round5 };
 
@@ -32,10 +32,16 @@ export function invoiceLinesFromActuals(input: {
   const lines: InvoiceLine[] = [];
   let hours = 0;
   let unresolvedRates = 0;
+  let invalidQuantities = 0;
   for (const l of input.labour) {
-    const h = l.source === "execution"
+    const booked = l.source === "execution"
       ? input.times.filter((t) => t.labour_item_id === l.id).reduce((s, t) => s + Number(t.hours), 0)
       : Number(l.hours ?? 0);
+    if (!isBillableQuantity(booked) || (l.source === "execution" && input.times.some((t) => t.labour_item_id === l.id && !isBillableQuantity(t.hours)))) {
+      invalidQuantities += 1;
+      continue;
+    }
+    const h = booked;
     if (h <= 0) continue;
     hours += h;
     const classified = classifyHourlyRate(l.hourly_rate);
@@ -48,11 +54,17 @@ export function invoiceLinesFromActuals(input: {
   }
   let unpriced = 0;
   for (const m of input.materials) {
-    const qty = m.actual_quantity != null ? Number(m.actual_quantity) : Number(m.quantity);
+    const rawQty = m.actual_quantity != null ? m.actual_quantity : m.quantity;
+    if (!isBillableQuantity(rawQty)) {
+      invalidQuantities += 1;
+      continue;
+    }
+    const qty = Number(rawQty);
     if (!(qty > 0)) continue;
     const raw = m.products;
     const p = Array.isArray(raw) ? raw[0] ?? null : raw ?? null;
     const vk = p ? unitSalesPrice(p, input.markup) : null;
+    if (vk != null && !isBillablePrice(vk)) { invalidQuantities += 1; continue; }
     if (vk == null) { unpriced += 1; continue; }
     const extra = m.source === "execution";
     lines.push({ kind: "material", rubric: rubricOf(m), description: p?.name || m.description || "Material", qty, unit: m.unit || "Stk", price: round2(vk), amount: lineAmount(qty, vk), ...(extra ? { extra } : {}) });
@@ -64,7 +76,7 @@ export function invoiceLinesFromActuals(input: {
   if (discount > 0) {
     lines.push({ kind: "rabatt", description: `Rabatt ${pct.toLocaleString("de-CH")} % auf Offerte`, qty: 1, unit: "", price: -discount, amount: -discount });
   }
-  return { lines, hours: round2(hours), unpriced, unresolvedRates, offerGross, offerNet: round2(offerGross - discount), discount, extraNet };
+  return { lines, hours: round2(hours), unpriced, unresolvedRates, invalidQuantities, offerGross, offerNet: round2(offerGross - discount), discount, extraNet };
 }
 
 /** Net → VAT → total (5 Rappen) → minus already invoiced Akonto (incl. VAT) → amount due. */

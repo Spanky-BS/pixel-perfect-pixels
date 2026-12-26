@@ -12,10 +12,14 @@ vi.mock("@/integrations/supabase/client", () => ({
   } },
 }));
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: [], isLoading: false }),
+  useQuery: (opts?: { queryKey?: unknown[] }) => (
+    opts?.queryKey?.[0] === "settings"
+      ? { data: { default_hourly_rate: 130, vat_rate: 8.1, default_material_markup: 0, offer_valid_days: 30 }, isLoading: false }
+      : { data: [], isLoading: false }
+  ),
   useQueryClient: () => ({ invalidateQueries: db.invalidate }),
 }));
-vi.mock("@/lib/queries", () => ({ settingsQuery: () => ({}) }));
+vi.mock("@/lib/queries", () => ({ settingsQuery: () => ({ queryKey: ["settings"] }) }));
 vi.mock("@/components/job/LabourList", () => ({ useLabour: () => ({ data: [], isLoading: false }) }));
 vi.mock("@/components/job/MaterialList", () => ({ useMaterials: () => ({ data: [] }) }));
 vi.mock("@/components/job/OfferRubrics", () => ({ OfferRubrics: () => null, ExclusionsSection: () => null }));
@@ -55,7 +59,7 @@ describe("Navigation ist keine fachliche Bestätigung", () => {
     render(offer().node);
     fireEvent.click(screen.getByRole("button", { name: "Standard-Arbeiten hinzufügen" }));
     await waitFor(() => expect(db.insert).toHaveBeenCalledTimes(1));
-    expect(db.insert.mock.calls[0]?.[0]).toEqual(expect.arrayContaining([expect.objectContaining({ hours: 0, job_id: "test-job" })]));
+    expect(db.insert.mock.calls[0]?.[0]).toEqual(expect.arrayContaining([expect.objectContaining({ hours: 0, hourly_rate: 130, job_id: "test-job" })]));
     expect(db.update).not.toHaveBeenCalled();
   });
 

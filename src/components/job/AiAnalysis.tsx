@@ -7,6 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
 import { analyzeJob } from "@/lib/ai.functions";
 import { categoriesQuery, settingsQuery } from "@/lib/queries";
+import { quantityError, settingsHourlyRate } from "@/lib/money";
 
 type P = Record<string, unknown>;
 const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -50,14 +51,17 @@ export function useAnalyzeAndApply(jobId: string) {
       }
       const { data: rows } = await supabase.from("ai_suggestions").select("*").eq("job_id", jobId).eq("state", "pending");
       const catId = (name: unknown) => cats.data?.find((c) => c.name.toLowerCase() === String(name ?? "").toLowerCase())?.id ?? null;
-      const rate = Number(settings.data?.default_hourly_rate ?? 120);
+      const rate = settingsHourlyRate(settings.data);
+      if (rate == null) throw new Error("Stundenansatz aus den Einstellungen prüfen");
       const mats = (rows ?? []).filter((x) => x.kind === "material").map((x, i) => {
         const p = (x.payload ?? {}) as P;
+        const quantity = n(p["menge"], 1);
+        if (quantityError(quantity)) return null;
         return {
-          job_id: jobId, category_id: catId(p["kategorie"]), description: s(p["beschreibung"]) ?? "", quantity: n(p["menge"], 1), unit: s(p["einheit"]) ?? "Stk",
+          job_id: jobId, category_id: catId(p["kategorie"]), description: s(p["beschreibung"]) ?? "", quantity, unit: s(p["einheit"]) ?? "Stk",
           preferred_brand: s(p["marke"]), dimensions: s(p["dimension"]), finish: s(p["ausfuehrung"]), notes: s(p["notiz"]), status: "Offen", source: "ai", sort_order: (Date.now() % 1e9) + i,
         };
-      }).filter((m) => m.description);
+      }).filter((m): m is NonNullable<typeof m> => !!m?.description);
       const labs = (rows ?? []).filter((x) => x.kind === "labour").map((x, i) => {
         const p = (x.payload ?? {}) as P;
         const h = typeof p["stunden"] === "number" && p["stunden"] > 0 ? p["stunden"] : null;

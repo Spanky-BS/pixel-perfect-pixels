@@ -17,6 +17,8 @@ import {
 } from "@/lib/service-report";
 import { trimSignatureImage } from "@/lib/signature";
 import { downloadFile, elementToPdf, shareOrDownload } from "@/lib/pdf";
+import { documentRateBlockReason } from "@/lib/money";
+import { serviceBill } from "@/lib/service-billing";
 
 type JobForReport = Job & { customers?: Customer | null };
 
@@ -299,6 +301,8 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
     extras: t.ext.data ?? [],
     signaturePath: job.signature_path,
   });
+  const bill = serviceBill(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? [], Number(settings.data?.vat_rate ?? 8.1));
+  const releaseBlocked = documentRateBlockReason(bill.unresolvedRates, bill.invalidQuantities);
 
   const sig = useQuery({
     queryKey: ["sig", job.signature_path],
@@ -362,6 +366,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
   );
 
   async function finalizeReport() {
+    if (releaseBlocked) throw new Error(releaseBlocked);
     if (rapportNr || job.report_number) return rapportNr ?? job.report_number;
     const { data, error } = await supabase.rpc("assign_service_report_number", { p_job_id: job.id });
     if (error) throw error;

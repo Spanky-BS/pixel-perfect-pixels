@@ -26,6 +26,7 @@ import { AusfuehrungWorkspace } from "@/components/job/Ausfuehrung";
 import { RechnungWorkspace, useCustomerInvoices } from "@/components/job/Rechnung";
 import { DEFAULT_SERVICE_PHOTO_CATEGORY, JOB_TYPE_LABEL, PROJECT_STEPS, address, customerName, displayServiceStatus, formatDate, normalizeStatus, type Customer, type Job, type Labour, type Material } from "@/lib/app";
 import { computeQuote } from "@/lib/project-quote";
+import { documentRateBlockReason, settingsHourlyRate } from "@/lib/money";
 import { StatusBadge } from "@/components/Brand";
 import { cancelJob, completeJob, isActiveJob, lifecycleLabel, lifecycleOf } from "@/lib/lifecycle";
 import { unitSalesPrice } from "@/lib/products";
@@ -112,7 +113,11 @@ function JobPage() {
   const viewStep = selectedWorkflowStep ?? persisted;
 
   const addMaterial = () => { setMat({ job_id: id, quantity: 1, unit: "Stk", status: "Offen" }); };
-  const addLabour = () => { setLab({ job_id: id, hours: 1, hourly_rate: Number(settings.data?.default_hourly_rate ?? 120) }); };
+  const addLabour = () => {
+    const rate = settingsHourlyRate(settings.data);
+    if (rate == null) return toast.error("Stundenansatz aus den Einstellungen wird noch geladen.");
+    setLab({ job_id: id, hours: 1, hourly_rate: rate });
+  };
 
   const captureTiles = (
     <section className="surface space-y-3 p-3">
@@ -244,6 +249,8 @@ function JobPage() {
             const { data: lab } = await supabase.from("labour_items").select("*").eq("job_id", id);
             const { data: mat } = await supabase.from("material_requirements").select("*, products(*)").eq("job_id", id);
             const totals = computeQuote(lab ?? [], mat ?? [], vatRate, Number(settings.data?.default_material_markup ?? 0), Number(j.offer_discount_percent));
+            const blocked = documentRateBlockReason(totals.unresolvedRates, totals.invalidQuantities);
+            if (blocked) { toast.error(blocked); return; }
             const { error: qErr } = await supabase.from("quotations").insert({
               job_id: id,
               status: "Bestätigt",

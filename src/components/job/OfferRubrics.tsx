@@ -39,6 +39,7 @@ import { generateRubricText } from "@/lib/ai.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { Textarea } from "@/components/ui/textarea";
 import { formatCHF, type Labour, type Material } from "@/lib/app";
+import { hoursError, quantityError } from "@/lib/money";
 import { moveOfferRow, type OfferRow, type OfferTextRow, type OfferTextStyle } from "@/lib/offer-editor";
 import { RUBRICS, groupByRubric, rubricOf } from "@/lib/rubrics";
 import { addCatalogHitToOffer } from "@/lib/suppliers/add-to-offer";
@@ -78,7 +79,7 @@ export function OfferRubrics({
   rows: OfferRow[];
   texts: Record<string, string>;
   locked: boolean;
-  rate: number;
+  rate: number | null;
   onEditLabour: (d: Partial<Labour> & { job_id: string }) => void;
   onEditMaterial: (d: Partial<Material> & { job_id: string }) => void;
   onPickProduct: (m: Material) => void;
@@ -148,6 +149,8 @@ export function OfferRubrics({
   }
 
   async function setQty(r: EditableRow, v: number) {
+    const qtyErr = r.kind === "arbeit" ? hoursError(v) : quantityError(v);
+    if (qtyErr) return toast.error(qtyErr);
     const { error } = r.kind === "arbeit"
       ? await supabase.from("labour_items").update({ hours: v }).eq("id", r.id)
       : await supabase.from("material_requirements").update({ quantity: v }).eq("id", r.id);
@@ -244,7 +247,10 @@ export function OfferRubrics({
                 )}
                 {!locked && (
                   <div className="grid grid-cols-2 border-t border-border md:grid-cols-4">
-                    <AddButton icon={<Plus className="h-4 w-4" />} label="Arbeit" onClick={() => onEditLabour({ job_id: jobId, hours: 1, hourly_rate: rate, rubric: rub.code })} />
+                    <AddButton icon={<Plus className="h-4 w-4" />} label="Arbeit" onClick={() => {
+                      if (rate == null) return toast.error("Stundenansatz aus den Einstellungen wird noch geladen.");
+                      onEditLabour({ job_id: jobId, hours: 1, hourly_rate: rate, rubric: rub.code });
+                    }} />
                     <AddButton icon={<Plus className="h-4 w-4" />} label="Material" onClick={() => setSearchFor(rub.code)} />
                     <AddButton icon={<Type className="h-4 w-4" />} label="Freitext" onClick={() => setComposer({ code: rub.code, style: "text" })} />
                     <AddButton icon={<Heading className="h-4 w-4" />} label="Zwischentitel" onClick={() => setComposer({ code: rub.code, style: "heading" })} />
