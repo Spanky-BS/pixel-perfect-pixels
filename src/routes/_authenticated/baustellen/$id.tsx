@@ -13,7 +13,7 @@ import { nextSiteOnCustomerChange, partyChangeBlockReason, siteFromCustomer, sit
 import { DocumentList, NotesList, PhotoAssignSheet, PhotoGallery, SourceFilesSheet, classifyUpload, useCaptureSheets, useDocumentUpload, useFileInputs, usePhotoUpload } from "@/components/job/CaptureSection";
 import { MaterialEditor, MaterialList, useMaterials } from "@/components/job/MaterialList";
 import { LabourEditor, LabourList, useLabour } from "@/components/job/LabourList";
-import { customersQuery, settingsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, customersQuery, invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
 import { StatusStepper } from "@/components/job/StatusStepper";
 import { ProjectWorkflowGuide } from "@/components/job/ProjectWorkflowGuide";
 import { OpenQuestions } from "@/components/job/AiAnalysis";
@@ -258,6 +258,7 @@ function JobPage() {
               total: totals.total,
             });
             if (qErr) { toast.error(qErr.message); return; }
+            await invalidateJobDocuments(qc, id);
             await setStatus("Ausführung");
             setSelectedWorkflowStep("Ausführung");
             toast.success("Offerte bestätigt – Ausführung");
@@ -531,25 +532,11 @@ function CaptureSummary({ jobId }: { jobId: string }) {
   return <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">Noch nichts erfasst. Starte mit Sprache, Foto oder Text.</p>;
 }
 
-function JobDetails({ job, onDeleted }: { job: { id: string; title: string; street: string | null; zip: string | null; city: string | null; notes: string | null; internal_notes: string | null; customer_id: string | null; status: string; job_type: string; report_number?: string | null }; onDeleted: () => void }) {
+export function JobDetails({ job, onDeleted }: { job: { id: string; title: string; street: string | null; zip: string | null; city: string | null; notes: string | null; internal_notes: string | null; customer_id: string | null; status: string; job_type: string; report_number?: string | null }; onDeleted: () => void }) {
   const qc = useQueryClient();
   const customers = useQuery(customersQuery());
-  const invoices = useQuery({
-    queryKey: ["customer_invoices", job.id],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("customer_invoices").select("status").eq("job_id", job.id);
-      if (error) throw error;
-      return data;
-    },
-  });
-  const quotations = useQuery({
-    queryKey: ["quotations", job.id],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("quotations").select("status").eq("job_id", job.id);
-      if (error) throw error;
-      return data;
-    },
-  });
+  const invoices = useQuery(customerInvoicesQuery(job.id));
+  const quotations = useQuery(quotationsQuery(job.id));
   const lockReason = partyChangeBlockReason({ jobType: job.job_type, status: job.status, reportNumber: job.report_number ?? null, invoices: invoices.data, quotations: quotations.data });
   const [customerId, setCustomerId] = useState(job.customer_id ?? "");
   const [d, setD] = useState({ title: job.title, street: job.street ?? "", zip: job.zip ?? "", city: job.city ?? "", notes: job.notes ?? "", internal_notes: job.internal_notes ?? "" });
@@ -576,9 +563,7 @@ function JobDetails({ job, onDeleted }: { job: { id: string; title: string; stre
     const { error } = await supabase.from("jobs").update({ ...d, customer_id: customerId || null }).eq("id", job.id);
     if (error) return toast.error(error.message);
     toast.success("Gespeichert");
-    qc.invalidateQueries({ queryKey: ["job", job.id] });
-    qc.invalidateQueries({ queryKey: ["jobs"] });
-    qc.invalidateQueries({ queryKey: ["customer-jobs"] });
+    await invalidateJobDocuments(qc, job.id);
   }
   async function remove() {
     if (!confirm("Auftrag inkl. aller Fotos, Notizen und Positionen löschen?")) return;

@@ -14,7 +14,7 @@ import { useLabour } from "@/components/job/LabourList";
 import { useMaterials } from "@/components/job/MaterialList";
 import { useTimeEntries } from "@/components/job/Ausfuehrung";
 import { offerNumber } from "@/components/job/Offerte";
-import { settingsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, invalidateJobDocuments, settingsQuery } from "@/lib/queries";
 import { COMPANY } from "@/lib/company";
 import { PROJECT_STEPS, address, customerName, defaultTechnician, formatCHF, normalizeStatus, type Customer, type Job } from "@/lib/app";
 import { computeQuote } from "@/lib/project-quote";
@@ -40,14 +40,7 @@ export function invoiceDraft(input: Pick<Invoice, "job_id" | "title" | "lines" |
 }
 
 export function useCustomerInvoices(jobId: string) {
-  return useQuery({
-    queryKey: ["customer_invoices", jobId],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("customer_invoices").select("*").eq("job_id", jobId).order("created_at");
-      if (error) throw error;
-      return data as Invoice[];
-    },
-  });
+  return useQuery(customerInvoicesQuery(jobId));
 }
 
 async function newNumber() {
@@ -89,8 +82,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const offerNet = round2(quote.subtotal);
   const changes = round2(preview.net - offerNet - actual.extraNet);
   const refresh = () => {
-    qc.invalidateQueries({ queryKey: ["customer_invoices", jobId] });
-    qc.invalidateQueries({ queryKey: ["job", jobId] });
+    void invalidateJobDocuments(qc, jobId);
   };
 
   async function moveToRechnung() {

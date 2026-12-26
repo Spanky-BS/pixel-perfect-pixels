@@ -30,7 +30,7 @@ import { customerAddressText } from "@/lib/job-party";
 import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/Rechnung";
 import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
 import { cancelJob } from "@/lib/lifecycle";
-import { settingsQuery } from "@/lib/queries";
+import { invalidateJobDocuments, settingsQuery } from "@/lib/queries";
 import { StepBar } from "@/components/job/StatusStepper";
 import { WorkflowGuide } from "@/components/job/WorkflowGuide";
 import { serviceGuidance } from "@/lib/workflow-guidance";
@@ -289,9 +289,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   const outdated = !!inv && (Math.abs(Number(inv.amount_due) - totals.amountDue) >= 0.01 || serviceInvoiceLabelsChanged(inv.lines, lines));
   const iban = ibanStatus(s?.iban);
   const refresh = () => {
-    qc.invalidateQueries({ queryKey: ["customer_invoices", job.id] });
-    qc.invalidateQueries({ queryKey: ["job", job.id] });
-    qc.invalidateQueries({ queryKey: ["jobs"] });
+    void invalidateJobDocuments(qc, job.id);
   };
   const amounts = { lines: lines as never, net: totals.net, vat_rate: vatRate, vat: totals.vat, total: totals.total, akonto_deducted: 0, amount_due: totals.amountDue };
 

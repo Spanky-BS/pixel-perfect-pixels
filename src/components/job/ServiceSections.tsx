@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { CustomerPicker, Field } from "@/components/CustomerForm";
-import { customersQuery, settingsQuery, productsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, customersQuery, invalidateJobDocuments, settingsQuery, productsQuery } from "@/lib/queries";
 import { nextSiteOnCustomerChange, partyChangeBlockReason, siteFromCustomer, siteFromParts } from "@/lib/job-party";
 import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, UNITS, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
 import { cropCanvasInk } from "@/lib/signature";
@@ -470,14 +470,7 @@ export function ServiceExtras({
 export function ServiceOrder({ job, onSaved }: { job: Job; onSaved?: () => void }) {
   const qc = useQueryClient();
   const customers = useQuery(customersQuery());
-  const invoices = useQuery({
-    queryKey: ["customer_invoices", job.id],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("customer_invoices").select("status").eq("job_id", job.id);
-      if (error) throw error;
-      return data;
-    },
-  });
+  const invoices = useQuery(customerInvoicesQuery(job.id));
   const lockReason = partyChangeBlockReason({ jobType: job.job_type, status: job.status, reportNumber: job.report_number, invoices: invoices.data });
   const [customerId, setCustomerId] = useState(job.customer_id ?? "");
   const [d, setD] = useState({
@@ -506,9 +499,7 @@ export function ServiceOrder({ job, onSaved }: { job: Job; onSaved?: () => void 
     const { error } = await supabase.from("jobs").update({ ...d, customer_id: customerId || null }).eq("id", job.id);
     if (error) return toast.error(error.message);
     toast.success("Gespeichert");
-    qc.invalidateQueries({ queryKey: ["job", job.id] });
-    qc.invalidateQueries({ queryKey: ["jobs"] });
-    qc.invalidateQueries({ queryKey: ["customer-jobs"] });
+    await invalidateJobDocuments(qc, job.id);
     onSaved?.();
   }
   return (

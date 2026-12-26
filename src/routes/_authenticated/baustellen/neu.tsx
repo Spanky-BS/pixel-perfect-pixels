@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { PageHeader } from "@/components/Brand";
 import { CustomerFields, CustomerPicker, Field, useCustomerDraft } from "@/components/CustomerForm";
-import { customersQuery } from "@/lib/queries";
+import { customersQuery, invalidateJobDocuments } from "@/lib/queries";
 import { nextSiteOnCustomerChange, siteForSave, siteFromCustomer, siteFromParts } from "@/lib/job-party";
 
 export const Route = createFileRoute("/_authenticated/baustellen/neu")({
@@ -106,7 +106,7 @@ function NewJob() {
         .select("id")
         .single();
       if (error) throw error;
-      qc.invalidateQueries({ queryKey: ["jobs"] });
+      await invalidateJobDocuments(qc, data.id);
       qc.invalidateQueries({ queryKey: ["customers"] });
       navigate({ to: "/baustellen/$id", params: { id: data.id }, replace: true });
     } catch (e) {

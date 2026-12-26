@@ -11,7 +11,7 @@ import { useLabour } from "@/components/job/LabourList";
 import { useMaterials } from "@/components/job/MaterialList";
 import { ProductSearch } from "@/components/job/ProductSearch";
 import { Row } from "@/components/job/Kalkulation";
-import { settingsQuery } from "@/lib/queries";
+import { invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
 import { COMPANY } from "@/lib/company";
 import {
   STANDARD_WORK_POSITIONS,
@@ -66,14 +66,7 @@ export function OfferteWorkspace({
   const labour = useLabour(jobId);
   const materials = useMaterials(jobId);
   const [productFor, setProductFor] = useState<Material | null>(null);
-  const sent = useQuery({
-    queryKey: ["quotations", jobId],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("quotations").select("*").eq("job_id", jobId).order("created_at", { ascending: false });
-      if (error) throw error;
-      return data;
-    },
-  });
+  const sent = useQuery(quotationsQuery(jobId));
   const quoted = quotedLabour(labour.data);
   const vatRate = Number(settings.data?.vat_rate ?? 8.1);
   const markup = Number(settings.data?.default_material_markup ?? 0);
@@ -199,7 +192,7 @@ export function OfferteWorkspace({
         settings={settings.data}
         onSent={async () => {
           await supabase.from("quotations").insert({ job_id: jobId, status: "Versendet", total: round5(totals.total) });
-          qc.invalidateQueries({ queryKey: ["quotations", jobId] });
+          await invalidateJobDocuments(qc, jobId);
         }}
       />
 
