@@ -22,7 +22,7 @@ import {
 import { Row } from "@/components/job/Kalkulation";
 import { ServiceReportAction } from "@/components/job/ServiceReport";
 import { address, customerName, displayServiceStatus, formatCHF, formatDate, servicePhotoCategory, signedUrls, uploadMedia, type Customer, type Job } from "@/lib/app";
-import { isTravelLabour, serviceBill, serviceInvoiceLines } from "@/lib/service-billing";
+import { isTravelLabour, serviceBill, serviceInvoiceLines, serviceInvoiceLabelsChanged } from "@/lib/service-billing";
 import { InvoiceRow, useCustomerInvoices } from "@/components/job/Rechnung";
 import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
 import { cancelJob } from "@/lib/lifecycle";
@@ -273,7 +273,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   const lines = serviceInvoiceLines(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? []);
   const totals = invoiceTotals(sumLines(lines), vatRate, 0);
   const inv = (invoices.data ?? []).find((i) => i.kind === "schluss" && i.status !== "storniert");
-  const outdated = !!inv && Math.abs(Number(inv.amount_due) - totals.amountDue) >= 0.01;
+  const outdated = !!inv && (Math.abs(Number(inv.amount_due) - totals.amountDue) >= 0.01 || serviceInvoiceLabelsChanged(inv.lines, lines));
   const iban = ibanStatus(s?.iban);
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["customer_invoices", job.id] });

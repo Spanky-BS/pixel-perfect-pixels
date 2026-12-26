@@ -11,7 +11,7 @@ import { Field } from "@/components/CustomerForm";
 import { settingsQuery, productsQuery } from "@/lib/queries";
 import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, UNITS, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
 import { cropCanvasInk } from "@/lib/signature";
-import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, missingServiceExtras } from "@/lib/service-billing";
+import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, missingServiceExtras, serviceExtraLabel } from "@/lib/service-billing";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { Row } from "./Kalkulation";
 import { SupplierSearch } from "./SupplierSearch";
@@ -400,7 +400,7 @@ export function ServiceExtras({
       )}
       {hideQuickActions ? null : <h3 className="text-sm font-medium">Zusatzkosten</h3>}
       {other.map((r) => (
-        <ItemCard key={r.id} title={String(r["description"] || r["kind"])} right={formatCHF(Number(r["quantity"]) * Number(r["price"]))}
+        <ItemCard key={r.id} title={serviceExtraLabel(r)} right={formatCHF(Number(r["quantity"]) * Number(r["price"]))}
           sub={`${Number(r["quantity"])} × ${formatCHF(Number(r["price"]))}`}
           onEdit={() => setD(r)} onDelete={async () => {
             const query = Object.hasOwn(defaults, String(r["kind"]))

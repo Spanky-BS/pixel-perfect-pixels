@@ -1,6 +1,6 @@
 import { address, customerName, defaultTechnician, formatDate, type Customer, type Job } from "@/lib/app";
 import { COMPANY } from "@/lib/company";
-import { billedVehicleExtras, isTravelLabour, isVehicleExtra, serviceBill, type ServiceBill } from "@/lib/service-billing";
+import { billedVehicleExtras, isTravelLabour, isVehicleExtra, serviceBill, serviceExtraLabel, type ServiceBill } from "@/lib/service-billing";
 
 export type ServiceReportLabour = { description: string; technician: string; hours: number; rate: number; amount: number };
 export type ServiceReportMaterial = { name: string; qty: number; unit: string; price: number; amount: number };
@@ -64,13 +64,6 @@ function contactPerson(c?: Pick<Customer, "first_name" | "last_name" | "company_
   return person || "–";
 }
 
-function extraLabel(r: Record<string, unknown>) {
-  const kind = String(r["kind"] ?? "").trim();
-  const desc = String(r["description"] ?? "").trim();
-  if (kind && desc && kind !== desc) return `${kind}: ${desc}`;
-  return desc || kind || "Zusatz";
-}
-
 export function buildServiceReport(input: {
   job: Job;
   customer?: (Pick<Customer, "company_name" | "first_name" | "last_name" | "phone" | "email" | "street" | "zip" | "city">) | null;
@@ -116,7 +109,7 @@ export function buildServiceReport(input: {
     ...billedVehicleExtras(input.extras),
     ...input.extras.filter((r) => !isVehicleExtra(r)),
   ].map((r) => ({
-    name: extraLabel(r),
+    name: serviceExtraLabel(r),
     amount: Number(r["quantity"] ?? 0) * Number(r["price"] ?? 0),
   }));
 

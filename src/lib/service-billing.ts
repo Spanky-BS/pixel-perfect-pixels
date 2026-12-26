@@ -18,6 +18,22 @@ function kindOf(r: Record<string, unknown>) {
   return String(r["kind"] ?? "");
 }
 
+/** Keep the selected cost category visible without repeating default labels. */
+export function serviceExtraLabel(r: Record<string, unknown>) {
+  const kind = kindOf(r).trim();
+  const description = String(r["description"] ?? "").trim();
+  if (kind && description && kind.toLocaleLowerCase() !== description.toLocaleLowerCase()) return `${kind}: ${description}`;
+  return description || kind || "Zusatzkosten";
+}
+
+export function serviceInvoiceLabelsChanged(saved: unknown, current: InvoiceLine[]) {
+  if (!Array.isArray(saved) || saved.length !== current.length) return true;
+  return current.some((line, index) => {
+    const old: unknown = saved[index];
+    return !old || typeof old !== "object" || !("description" in old) || old.description !== line.description;
+  });
+}
+
 /** Hidden from Zusatzkosten; billed as the single vehicle line. */
 export function isVehicleExtra(r: Record<string, unknown>) {
   const k = kindOf(r);
@@ -102,7 +118,7 @@ export function serviceInvoiceLines(
     const q = Number(r["quantity"]) || 0;
     const p = Number(r["price"]) || 0;
     if (q * p === 0) continue;
-    const label = String(r["description"] || kindOf(r) || "Zusatzkosten");
+    const label = serviceExtraLabel(r);
     lines.push({ kind: "material", extra: true, description: label, qty: q, unit: "Pausch.", price: p, amount: r2(q * p) });
   }
   return lines;
