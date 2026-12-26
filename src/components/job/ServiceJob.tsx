@@ -26,6 +26,7 @@ import { ServiceReportAction } from "@/components/job/ServiceReport";
 import { address, customerName, displayServiceStatus, formatCHF, formatDate, signedUrls, uploadMedia, type Customer, type Job } from "@/lib/app";
 import { isTravelLabour, serviceBill, serviceInvoiceLines, serviceInvoiceLabelsChanged } from "@/lib/service-billing";
 import { documentRateBlockReason } from "@/lib/money";
+import { customerAddressText } from "@/lib/job-party";
 import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/Rechnung";
 import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
 import { cancelJob } from "@/lib/lifecycle";
@@ -306,6 +307,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
         job_id: job.id, kind: "schluss", title: job.title,
         number: nextInvoiceNumber((data ?? []).map((r) => r.number), new Date().getFullYear()),
         invoice_date: today, due_date: addDays(today, Number(s?.invoice_payment_days ?? 30)),
+        billing_address: customerAddressText(job.customers) || null,
         ...amounts,
       });
       if (error) throw error;

@@ -7,8 +7,9 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Field } from "@/components/CustomerForm";
-import { settingsQuery, productsQuery } from "@/lib/queries";
+import { CustomerPicker, Field } from "@/components/CustomerForm";
+import { customersQuery, settingsQuery, productsQuery } from "@/lib/queries";
+import { nextSiteOnCustomerChange, partyChangeBlockReason, siteFromCustomer, siteFromParts } from "@/lib/job-party";
 import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, UNITS, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
 import { cropCanvasInk } from "@/lib/signature";
 import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, missingServiceExtras, serviceExtraLabel } from "@/lib/service-billing";
@@ -468,19 +469,59 @@ export function ServiceExtras({
 // ---------- Auftrag (order capture) ----------
 export function ServiceOrder({ job, onSaved }: { job: Job; onSaved?: () => void }) {
   const qc = useQueryClient();
+  const customers = useQuery(customersQuery());
+  const invoices = useQuery({
+    queryKey: ["customer_invoices", job.id],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("customer_invoices").select("status").eq("job_id", job.id);
+      if (error) throw error;
+      return data;
+    },
+  });
+  const lockReason = partyChangeBlockReason({ jobType: job.job_type, status: job.status, reportNumber: job.report_number, invoices: invoices.data });
+  const [customerId, setCustomerId] = useState(job.customer_id ?? "");
   const [d, setD] = useState({
     problem_description: job.problem_description ?? "", customer_request: job.customer_request ?? "", internal_notes: job.internal_notes ?? "", appointment_at: job.appointment_at,
+    street: job.street ?? "", zip: job.zip ?? "", city: job.city ?? "",
   });
+  function pickCustomer(id: string) {
+    if (lockReason) return toast.error(lockReason);
+    const previous = customers.data?.find((c) => c.id === customerId) ?? null;
+    const next = customers.data?.find((c) => c.id === id) ?? null;
+    const decision = nextSiteOnCustomerChange({ site: siteFromParts(d), previousCustomer: previous, nextCustomer: next });
+    if (decision.needsConfirm && !confirm("Der Einsatzort weicht von der Kundenadresse ab. Durch die Adresse des neuen Kunden ersetzen?")) {
+      setCustomerId(id);
+      return;
+    }
+    setCustomerId(id);
+    const adopted = decision.needsConfirm ? siteFromCustomer(next) : decision.site;
+    setD({ ...d, street: adopted.street, zip: adopted.zip, city: adopted.city });
+  }
   async function save() {
-    const { error } = await supabase.from("jobs").update(d).eq("id", job.id);
+    const siteChanged = d.street !== (job.street ?? "") || d.zip !== (job.zip ?? "") || d.city !== (job.city ?? "");
+    const customerChanged = (customerId || null) !== job.customer_id;
+    if ((siteChanged || customerChanged) && invoices.isLoading) return toast.error("Belegstatus wird noch geladen. Bitte danach speichern.");
+    if ((siteChanged || customerChanged) && invoices.isError) return toast.error("Belegstatus konnte nicht geprüft werden.");
+    if ((siteChanged || customerChanged) && lockReason) return toast.error(lockReason);
+    const { error } = await supabase.from("jobs").update({ ...d, customer_id: customerId || null }).eq("id", job.id);
     if (error) return toast.error(error.message);
     toast.success("Gespeichert");
     qc.invalidateQueries({ queryKey: ["job", job.id] });
     qc.invalidateQueries({ queryKey: ["jobs"] });
+    qc.invalidateQueries({ queryKey: ["customer-jobs"] });
     onSaved?.();
   }
   return (
     <div className="space-y-3">
+      <Field label="Kunde">
+        <CustomerPicker customers={customers.data ?? []} value={customerId} onChange={pickCustomer} emptyLabel="Ohne Kunde" disabled={!!lockReason} />
+      </Field>
+      {lockReason && <p className="text-sm text-muted-foreground">{lockReason}</p>}
+      <Field label="Strasse (Einsatzort)"><Input className="h-12 text-base" value={d.street} disabled={!!lockReason} onChange={(e) => setD({ ...d, street: e.target.value })} /></Field>
+      <div className="grid grid-cols-[6rem_1fr] gap-3">
+        <Field label="PLZ"><Input className="h-12 text-base" value={d.zip} disabled={!!lockReason} onChange={(e) => setD({ ...d, zip: e.target.value })} /></Field>
+        <Field label="Ort"><Input className="h-12 text-base" value={d.city} disabled={!!lockReason} onChange={(e) => setD({ ...d, city: e.target.value })} /></Field>
+      </div>
       <Field label="Problembeschreibung"><Textarea className="min-h-24 text-base" value={d.problem_description} onChange={(e) => setD({ ...d, problem_description: e.target.value })} placeholder="z.B. WC-Spülung läuft nach" /></Field>
       <Field label="Kundenwunsch"><Textarea className="min-h-20 text-base" value={d.customer_request} onChange={(e) => setD({ ...d, customer_request: e.target.value })} /></Field>
       <Field label="Termin (optional)"><Input className="h-12 text-base" type="datetime-local" value={toLocalInput(d.appointment_at)} onChange={(e) => setD({ ...d, appointment_at: fromLocalInput(e.target.value) })} /></Field>
