@@ -12,6 +12,7 @@ import { settingsQuery, productsQuery } from "@/lib/queries";
 import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, UNITS, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
 import { cropCanvasInk } from "@/lib/signature";
 import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, missingServiceExtras, serviceExtraLabel } from "@/lib/service-billing";
+import { classifyHourlyRate, hourlyRateError, lineAmount, sumAmounts } from "@/lib/money";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { Row } from "./Kalkulation";
 import { SupplierSearch } from "./SupplierSearch";
@@ -46,9 +47,12 @@ export function useServiceTotals(jobId: string) {
   const mat = useRows("service_material_entries", jobId);
   const ext = useRows("service_additional_costs", jobId);
   const billedLab = (lab.data ?? []).filter((r) => !isTravelLabour(r));
-  const labour = billedLab.reduce((s, r) => s + Number(r["hours"]) * Number(r["hourly_rate"]), 0);
-  const material = (mat.data ?? []).reduce((s, r) => s + Number(r["quantity"]) * Number(r["sales_price"]), 0);
-  const extras = (ext.data ?? []).filter((r) => !isVehicleExtra(r)).reduce((s, r) => s + Number(r["quantity"]) * Number(r["price"]), 0);
+  const labour = sumAmounts(billedLab.flatMap((r) => {
+    const rate = classifyHourlyRate(r["hourly_rate"]);
+    return rate.rate == null ? [] : [lineAmount(Number(r["hours"]) || 0, rate.rate)];
+  }));
+  const material = sumAmounts((mat.data ?? []).map((r) => lineAmount(Number(r["quantity"]) || 0, Number(r["sales_price"]) || 0)));
+  const extras = sumAmounts((ext.data ?? []).filter((r) => !isVehicleExtra(r)).map((r) => lineAmount(Number(r["quantity"]) || 0, Number(r["price"]) || 0)));
   const hours = billedLab.reduce((s, r) => s + Number(r["hours"]), 0);
   return { labour, material, extras, hours, lab, mat, ext };
 }
@@ -76,13 +80,14 @@ export function ServiceLabour({
   const settings = useQuery(settingsQuery());
   const { lab } = useServiceTotals(jobId);
   const [d, setD] = useState<AnyRow | null>(null);
-  const rate = Number(settings.data?.service_hourly_rate ?? settings.data?.default_hourly_rate ?? 120);
+  const configuredRate = classifyHourlyRate(settings.data?.service_hourly_rate ?? settings.data?.default_hourly_rate);
+  const rate = configuredRate.rate;
   const technician = defaultTechnician(settings.data);
   const refresh = () => qc.invalidateQueries({ queryKey: ["service_labour_entries", jobId] });
 
   useEffect(() => {
     if (!startWith) return;
-    setD({ job_id: jobId, description: "Service Sanitär", hours: 1, hourly_rate: rate, technician, start_at: new Date().toISOString() });
+    setD({ job_id: jobId, description: "Service Sanitär", hours: 1, hourly_rate: rate ?? "", technician, start_at: new Date().toISOString() });
     onStarted?.();
   }, [startWith]);
 
@@ -96,23 +101,34 @@ export function ServiceLabour({
 
   const work = (lab.data ?? []).filter((r) => !isTravelLabour(r));
   const workHours = work.reduce((s, r) => s + Number(r["hours"]), 0);
-  const workTotal = work.reduce((s, r) => s + Number(r["hours"]) * Number(r["hourly_rate"]), 0);
+  const workTotal = sumAmounts(work.flatMap((r) => {
+    const workRate = classifyHourlyRate(r["hourly_rate"]);
+    return workRate.rate == null ? [] : [lineAmount(Number(r["hours"]) || 0, workRate.rate)];
+  }));
 
   return (
     <div className={hideQuickActions ? "" : "space-y-3"}>
       {!hideQuickActions && (
-        <button className="action-tile-primary w-full" onClick={() => setD({ job_id: jobId, description: "Service Sanitär", hours: 1, hourly_rate: rate, technician, start_at: new Date().toISOString() })}><Plus className="h-6 w-6" />Arbeit erfassen</button>
+        <button className="action-tile-primary w-full" onClick={() => setD({ job_id: jobId, description: "Service Sanitär", hours: 1, hourly_rate: rate ?? "", technician, start_at: new Date().toISOString() })}><Plus className="h-6 w-6" />Arbeit erfassen</button>
       )}
       {hideQuickActions ? null : <h3 className="text-sm font-medium">Arbeit</h3>}
       {work.map((r) => (
-        <ItemCard key={r.id} title={String(r["description"] || "–")} right={formatCHF(Number(r["hours"]) * Number(r["hourly_rate"]))}
-          sub={[`${Number(r["hours"])} h × ${formatCHF(Number(r["hourly_rate"]))}`, r["technician"] as string, r["start_at"] ? formatDate(r["start_at"] as string, true) : null].filter(Boolean).join(" · ")}
+        <ItemCard key={r.id} title={String(r["description"] || "–")} right={classifyHourlyRate(r["hourly_rate"]).rate == null ? "Ansatz fehlt" : formatCHF(lineAmount(Number(r["hours"]) || 0, classifyHourlyRate(r["hourly_rate"]).rate!))}
+          sub={[`${Number(r["hours"])} h × ${classifyHourlyRate(r["hourly_rate"]).rate == null ? "Ansatz fehlt" : formatCHF(classifyHourlyRate(r["hourly_rate"]).rate!)}`, r["technician"] as string, r["start_at"] ? formatDate(r["start_at"] as string, true) : null].filter(Boolean).join(" · ")}
           onEdit={() => setD(r)} onDelete={async () => { await supabase.from("service_labour_entries").delete().eq("id", r.id!); refresh(); }} />
       ))}
       {!work.length && <Empty text="Noch keine Arbeitszeit erfasst." />}
       {work.length > 0 && <div className="rounded-lg bg-muted px-4 py-2"><Row label="Arbeitsstunden" value={`${workHours} h`} /><Row label="Arbeit total" value={formatCHF(workTotal)} bold /></div>}
 
-      <EditSheet title="Arbeitszeit" row={d} onClose={() => setD(null)} onSave={async () => { await saveRow("service_labour_entries", d!); refresh(); setD(null); }}>
+      <EditSheet title="Arbeitszeit" row={d} onClose={() => setD(null)} onSave={async () => {
+        const rateError = hourlyRateError(d?.["hourly_rate"]);
+        if (rateError) throw new Error(rateError);
+        const savedRate = classifyHourlyRate(d?.["hourly_rate"]).rate;
+        if (savedRate == null) return;
+        await saveRow("service_labour_entries", { ...d!, hourly_rate: savedRate });
+        refresh();
+        setD(null);
+      }}>
         {d && <>
           <Field label="Beschreibung"><Input className="h-12 text-base" value={String(d["description"] ?? "")} onChange={(e) => setD({ ...d, description: e.target.value })} /></Field>
           <div className="grid grid-cols-2 gap-3">
@@ -121,10 +137,10 @@ export function ServiceLabour({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Stunden (h)"><Input className="h-12 text-base" type="number" inputMode="decimal" step="0.25" value={String(d["hours"] ?? 0)} onChange={(e) => setD({ ...d, hours: Number(e.target.value) })} /></Field>
-            <Field label="Ansatz CHF/h"><Input className="h-12 text-base" type="number" inputMode="decimal" value={String(d["hourly_rate"] ?? 0)} onChange={(e) => setD({ ...d, hourly_rate: Number(e.target.value) })} /></Field>
+            <Field label="Ansatz CHF/h"><Input className="h-12 text-base" type="number" inputMode="decimal" value={d["hourly_rate"] == null ? "" : String(d["hourly_rate"])} onChange={(e) => setD({ ...d, hourly_rate: e.target.value })} placeholder="z.B. 0 für Kulanz" /></Field>
           </div>
           <Field label="Techniker"><Input className="h-12 text-base" value={String(d["technician"] ?? "")} onChange={(e) => setD({ ...d, technician: e.target.value })} /></Field>
-          <div className="flex justify-between rounded-lg bg-muted px-4 py-3 font-semibold"><span>Total</span><span className="font-mono">{formatCHF(Number(d["hours"]) * Number(d["hourly_rate"]))}</span></div>
+          <div className="flex justify-between rounded-lg bg-muted px-4 py-3 font-semibold"><span>Total</span><span className="font-mono">{classifyHourlyRate(d["hourly_rate"]).rate == null ? "–" : formatCHF(lineAmount(Number(d["hours"]) || 0, classifyHourlyRate(d["hourly_rate"]).rate!))}</span></div>
         </>}
       </EditSheet>
     </div>

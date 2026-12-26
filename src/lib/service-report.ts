@@ -1,8 +1,9 @@
 import { address, customerName, defaultTechnician, formatDate, type Customer, type Job } from "@/lib/app";
 import { COMPANY } from "@/lib/company";
 import { billedVehicleExtras, isTravelLabour, isVehicleExtra, serviceBill, serviceExtraLabel, type ServiceBill } from "@/lib/service-billing";
+import { classifyHourlyRate, lineAmount } from "@/lib/money";
 
-export type ServiceReportLabour = { description: string; technician: string; hours: number; rate: number; amount: number };
+export type ServiceReportLabour = { description: string; technician: string; hours: number; rate: number | null; amount: number };
 export type ServiceReportMaterial = { name: string; qty: number; unit: string; price: number; amount: number };
 export type ServiceReportExtra = { name: string; amount: number };
 
@@ -85,13 +86,13 @@ export function buildServiceReport(input: {
   const work = input.labour.filter((r) => !isTravelLabour(r));
   const labour: ServiceReportLabour[] = work.map((r) => {
     const hours = Number(r["hours"] ?? 0);
-    const rate = Number(r["hourly_rate"] ?? 0);
+    const classified = classifyHourlyRate(r["hourly_rate"]);
     return {
       description: String(r["description"] ?? "").trim() || "–",
       technician: String(r["technician"] || defaultTechnician(settings) || "").trim() || defaultTechnician(settings),
       hours,
-      rate,
-      amount: hours * rate,
+      rate: classified.rate,
+      amount: classified.rate == null ? 0 : lineAmount(hours, classified.rate),
     };
   });
   const material: ServiceReportMaterial[] = input.material.map((r) => {
@@ -102,7 +103,7 @@ export function buildServiceReport(input: {
       qty,
       unit: String(r["unit"] || "Stk"),
       price,
-      amount: qty * price,
+      amount: lineAmount(qty, price),
     };
   });
   const extras: ServiceReportExtra[] = [
@@ -110,7 +111,7 @@ export function buildServiceReport(input: {
     ...input.extras.filter((r) => !isVehicleExtra(r)),
   ].map((r) => ({
     name: serviceExtraLabel(r),
-    amount: Number(r["quantity"] ?? 0) * Number(r["price"] ?? 0),
+    amount: lineAmount(Number(r["quantity"] ?? 0), Number(r["price"] ?? 0)),
   }));
 
   const technician =

@@ -379,7 +379,7 @@ function PricedRowContent({ row: r, locked, canUp, canDown, onUp, onDown, onMove
       {r.kind === "material" && r.amount == null ? (
         <button type="button" disabled={locked} onClick={onPickProduct} className="flex h-8 items-center justify-center gap-1 justify-self-end rounded-full border border-warning/60 bg-warning/10 px-3 text-xs font-medium"><Tag className="h-3.5 w-3.5" /> Produkt</button>
       ) : (
-        <span className="text-right text-[14px] font-semibold tabular">{formatCHF(r.amount ?? 0)}</span>
+        <span className="text-right text-[14px] font-semibold tabular">{r.amount == null ? "–" : formatCHF(r.amount)}</span>
       )}
       {!locked ? (
         <div className="absolute right-0 top-0 flex items-center justify-end md:static md:col-span-1">

@@ -119,6 +119,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
       return refresh();
     }
     if (!actual.lines.length) return toast.error("Noch keine Stunden oder kein Material erfasst");
+    if (actual.unresolvedRates > 0) return toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor der Rechnung klären.");
     if (actual.unpriced && !confirm(`${actual.unpriced} Material ohne Preis wird nicht verrechnet. Trotzdem erstellen?`)) return;
     setCreating(true);
     try {
@@ -149,6 +150,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
 
   async function recalc() {
     if (!schluss) return;
+    if (actual.unresolvedRates > 0) return toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor der Neuberechnung klären.");
     if (!confirm("Schlussrechnung mit den aktuellen Zahlen aus Offerte und Ausführung neu berechnen?")) return;
     const { error } = await supabase.from("customer_invoices").update(amounts).eq("id", schluss.id);
     if (error) return toast.error(error.message);
@@ -163,7 +165,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         <div className="p-5 pb-4">
           <div className="text-[11px] font-semibold uppercase tracking-[0.08em] opacity-70">Offerte + Nachverrechnung · inkl. MWST</div>
           <div className="mt-1 text-[34px] font-semibold leading-none tracking-tight tabular">{formatCHF(preview.total)}</div>
-          <div className="mt-2 text-sm opacity-80 tabular">Netto {formatCHF(preview.net)} · MWST {vatRate}% {formatCHF(preview.vat)}</div>
+          <div className="mt-2 text-sm opacity-80 tabular">Netto {formatCHF(preview.net)} · MWST {vatRate}% {formatCHF(preview.vat)}{preview.roundingDiff !== 0 ? ` · Rundung ${formatCHF(preview.roundingDiff)}` : ""}</div>
         </div>
         {akontoSum > 0 && (
           <div className="flex items-center justify-between border-t border-primary-foreground/15 px-5 py-2.5 text-sm tabular">
@@ -173,13 +175,14 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         )}
       </section>
 
-      {(iban !== "ok" || actual.unpriced > 0) && (
+      {(iban !== "ok" || actual.unpriced > 0 || actual.unresolvedRates > 0) && (
         <div className="flex gap-2.5 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <div className="space-y-0.5">
             {iban === "missing" && <p>Für den QR-Einzahlungsschein fehlt die IBAN. <Link to="/einstellungen" className="font-medium text-primary">In Einstellungen erfassen</Link></p>}
             {iban === "invalid" && <p>Die IBAN in den Einstellungen ist ungültig. <Link to="/einstellungen" className="font-medium text-primary">Prüfen</Link></p>}
             {actual.unpriced > 0 && <p>{actual.unpriced} Material ohne Preis – wird nicht verrechnet.</p>}
+            {actual.unresolvedRates > 0 && <p>{actual.unresolvedRates} Arbeitsposition ohne gültigen Stundenansatz – vor der Rechnung klären.</p>}
           </div>
         </div>
       )}
@@ -189,6 +192,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         {Math.abs(changes) >= 0.01 && <SumRow label="Mengenänderungen Material" hint="Ist-Mengen aus der Ausführung" value={changes} />}
         <SumRow label="Nachverrechnung aus Ausführung" hint="Zusatzarbeit & Zusatzmaterial" value={actual.extraNet} />
         <SumRow label={`MWST ${vatRate}%`} value={preview.vat} />
+        {preview.roundingDiff !== 0 && <SumRow label="Rundungsdifferenz" value={preview.roundingDiff} />}
         {akontoSum > 0 && <SumRow label="Bereits verrechnete Akontos" value={-akontoSum} />}
         <div className="flex min-h-12 items-center justify-between px-4 py-3">
           <span className="text-[15px] font-semibold">Rechnungsbetrag</span>
@@ -381,6 +385,7 @@ function AkontoSheet({ open, onClose, job, count, onCreated }: { open: boolean; 
           </Field>
           <div className="rounded-lg bg-muted/60 px-3 py-2 text-sm tabular">
             <div className="flex justify-between"><span className="text-muted-foreground">MWST {vatRate}%</span><span>{formatCHF(t.vat)}</span></div>
+            {t.roundingDiff !== 0 && <div className="flex justify-between"><span className="text-muted-foreground">Rundungsdifferenz</span><span>{formatCHF(t.roundingDiff)}</span></div>}
             <div className="flex justify-between font-semibold"><span>Total</span><span>{formatCHF(t.total)}</span></div>
           </div>
           <InvoiceRow inv={invoiceDraft({ job_id: job.id, kind: "akonto", title: `Akontozahlung ${count + 1} – ${job.title}`, lines: [{ kind: "akonto", description: `Akontozahlung ${count + 1} gemäss Offerte ${offerNumber(job)}`, qty: 1, unit: "", price: t.net, amount: t.net }], net: t.net, vat_rate: vatRate, vat: t.vat, total: t.total, amount_due: t.total, due_date: addDays(todayISO(), days) })} job={job} onChange={() => {}} draft disabled={!(net > 0)} />
@@ -531,6 +536,8 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
                 {extraLines.length > 0 && job.job_type !== "service" && <tr><td>Nachverrechnung:</td><td className="num">{formatCHF(sumLines(extraLines))}</td></tr>}
                 <tr><td>Total netto:</td><td className="num">{formatCHF(Number(inv.net))}</td></tr>
                 <tr><td>MWST {Number(inv.vat_rate)}%:</td><td className="num">{formatCHF(Number(inv.vat))}</td></tr>
+                {round2(Number(inv.total) - round2(Number(inv.net) + Number(inv.vat))) !== 0 && <tr><td>Zwischentotal inkl. MWST:</td><td className="num">{formatCHF(round2(Number(inv.net) + Number(inv.vat)))}</td></tr>}
+                {round2(Number(inv.total) - round2(Number(inv.net) + Number(inv.vat))) !== 0 && <tr><td>Rundungsdifferenz:</td><td className="num">{formatCHF(round2(Number(inv.total) - round2(Number(inv.net) + Number(inv.vat))))}</td></tr>}
                 <tr><td>Total inkl. MWST:</td><td className="num">{formatCHF(Number(inv.total))}</td></tr>
                 {Number(inv.akonto_deducted) > 0 && <tr><td>abzüglich Akontozahlungen:</td><td className="num">− {formatCHF(Number(inv.akonto_deducted))}</td></tr>}
                 <tr className="grand"><td>Zu bezahlen:</td><td className="num">{formatCHF(Number(inv.amount_due))}</td></tr>

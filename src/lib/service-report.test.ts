@@ -69,7 +69,9 @@ describe("service report", () => {
     expect(m.labour[0]?.amount).toBe(260);
     expect(m.bill.subtotal).toBe(339);
     expect(m.bill.vat).toBe(27.46);
-    expect(m.bill.total).toBe(366.46);
+    expect(m.bill.gross).toBe(366.46);
+    expect(m.bill.roundingDiff).toBe(-0.01);
+    expect(m.bill.total).toBe(366.45);
     expect(m.signatureUrl).toBe("https://example/sig.png");
     expect(m.technicianSignatureUrl).toBe(null);
     expect(m.technicianRole).toBe("Monteur");

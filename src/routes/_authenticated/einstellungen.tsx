@@ -11,6 +11,7 @@ import { PageHeader } from "@/components/Brand";
 import { IconBtn } from "@/components/job/MaterialList";
 import { categoriesQuery, productsQuery, settingsQuery } from "@/lib/queries";
 import { ibanStatus, normalizeIBAN } from "@/lib/customer-invoice";
+import { classifyHourlyRate, hourlyRateError } from "@/lib/money";
 import { DEFAULT_EXCLUSIONS, asStringList } from "@/lib/rubrics";
 import { formatCHF, requireUserId, signedUrls, uploadProfileMedia, BUCKET } from "@/lib/app";
 import { matchesProduct, type Product } from "@/lib/products";
@@ -217,7 +218,10 @@ function EmployeeProfile({
 
   async function saveProfile() {
     const user_id = await requireUserId();
-    const n = Number(s.default_hourly_rate);
+    const rateError = hourlyRateError(s.default_hourly_rate);
+    if (rateError) return toast.error(rateError);
+    const n = classifyHourlyRate(s.default_hourly_rate).rate;
+    if (n == null) return;
     const { error } = await supabase.from("settings").upsert({
       user_id,
       default_technician: s.default_technician.trim() || "Timo Simonato",
@@ -295,9 +299,10 @@ function EmployeeProfile({
             className="h-12 text-base"
             type="number"
             inputMode="decimal"
-            value={s.default_hourly_rate}
+            value={Number.isFinite(s.default_hourly_rate) ? s.default_hourly_rate : ""}
             onChange={(e) => {
-              const n = Number(e.target.value);
+              const raw = e.target.value;
+              const n = raw.trim() === "" ? Number.NaN : Number(raw.replace(",", "."));
               setS({ default_hourly_rate: n, service_hourly_rate: n });
             }}
           />

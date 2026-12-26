@@ -50,6 +50,8 @@ function TotalsBox({ model }: { model: ServiceReportModel }) {
         <tbody>
           <tr><td>Zwischensumme netto:</td><td className="num">{money(model.bill.subtotal)}</td></tr>
           <tr><td>MWST {model.vatRate}%:</td><td className="num">{money(model.bill.vat)}</td></tr>
+          {model.bill.roundingDiff !== 0 && <tr><td>Zwischentotal inkl. MWST:</td><td className="num">{money(model.bill.gross)}</td></tr>}
+          {model.bill.roundingDiff !== 0 && <tr><td>Rundungsdifferenz:</td><td className="num">{money(model.bill.roundingDiff)}</td></tr>}
           <tr className="grand"><td>Totalbetrag:</td><td className="num">{money(model.bill.total)}</td></tr>
         </tbody>
       </table>
@@ -120,8 +122,8 @@ export function ServiceReportDocument({ model }: { model: ServiceReportModel }) 
                   <td>{r.description}</td>
                   <td>{r.technician}</td>
                   <td className="num">{hours(r.hours)}</td>
-                  <td className="num">{money(r.rate)}</td>
-                  <td className="num">{money(r.amount)}</td>
+                  <td className="num">{r.rate == null ? "–" : money(r.rate)}</td>
+                  <td className="num">{r.rate == null ? "–" : money(r.amount)}</td>
                 </tr>
               ))}
             </tbody>
