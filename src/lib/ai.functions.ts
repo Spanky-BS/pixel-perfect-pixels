@@ -9,6 +9,7 @@ import { unitSalesPrice } from "@/lib/products";
 import { buildServiceNotes, mapExtraKind } from "@/lib/service-billing";
 import { experienceBlock, rankSimilar } from "@/lib/experience";
 import { loadPastJobs } from "@/lib/experience.server";
+import { bindAiLabourHours, captureEvidenceText } from "@/lib/voice-time";
 
 const SYSTEM = `Du bist ein erfahrener Sanitärinstallateur in der Schweiz (Haustechnik Nordwestschweiz).
 Du wertest eine Bestandesaufnahme (Fotos, Sprachnotizen, Textnotizen, Unterlagen) aus und erstellst strukturierte Anforderungen.
@@ -323,12 +324,15 @@ export const extractServiceCapture = createServerFn({ method: "POST" })
 
     const lib = products ?? [];
 
-    const labour = (out.arbeit ?? [])
-      .filter((a) => (a.beschreibung ?? "").trim())
-      .map((a) => ({
-        description: String(a.beschreibung).trim(),
-        hours: typeof a.stunden === "number" && Number.isFinite(a.stunden) && a.stunden > 0 ? a.stunden : null,
-      }));
+    const labour = bindAiLabourHours(
+      captureEvidenceText({ extraText: data.extraText, notes: notes ?? [] }),
+      (out.arbeit ?? [])
+        .filter((a) => (a.beschreibung ?? "").trim())
+        .map((a) => ({
+          description: String(a.beschreibung).trim(),
+          hours: typeof a.stunden === "number" && Number.isFinite(a.stunden) && a.stunden > 0 ? a.stunden : null,
+        })),
+    );
 
     const material = (out.material ?? [])
       .filter((m) => (m.beschreibung ?? "").trim())
@@ -476,23 +480,26 @@ export const extractProjectExecution = createServerFn({ method: "POST" })
       material?: Array<{ beschreibung?: string; menge?: number; einheit?: string }>;
     };
 
-    const labour = (out.arbeit ?? [])
-      .filter((a) => (a.position ?? "").trim())
-      .map((a) => {
-        const description = String(a.position).trim();
-        const extra = a.zusatz === true;
-        const scored = quoted
-          .map((l) => ({ l, score: nameOverlap(description, l.description) }))
-          .sort((x, y) => y.score - x.score);
-        const hit = !extra && scored[0] && scored[0].score >= 0.4 ? scored[0].l : null;
-        return {
-          labourItemId: hit?.id ?? null,
-          description: hit?.description ?? description,
-          hours: typeof a.stunden === "number" && Number.isFinite(a.stunden) && a.stunden > 0 ? a.stunden : null,
-          note: String(a.notiz ?? "").trim(),
-          extra: extra || !hit,
-        };
-      });
+    const labour = bindAiLabourHours(
+      captureEvidenceText({ extraText: data.extraText, notes: notes ?? [] }),
+      (out.arbeit ?? [])
+        .filter((a) => (a.position ?? "").trim())
+        .map((a) => {
+          const description = String(a.position).trim();
+          const extra = a.zusatz === true;
+          const scored = quoted
+            .map((l) => ({ l, score: nameOverlap(description, l.description) }))
+            .sort((x, y) => y.score - x.score);
+          const hit = !extra && scored[0] && scored[0].score >= 0.4 ? scored[0].l : null;
+          return {
+            labourItemId: hit?.id ?? null,
+            description: hit?.description ?? description,
+            hours: typeof a.stunden === "number" && Number.isFinite(a.stunden) && a.stunden > 0 ? a.stunden : null,
+            note: String(a.notiz ?? "").trim(),
+            extra: extra || !hit,
+          };
+        }),
+    );
 
     const material = (out.material ?? [])
       .filter((m) => (m.beschreibung ?? "").trim())

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmVoiceDrafts, draftsFromParse, parseVoiceTime } from "./voice-time";
+import { bindAiLabourHours, captureEvidenceText, confirmVoiceDrafts, draftsFromParse, parseVoiceTime } from "./voice-time";
 
 describe("parseVoiceTime – verständliche Angaben", () => {
   it("liest Dezimalstunden und behält den Rapport", () => {
@@ -80,6 +80,44 @@ describe("parseVoiceTime – fehlend und mehrdeutig", () => {
     const r = parseVoiceTime("2 Stück à 15 Minuten");
     expect(r.hours).toBeNull();
     expect(r.status).toBe("ambiguous");
+  });
+});
+
+describe("KI-Ist-Stunden nur mit Beleg im Diktat", () => {
+  it("verwirft erfundene Stunden, wenn keine Zeit genannt wurde", () => {
+    expect(bindAiLabourHours("Bad demontiert", [{ description: "Bad demontiert", hours: 1 }])).toEqual([
+      { description: "Bad demontiert", hours: null },
+    ]);
+  });
+
+  it("wertet Mengen, Artikelnummern und Uhrzeiten nicht als Beleg", () => {
+    expect(bindAiLabourHours("2 Stück Fitting und Artikelnummer 450012", [{ hours: 2 }])[0]?.hours).toBeNull();
+    expect(bindAiLabourHours("von 8 bis 12 Uhr vor Ort", [{ hours: 4 }])[0]?.hours).toBeNull();
+    expect(bindAiLabourHours("um 14.30 Uhr Siphon ersetzt", [{ hours: 14.5 }])[0]?.hours).toBeNull();
+  });
+
+  it("übernimmt nur die im Diktat genannte Dauer, nicht eine abweichende Schätzung", () => {
+    expect(bindAiLabourHours("eineinhalb Stunden Siphon ersetzt", [{ hours: 1.5 }])[0]?.hours).toBe(1.5);
+    expect(bindAiLabourHours("eineinhalb Stunden Siphon ersetzt", [{ hours: 2 }])[0]?.hours).toBeNull();
+  });
+
+  it("ersetzt eine gerundete KI-Schätzung durch die diktierte Minutendauer", () => {
+    expect(bindAiLabourHours("20 Minuten Dichtung gewechselt", [{ hours: 0.25 }])[0]?.hours).toBeNull();
+    expect(bindAiLabourHours("20 Minuten Dichtung gewechselt", [{ hours: 0.33 }])[0]?.hours).toBe(20 / 60);
+  });
+
+  it("ordnet mehrere belegte Segmente zu und lässt eine zusätzliche erfundene Zeile leer", () => {
+    const dictation = "Demontage drei Stunden, Warmwasserleitung zweieinhalb Stunden";
+    expect(bindAiLabourHours(dictation, [{ hours: 3 }, { hours: 2.5 }, { hours: 1 }]).map((row) => row.hours)).toEqual([3, 2.5, null]);
+  });
+
+  it("nimmt Offertstunden nicht als Diktatbeleg", () => {
+    const evidence = captureEvidenceText({
+      extraText: "Vorwand montiert",
+      notes: [{ transcript: "Leitung gespült" }],
+    });
+    expect(evidence).toBe("Leitung gespült\nVorwand montiert");
+    expect(bindAiLabourHours(evidence, [{ hours: 4 }])[0]?.hours).toBeNull();
   });
 });
 

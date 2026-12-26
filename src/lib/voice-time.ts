@@ -174,6 +174,37 @@ export function parseHoursInput(raw: string): number | null {
   return value;
 }
 
+/** Technician dictation only. Offer hours, problem text and clock times are not evidence of worked time. */
+export function captureEvidenceText(input: { extraText?: string | null | undefined; notes?: Array<{ transcript?: string | null }> }): string {
+  return [
+    ...(input.notes ?? []).map((note) => note.transcript?.trim() ?? "").filter(Boolean),
+    input.extraText?.trim() ?? "",
+  ].filter(Boolean).join("\n");
+}
+
+export function evidencedHoursFromDictation(text: string): number[] {
+  if (!text.trim()) return [];
+  return parseVoiceTime(text).segments
+    .filter((segment) => segment.status === "ok" && segment.hours != null)
+    .map((segment) => segment.hours!);
+}
+
+/**
+ * Actual time capture: keep an AI hour only when the dictation contains the same unambiguous duration.
+ * The stored value is the dictated duration, not a rounded or invented model estimate.
+ */
+export function bindAiLabourHours<T extends { hours: number | null }>(dictation: string, rows: T[]): T[] {
+  const pool = evidencedHoursFromDictation(dictation);
+  return rows.map((row) => {
+    if (row.hours == null || !Number.isFinite(row.hours) || row.hours <= 0) return { ...row, hours: null };
+    const index = pool.findIndex((hours) => Math.abs(hours - row.hours!) <= 0.01);
+    if (index < 0) return { ...row, hours: null };
+    const evidenced = pool[index]!;
+    pool.splice(index, 1);
+    return { ...row, hours: evidenced };
+  });
+}
+
 export function confirmVoiceDrafts(drafts: VoiceTimeDraft[]): { ok: true; rows: Array<{ hours: number; activity: string }> } | { ok: false; error: string } {
   const kept = drafts.filter((draft) => draft.keep);
   if (!kept.length) return { ok: false, error: "Mindestens einen Eintrag übernehmen." };
