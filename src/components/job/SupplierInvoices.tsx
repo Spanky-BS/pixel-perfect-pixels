@@ -12,7 +12,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { StatusBadge } from "@/components/Brand";
 import { formatCHF, uploadMedia, signedUrls } from "@/lib/app";
 import { extractSupplierInvoice } from "@/lib/invoice.functions";
-import { applyInvoiceMatches, effectiveUnitEk, extractionLabel, fetchJobInvoices, findCostDuplicate, invoiceNetCost, recordObservedPurchasePrice, recordPriceHistory, reviewLabel, type SupplierInvoice, type SupplierInvoiceItem } from "@/lib/invoices";
+import { applyInvoiceMatches, effectiveUnitEk, extractionLabel, fetchJobInvoices, findCostDuplicate, invoiceNetCost, jobInvoicesQueryKey, recordObservedPurchasePrice, recordPriceHistory, reviewLabel, type SupplierInvoice, type SupplierInvoiceItem } from "@/lib/invoices";
 import { matchInvoiceLine } from "@/lib/invoice-match";
 import { productsQuery } from "@/lib/queries";
 import type { Product } from "@/lib/products";
@@ -31,7 +31,7 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
   const [qi, setQi] = useState(0);
 
   const list = useQuery({
-    queryKey: ["supplier-invoices", jobId],
+    queryKey: jobInvoicesQueryKey(jobId),
     queryFn: () => fetchJobInvoices(jobId),
   });
   const costed = useQuery({
@@ -67,7 +67,7 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
           toast.success("Rechnung erfasst – bitte prüfen", { id: t });
         }
       }
-      qc.invalidateQueries({ queryKey: ["supplier-invoices", jobId] });
+      qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Upload fehlgeschlagen", { id: t });
     } finally {
@@ -121,7 +121,7 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
       }
     }
     if (!silent) toast.success("Angaben gespeichert");
-    qc.invalidateQueries({ queryKey: ["supplier-invoices", jobId] });
+    qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
     return true;
   }
 
@@ -147,7 +147,7 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
     if (error) return toast.error(error.message.includes("supplier_invoices_included_identity") ? "Rechnung bereits in den Ist-Kosten erfasst." : error.message);
     const remaining = await applyInvoiceMatches(open, items, products.data ?? []);
     toast.success("Rechnung bestätigt – Ist-Material aktualisiert");
-    qc.invalidateQueries({ queryKey: ["supplier-invoices", jobId] });
+    qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
     qc.invalidateQueries({ queryKey: ["supplier-invoices-costed"] });
     qc.invalidateQueries({ queryKey: ["products"] });
     const confirmed = { ...open, review_status: "bestaetigt", included_in_costs: true };
@@ -163,7 +163,7 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
     if (!confirm("Rechnung entfernen? Produktpreise bleiben unverändert.")) return;
     await supabase.storage.from("job-media").remove([inv.storage_path]);
     await supabase.from("supplier_invoices").delete().eq("id", inv.id);
-    qc.invalidateQueries({ queryKey: ["supplier-invoices", jobId] });
+    qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
   }
 
   const rows = list.data ?? [];
@@ -302,7 +302,7 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
               invoice={queueInv}
               onDone={async () => {
                 qc.invalidateQueries({ queryKey: ["products"] });
-                qc.invalidateQueries({ queryKey: ["supplier-invoices", jobId] });
+                qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
                 if (queue && qi + 1 < queue.length) setQi(qi + 1);
                 else { setQueue(null); setQueueInv(null); }
               }}

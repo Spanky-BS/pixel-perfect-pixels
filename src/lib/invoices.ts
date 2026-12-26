@@ -8,6 +8,20 @@ export type SupplierInvoice = Tables<"supplier_invoices">;
 export type SupplierInvoiceItem = Tables<"supplier_invoice_items">;
 export type { InvoiceNetResult };
 
+/** Full job overview: every uploaded supplier invoice. */
+export function jobInvoicesQueryKey(jobId: string) {
+  return ["supplier-invoices", jobId] as const;
+}
+
+/** Costed invoices only. Nested under the job key so one invalidation refreshes both views. */
+export function costedJobInvoicesQueryKey(jobId: string) {
+  return ["supplier-invoices", jobId, "costed"] as const;
+}
+
+export function isCostedInvoice(inv: { included_in_costs?: boolean | null; review_status?: string | null }) {
+  return inv.included_in_costs === true && inv.review_status === "bestaetigt";
+}
+
 export function extractionLabel(s: string) {
   if (s === "wird_gelesen") return "Wird gelesen";
   if (s === "ausgelesen") return "Ausgelesen";
@@ -23,9 +37,9 @@ export function reviewLabel(s: string) {
 
 export { effectiveUnitEk, invoiceNetCost, findCostDuplicate, invoiceIdentity } from "@/lib/invoice-cost";
 
-export async function fetchJobInvoices(jobId: string, includedOnly = false) {
+export async function fetchJobInvoices(jobId: string, costedOnly = false) {
   let q = supabase.from("supplier_invoices").select("*").eq("job_id", jobId).order("created_at", { ascending: false });
-  if (includedOnly) q = q.eq("included_in_costs", true);
+  if (costedOnly) q = q.eq("included_in_costs", true).eq("review_status", "bestaetigt");
   const { data, error } = await q;
   if (error) throw error;
   const ids = (data ?? []).map((d) => d.id);
