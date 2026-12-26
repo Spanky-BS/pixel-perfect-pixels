@@ -20,6 +20,7 @@ vi.mock("@/components/job/LabourList", () => ({ useLabour: () => ({ data: [], is
 vi.mock("@/components/job/MaterialList", () => ({ useMaterials: () => ({ data: [] }) }));
 vi.mock("@/components/job/OfferRubrics", () => ({ OfferRubrics: () => null, ExclusionsSection: () => null }));
 vi.mock("@/components/job/ProductSearch", () => ({ ProductSearch: () => null }));
+vi.mock("@/components/job/JobHints", () => ({ JobHints: () => null }));
 vi.mock("@/lib/pdf", () => ({ elementToPdf: vi.fn(), downloadFile: vi.fn() }));
 vi.mock("@/lib/mail", () => ({ greeting: () => "", signature: () => "", sendPdfByMail: vi.fn() }));
 

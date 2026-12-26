@@ -8,6 +8,32 @@ import { settingsQuery } from "@/lib/queries";
 import { ESTIMATE_DISCLAIMER, ESTIMATE_SECTIONS, formatCHF, roundTo } from "@/lib/app";
 import { breakdownFromGuide, estimateFromGuide, type GuideLine, type GuideMaterial, type GuideLabour } from "@/lib/price-guide";
 import { clearAiItems, useAnalyzeAndApply } from "@/components/job/AiAnalysis";
+import { JobHints } from "@/components/job/JobHints";
+import { useLabour } from "@/components/job/LabourList";
+import { useMaterials } from "@/components/job/MaterialList";
+import type { HintSnapshot } from "@/lib/job-hints";
+
+/** Grobkosten view of the job for the Prüfhilfe; shares the cached lists, so it updates live. */
+function useEstimateSnapshot(jobId: string): HintSnapshot | null {
+  const labour = useLabour(jobId);
+  const materials = useMaterials(jobId);
+  const open = useQuery({
+    queryKey: ["open", jobId, "count"],
+    queryFn: async () => {
+      const { count, error } = await supabase.from("open_questions").select("id", { count: "exact", head: true }).eq("job_id", jobId).eq("status", "offen");
+      if (error) throw error;
+      return count ?? 0;
+    },
+  });
+  if (!labour.data || !materials.data) return null;
+  return {
+    stage: "grobkosten",
+    hasCustomer: true,
+    labour: labour.data.filter((l) => l.source !== "execution").map((l) => ({ description: l.description, hours: Number(l.hours), rate: Number(l.hourly_rate) })),
+    material: materials.data.map((m) => ({ description: m.description, quantity: Number(m.quantity), price: null })),
+    openQuestions: open.data ?? 0,
+  };
+}
 
 async function hasCaptures(jobId: string) {
   const r = await Promise.all(["voice_notes", "job_photos", "job_documents"].map((t) =>
@@ -19,6 +45,8 @@ export function CostEstimate({ jobId, onWantsOffer, onDeclined, questions }: { j
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
   const ai = useAnalyzeAndApply(jobId);
+  const snapshot = useEstimateSnapshot(jobId);
+  const [reviewRun, setReviewRun] = useState(0);
   const rates = { vehiclePerDay: Number(settings.data?.estimate_vehicle_per_day ?? 50), smallMaterialPct: Number(settings.data?.estimate_small_material_pct ?? 5) };
   const est = useQuery({
     queryKey: ["estimates", jobId],
@@ -65,7 +93,7 @@ export function CostEstimate({ jobId, onWantsOffer, onDeclined, questions }: { j
   async function analyzeAndCalc() {
     const ok = await ai.analyze();
     if (ok === null) return; // AI failed: keep the current estimate untouched
-    try { await writeEstimate(); toast.success("Grobkosten berechnet"); } catch (e) { toast.error(e instanceof Error ? e.message : "Fehler"); }
+    try { await writeEstimate(); toast.success("Grobkosten berechnet"); setReviewRun((n) => n + 1); } catch (e) { toast.error(e instanceof Error ? e.message : "Fehler"); }
   }
   const [updating, setUpdating] = useState(false);
   const [tolDraft, setTolDraft] = useState<number | null>(null);
@@ -153,6 +181,8 @@ export function CostEstimate({ jobId, onWantsOffer, onDeclined, questions }: { j
           <Sparkles className={`h-4 w-4 text-primary ${ai.busy ? "animate-pulse" : ""}`} /> {ai.busy ? "KI arbeitet…" : "Neu mit KI"}
         </button>
       </div>
+
+      <JobHints jobId={jobId} snapshot={snapshot} runSignal={reviewRun} />
 
       {questions}
 

@@ -25,3 +25,6 @@
 - Never ignore `.env` in `.gitignore`: it holds only public connection values, and published builds lose the backend connection (blank screen) without it.
 - Offerte, Ausführung and Rechnung share one rubric structure from `src/lib/rubrics.ts` (BKP 25 codes); rows store `rubric`, untagged rows are classified by text via `guessRubric`, so old data needs no backfill.
 - Supplier catalogue search (Richner, ENGEL, Pestalozzi; Sanitas prepared) runs server-side in `src/lib/suppliers/catalog.server.ts` with pure, tested parsers in `catalog.ts`; a picked article is snapshotted as a `products` row so later shop price changes never alter a quote.
+- Prüfhilfe (`JobHints`): free rule checks and AI-hint filtering are pure in `src/lib/job-hints.ts`; the AI review (`review.functions.ts` → `review.server.ts`) is read-only and its result is cached per device, so looking at a step never writes business data.
+- Learning from finished jobs is computed, not stored: `src/lib/experience.ts` ranks comparable completed jobs with recorded actual hours and feeds them as facts into the Grobkosten analysis and the review; an AI hint citing own experience is dropped unless it references one of those jobs.
+- New AI calls use `@lovable.dev/ai-gateway` (types in `src/generated/ai-gateway`); the older calls still go through `src/lib/ai/provider.ts`.

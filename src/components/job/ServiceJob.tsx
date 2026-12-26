@@ -10,6 +10,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Field } from "@/components/CustomerForm";
 import { DocumentList, NotesList, PhotoGallery } from "@/components/job/CaptureSection";
 import { ServiceAiCapture } from "@/components/job/ServiceAiCapture";
+import { JobHints } from "@/components/job/JobHints";
+import type { HintSnapshot } from "@/lib/job-hints";
 import {
   ServiceExtras,
   ServiceLabour,
@@ -74,6 +76,12 @@ export function ServiceJobView({
     abrechnung: billed,
     abschluss: st === "Erledigt" || st === "Verrechnet",
   };
+  const hintSnapshot: HintSnapshot | null = totals.lab.data && totals.mat.data ? {
+    stage: "regie",
+    hasCustomer: !!job.customer_id,
+    labour: totals.lab.data.map((r) => ({ description: String(r["description"] ?? ""), hours: Number(r["hours"]), rate: Number(r["hourly_rate"]) })),
+    material: totals.mat.data.map((r) => ({ description: String(r["description"] ?? ""), quantity: Number(r["quantity"]), price: Number(r["sales_price"]) })),
+  } : null;
   const serviceSteps = SECTIONS.map(([k, l]) => ({ key: k, label: l, done: doneMap[k] }));
   const previous = SECTIONS[SECTIONS.findIndex(([key]) => key === section) - 1]?.[0];
 
@@ -123,6 +131,8 @@ export function ServiceJobView({
               <ServiceExtras jobId={job.id} hideQuickActions startWith={extraStart} onStarted={() => setExtraStart(null)} />
             </div>
           </section>
+
+          {!billed && <JobHints jobId={job.id} snapshot={hintSnapshot} />}
 
           <section className="space-y-3">
             <h2 className="text-base font-semibold">Fotos & Dokumentation</h2>

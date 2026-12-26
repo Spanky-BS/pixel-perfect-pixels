@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, ChevronRight, Download, Mail, Plus, Tag, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronRight, Download, Mail, Plus, Tag, XCircle } from "lucide-react";
 import { elementToPdf, downloadFile } from "@/lib/pdf";
 import { PdfPreview } from "@/components/job/PdfPreview";
 import { greeting, sendPdfByMail, signature } from "@/lib/mail";
@@ -30,7 +30,9 @@ import { unitSalesPrice } from "@/lib/products";
 import { round5 } from "@/lib/customer-invoice";
 import { ExclusionsSection, OfferRubrics } from "@/components/job/OfferRubrics";
 import { offerRows, type OfferRow } from "@/lib/offer-editor";
-import { effectiveExclusions, groupByRubric } from "@/lib/rubrics";
+import { effectiveExclusions, groupByRubric, rubricByCode } from "@/lib/rubrics";
+import { JobHints } from "@/components/job/JobHints";
+import type { HintSnapshot } from "@/lib/job-hints";
 
 const seedingJobs = new Set<string>();
 
@@ -77,13 +79,22 @@ export function OfferteWorkspace({
   const validDays = Number(settings.data?.offer_valid_days ?? 30);
   const offerDiscount = quoteDiscountPercent(job);
   const totals = computeQuote(labour.data, materials.data, vatRate, markup, offerDiscount);
-  const openHours = quoted.filter((l) => !(Number(l.hours) > 0)).length;
   const lastSent = (sent.data ?? []).find((q) => q.status === "Versendet");
   const rate = Number(settings.data?.default_hourly_rate ?? 120);
   const rows = offerRows(quoted, materials.data ?? [], markup, job.offer_text_rows);
   const texts = (job.offer_rubric_texts && typeof job.offer_rubric_texts === "object" && !Array.isArray(job.offer_rubric_texts) ? job.offer_rubric_texts : {}) as Record<string, string>;
   const exclusions = effectiveExclusions(job.offer_exclusions, settings.data?.offer_exclusions);
   const itemized = job.offer_pricing_mode === "itemized";
+
+  const priced = rows.filter((r) => r.kind === "arbeit" || r.kind === "material");
+  const snapshot: HintSnapshot | null = labour.data && materials.data ? {
+    stage: "offerte",
+    hasCustomer: !!job.customer_id,
+    labour: quoted.map((l) => ({ description: l.description, hours: Number(l.hours), rate: Number(l.hourly_rate) })),
+    material: rows.flatMap((r) => (r.kind === "material" ? [{ description: r.description, quantity: Number(r.row.quantity), price: r.amount }] : [])),
+    rubricsWithoutText: itemized ? [] : Array.from(new Set(priced.map((r) => r.rubric))).filter((code) => !texts[code]?.trim()).map((code) => rubricByCode(code)?.title ?? code),
+    otherText: rows.flatMap((r) => (r.kind === "text" || r.kind === "heading" ? [r.description] : [])),
+  } : null;
 
   async function seedDefaults() {
     if (seedingJobs.has(jobId)) return;
@@ -120,15 +131,7 @@ export function OfferteWorkspace({
         </div>
       </section>
 
-      {(totals.unpriced > 0 || openHours > 0) && !locked && (
-        <div className="flex gap-2.5 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-          <div className="space-y-0.5">
-            {totals.unpriced > 0 && <p>{totals.unpriced} Material ohne Preis – «Produkt wählen» antippen.</p>}
-            {openHours > 0 && <p>{openHours} Arbeit{openHours === 1 ? "" : "en"} ohne Stunden.</p>}
-          </div>
-        </div>
-      )}
+      {!locked && <JobHints jobId={jobId} snapshot={snapshot} />}
 
       {!locked && !labour.isLoading && quoted.length === 0 && (
         <button type="button" onClick={() => void seedDefaults()} className="min-h-11 w-full rounded-xl border border-border bg-card px-3 text-sm font-medium text-foreground">Standard-Arbeiten hinzufügen</button>

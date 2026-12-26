@@ -7,6 +7,8 @@ import { classifyDoc, extractDocumentBytes } from "@/lib/ai/extract-document";
 import { nameOverlap } from "@/lib/invoice-match";
 import { unitSalesPrice } from "@/lib/products";
 import { buildServiceNotes, mapExtraKind } from "@/lib/service-billing";
+import { experienceBlock, rankSimilar } from "@/lib/experience";
+import { loadPastJobs } from "@/lib/experience.server";
 
 const SYSTEM = `Du bist ein erfahrener Sanitärinstallateur in der Schweiz (Haustechnik Nordwestschweiz).
 Du wertest eine Bestandesaufnahme (Fotos, Sprachnotizen, Textnotizen, Unterlagen) aus und erstellst strukturierte Anforderungen.
@@ -15,7 +17,8 @@ Wenn etwas unklar ist, lasse das Feld leer und erstelle stattdessen einen offene
 "genaue Dimension unklar", "Modell noch offen", "Anschlussart prüfen", "Farbe mit Kunde bestätigen", "vorhandene Leitung prüfen", "Ausführung vor Ort klären".
 Unterlagen (PDF-Text, CSV, Excel) nur verwenden, soweit der Inhalt vorliegt. Erfinde nichts aus Dateinamen.
 Notizen der Form "Antwort zu «Frage»: ..." sind verbindliche Antworten des Installateurs: nutze sie, stelle diese Frage NICHT erneut. Stelle nur Fragen, die für die Kostenschätzung wirklich relevant sind.
-Gib für JEDE Arbeit realistische Stunden an (fachliche Schätzung eines Schweizer Sanitärmonteurs, 0.25-h-Schritte), und berücksichtige die Menge: "Demontage 2 x WC" = Aufwand für beide WC (z.B. 2 x 0.75 h = 1.5 h). Richtwerte: WC demontieren ca. 0.75 h/Stk, Waschtischarmatur demontieren ca. 0.5 h/Stk, Accessoire (Halter, Spender) ca. 0.25 h/Stk, Heizkörper entleeren ca. 0.5 h/Stk, WC montieren und anschliessen ca. 2 h/Stk. Setze nicht pauschal 1 h.
+Gib für JEDE Arbeit realistische Stunden an (fachliche Schätzung eines Schweizer Sanitärmonteurs, 0.25-h-Schritte), und berücksichtige die Menge: "Demontage 2 x WC" = Aufwand für beide WC (z.B. 2 x 0.75 h = 1.5 h). Richtwerte: WC demontieren ca. 0.75 h/Stk, Waschtischarmatur demontieren ca. 0.5 h/Stk, Accessoire (Halter, Spender) ca. 0.25 h/Stk, Heizkörper entleeren ca. 0.5 h/Stk, WC montieren und anschliessen ca. 2 h/Stk, Waschtisch montieren und anschliessen ca. 1.5 h/Stk, Armatur montieren ca. 0.75 h/Stk, Vorwandelement setzen und anschliessen ca. 2.5 h/Stk, Badewanne demontieren ca. 2 h/Stk, Duschwanne setzen und anschliessen ca. 4 h/Stk, Spiegelschrank montieren ca. 1 h/Stk. Setze nicht pauschal 1 h.
+STUNDEN-BASIS: Grundlage sind diese Branchenrichtwerte. Stehen unter EIGENE ERFAHRUNGSWERTE wirklich vergleichbare abgeschlossene Aufträge und weichen die effektiv gearbeiteten Stunden deutlich von den offerierten ab, passe die Stunden massvoll in diese Richtung an (Mix aus Richtwert und eigener Erfahrung) und schreibe ins Feld notiz genau, worauf du dich stützt, z.B. "Erfahrung aus «Titel»: offeriert 24 h, effektiv 31 h". Ohne vergleichbare Aufträge bleibst du bei den Richtwerten und behauptest keinen Vergleich.
 "Demontage und Remontage/Wiedermontage" IMMER in zwei getrennte Arbeiten aufteilen, z.B. "Demontage 1 x Pissoir" und "Montage 1 x Pissoir", je mit eigenen Stunden. Entsorgung, Fahrzeugpauschale, Kleinmaterial und Reserve NICHT als Positionen erfassen, das rechnet die App selbst.
 Gib für jede Position eine Sicherheit an: niedrig, mittel oder hoch. Antworte auf Deutsch (Schweiz, ohne ß).`;
 
@@ -111,6 +114,14 @@ export const analyzeJob = createServerFn({ method: "POST" })
       ...(labs ?? []).map((l) => `Arbeit: ${l.description} (${l.hours} h)`),
       ...(opens ?? []).map((o) => `Offener Punkt: ${o.text}`),
     ];
+    // Own finished jobs with real hours; with none, the model is told to stay with guideline values.
+    const past = await loadPastJobs(sb as never, data.jobId).catch(() => []);
+    const experience = experienceBlock(rankSimilar(
+      [job.title, job.notes, job.problem_description, job.customer_request, ...notes.map((n) => n.transcript), ...photos.map((p) => p.description)].filter(Boolean).join(" "),
+      past,
+      4,
+    ));
+
     const text = [
       `Projekt: ${job.title}`,
       !followUp && job.notes && `Notizen: ${job.notes}`,
@@ -123,6 +134,7 @@ export const analyzeJob = createServerFn({ method: "POST" })
       ...notes.map((n) => `${followUp ? "Neue " : ""}${n.kind === "voice" ? "Sprachnotiz" : "Textnotiz"}: ${n.transcript}`),
       ...photos.filter((p) => p.description || p.category).map((p, i) => `Foto ${i + 1}: ${[p.category, p.description].filter(Boolean).join(" – ")}`),
       ...docTexts,
+      experience,
       skippedDocuments.length
         ? `Diese Unterlagen liegen vor, wurden aber NICHT automatisch ausgewertet: ${skippedDocuments.join("; ")}`
         : null,

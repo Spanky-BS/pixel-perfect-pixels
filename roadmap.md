@@ -27,3 +27,10 @@
 - [x] Einheitliche echte PDF-Vorschau mit Seitenwechsel und Zoom für Offerte, Rechnung und Regierapport
 - [x] Rechnungsentwürfe vor Nummernvergabe für Projekt, Akonto und Regie anzeigen
 - [x] Vorschau ohne Speichern oder Statusänderung sowie Mobil-/Desktopdarstellung mit simulierten Aufträgen prüfen; PDF-Download und QR-Seite geprüft
+
+# KI-Prüfhilfe und Lernen
+
+- [x] Prüfhilfe-Karte in Grobkosten, Offerte und Regie: kostenlose Schnellchecks plus wenige KI-Rückfragen, ohne Schreibzugriff
+- [x] Abgeschlossene Aufträge mit Ist-Stunden fliessen als belegte Erfahrungswerte in Grobkosten-Analyse und Prüfung ein; ohne Vergleichsauftrag nur Branchenrichtwerte
+- [x] Regeln getestet; Karte mit echten Aufträgen am Computer und im iPhone-Format geprüft
+- [ ] Erfahrungs-Hinweis an einem echten abgeschlossenen Projekt mit Ist-Stunden prüfen — wartet auf den ersten abgeschlossenen Auftrag mit erfasster Arbeitszeit
