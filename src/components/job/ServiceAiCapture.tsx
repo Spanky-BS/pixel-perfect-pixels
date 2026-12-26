@@ -17,7 +17,7 @@ import { VEHICLE_KIND, defaultTechnician, formatCHF } from "@/lib/app";
 import { pickVehicleExtra } from "@/lib/service-billing";
 import { hoursError, priceError, quantityError, settingsHourlyRate } from "@/lib/money";
 
-type LabourDraft = { keep: boolean; description: string; hours: number };
+type LabourDraft = { keep: boolean; description: string; hours: number | null };
 type MatDraft = { keep: boolean; description: string; quantity: number; unit: string; productId: string | null; productName: string | null; salesPrice: number };
 type ExtraDraft = { keep: boolean; kind: string; description: string; amount: number };
 type VehicleDraft = { keep: boolean; amount: number };
@@ -99,8 +99,8 @@ export function ServiceAiCapture({
     if (rate == null) throw new Error("Stundenansatz aus den Einstellungen prüfen");
     try {
       for (const row of labour.filter((r) => r.keep)) {
-        const hoursErr = hoursError(row.hours);
-        if (hoursErr) throw new Error(hoursErr);
+        const hoursErr = hoursError(row.hours, { requirePositive: true });
+        if (hoursErr || row.hours == null) throw new Error(hoursErr ?? "Stunden angeben");
         const { error } = await supabase.from("service_labour_entries").insert({
           job_id: jobId, description: row.description, hours: row.hours, hourly_rate: rate, technician,
         });
@@ -211,7 +211,8 @@ export function ServiceAiCapture({
               {labour.map((row, i) => (
                 <DraftCard key={`l${i}`} keep={row.keep} onKeep={(k) => setLabour(labour.map((r, j) => j === i ? { ...r, keep: k } : r))}>
                   <Field label="Beschreibung"><Input className="h-11 text-base" value={row.description} onChange={(e) => setLabour(labour.map((r, j) => j === i ? { ...r, description: e.target.value } : r))} /></Field>
-                  <Field label="Stunden"><Input className="h-11 text-base" type="number" inputMode="decimal" step="0.25" value={row.hours} onChange={(e) => setLabour(labour.map((r, j) => j === i ? { ...r, hours: Number(e.target.value) } : r))} /></Field>
+                  <Field label="Stunden"><Input className="h-11 text-base" inputMode="decimal" value={row.hours ?? ""} placeholder="Stunden ergänzen" onChange={(e) => setLabour(labour.map((r, j) => j === i ? { ...r, hours: e.target.value.trim() === "" ? null : Number(e.target.value.replace(",", ".")) } : r))} /></Field>
+                  {row.hours == null && <p className="text-xs text-muted-foreground">Keine Stunden erkannt. Bitte vor dem Übernehmen ergänzen.</p>}
                   <p className="text-xs text-muted-foreground">Techniker {defaultTechnician(settings.data)} · {settingsHourlyRate(settings.data, "service") == null ? "Ansatz fehlt" : `${formatCHF(settingsHourlyRate(settings.data, "service")!)}/h`}</p>
                 </DraftCard>
               ))}

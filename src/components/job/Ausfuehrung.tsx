@@ -27,7 +27,7 @@ import { extraLabour, quotedLabour } from "@/lib/project-quote";
 import { hoursError, quantityError, settingsHourlyRate } from "@/lib/money";
 import { SupplierSearch } from "@/components/job/SupplierSearch";
 import { addCatalogHitAsExtraMaterial } from "@/lib/suppliers/add-to-offer";
-import { parseVoiceTime } from "@/lib/voice-time";
+import { VoiceTimeReview } from "@/components/job/VoiceTimeReview";
 import { useDictation } from "@/components/job/useDictation";
 
 export function useTimeEntries(jobId: string) {
@@ -63,7 +63,7 @@ export function AusfuehrungWorkspace({
   const technician = defaultTechnician(settings.data);
   const [timeFor, setTimeFor] = useState<"day" | "extra" | null>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
-  const [prefill, setPrefill] = useState<{ hours: string; note: string } | null>(null);
+  const [voiceReview, setVoiceReview] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [actualQty, setActualQty] = useState<Record<string, string>>({});
 
@@ -257,16 +257,46 @@ export function AusfuehrungWorkspace({
         <SheetContent side="bottom" className="rounded-t-2xl">
           <SheetHeader><SheetTitle>Arbeitszeit per Sprache</SheetTitle></SheetHeader>
           <div className="p-4 pt-0">
-            <p className="mb-2 text-sm text-muted-foreground">Z. B. «6.5 Stunden, Vorwand montiert und Abwasser verlegt»</p>
+            <p className="mb-2 text-sm text-muted-foreground">Z. B. «eineinhalb Stunden, Vorwand montiert» oder «Demontage drei Stunden, Montage 45 Minuten»</p>
             {voiceOpen && (
               <VoiceRecorder
                 onCancel={() => setVoiceOpen(false)}
                 onSave={async (_audio, transcript) => {
-                  const r = parseVoiceTime(transcript);
-                  if (r.hours == null) toast.info("Keine Stunden erkannt – bitte im Formular ergänzen");
-                  setPrefill({ hours: r.hours != null ? String(r.hours) : "8", note: r.note });
                   setVoiceOpen(false);
-                  setTimeFor("day");
+                  setVoiceReview(transcript);
+                }}
+              />
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={voiceReview != null} onOpenChange={(open) => !open && setVoiceReview(null)}>
+        <SheetContent side="bottom" className="max-h-[92vh] overflow-y-auto rounded-t-2xl">
+          <SheetHeader><SheetTitle>Erkannte Arbeitszeit prüfen</SheetTitle></SheetHeader>
+          <div className="p-4 pt-0">
+            {voiceReview != null && (
+              <VoiceTimeReview
+                transcript={voiceReview}
+                technician={technician}
+                onCancel={() => setVoiceReview(null)}
+                onConfirm={async (rows, meta) => {
+                  for (const row of rows) {
+                    const hoursErr = hoursError(row.hours, { requirePositive: true });
+                    if (hoursErr) throw new Error(hoursErr);
+                    const { error } = await supabase.from("labour_time_entries").insert({
+                      job_id: jobId,
+                      labour_item_id: null,
+                      hours: row.hours,
+                      notes: row.activity || null,
+                      technician: meta.technician,
+                      worked_on: meta.date || null,
+                    });
+                    if (error) throw new Error(error.message);
+                  }
+                  qc.invalidateQueries({ queryKey: ["labour_time_entries", jobId] });
+                  toast.success(rows.length === 1 ? "Arbeitszeit erfasst" : `${rows.length} Arbeitszeiten erfasst`);
+                  setVoiceReview(null);
                 }}
               />
             )}
@@ -279,8 +309,7 @@ export function AusfuehrungWorkspace({
           jobId={jobId}
           extra={timeFor === "extra"}
           technician={technician}
-          initial={timeFor === "day" ? prefill : null}
-          onClose={() => { setTimeFor(null); setPrefill(null); }}
+          onClose={() => setTimeFor(null)}
         />
       )}
     </div>
@@ -291,20 +320,18 @@ function TimeEntrySheet({
   jobId,
   extra,
   technician,
-  initial,
   onClose,
 }: {
   jobId: string;
   extra: boolean;
   technician: string;
-  initial?: { hours: string; note: string } | null;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
   const [description, setDescription] = useState("");
-  const [hours, setHours] = useState(initial?.hours ?? (extra ? "1" : "8"));
-  const [note, setNote] = useState(initial?.note ?? "");
+  const [hours, setHours] = useState(extra ? "1" : "8");
+  const [note, setNote] = useState("");
   const dictation = useDictation((t) => setNote((n) => (n ? n + " " : "") + t));
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [tech, setTech] = useState(technician);
@@ -391,7 +418,7 @@ export function ProjectExecutionCapture({
   const [mode, setMode] = useState<"sprache" | "foto" | "text" | null>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [prompt, setPrompt] = useState("");
-  const [labour, setLabour] = useState<Array<{ keep: boolean; labourItemId: string | null; description: string; hours: number; note: string; extra: boolean }>>([]);
+  const [labour, setLabour] = useState<Array<{ keep: boolean; labourItemId: string | null; description: string; hours: number | null; note: string; extra: boolean }>>([]);
   const [material, setMaterial] = useState<Array<{ keep: boolean; materialId: string | null; description: string; quantity: number; unit: string }>>([]);
   const hasProposal = labour.length + material.length > 0;
 
@@ -429,7 +456,7 @@ export function ProjectExecutionCapture({
     try {
       for (const row of labour.filter((r) => r.keep)) {
         const hoursErr = hoursError(row.hours, { requirePositive: true });
-        if (hoursErr) throw new Error(hoursErr);
+        if (hoursErr || row.hours == null) throw new Error(hoursErr ?? "Stunden angeben");
         let labourId = row.labourItemId;
         if (row.extra || !labourId) {
           const defaultRate = settingsHourlyRate(settings.data);
@@ -539,7 +566,8 @@ export function ProjectExecutionCapture({
               <input type="checkbox" className="mt-1 h-5 w-5" checked={row.keep} onChange={(e) => setLabour(labour.map((r, j) => j === i ? { ...r, keep: e.target.checked } : r))} />
               <div className="min-w-0 flex-1 space-y-2">
                 <p className="font-medium">{row.extra ? "Zusatz: " : ""}{row.description}</p>
-                <Field label="IST-Stunden"><Input className="h-11 text-base" type="number" inputMode="decimal" value={row.hours} onChange={(e) => setLabour(labour.map((r, j) => j === i ? { ...r, hours: Number(e.target.value) } : r))} /></Field>
+                <Field label="IST-Stunden"><Input className="h-11 text-base" inputMode="decimal" value={row.hours ?? ""} placeholder="Stunden ergänzen" onChange={(e) => setLabour(labour.map((r, j) => j === i ? { ...r, hours: e.target.value.trim() === "" ? null : Number(e.target.value.replace(",", ".")) } : r))} /></Field>
+                {row.hours == null && <p className="text-xs text-muted-foreground">Keine Stunden erkannt. Bitte vor dem Übernehmen ergänzen.</p>}
                 <Field label="Notiz"><Input className="h-11 text-base" value={row.note} onChange={(e) => setLabour(labour.map((r, j) => j === i ? { ...r, note: e.target.value } : r))} /></Field>
               </div>
             </label>

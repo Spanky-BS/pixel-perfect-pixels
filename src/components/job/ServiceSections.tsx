@@ -82,6 +82,7 @@ export function ServiceLabour({
   const settings = useQuery(settingsQuery());
   const { lab } = useServiceTotals(jobId);
   const [d, setD] = useState<AnyRow | null>(null);
+  const [roundedHours, setRoundedHours] = useState<{ raw: number; rounded: number } | null>(null);
   const rate = settingsHourlyRate(settings.data, "service");
   const technician = defaultTechnician(settings.data);
   const refresh = () => qc.invalidateQueries({ queryKey: ["service_labour_entries", jobId] });
@@ -96,7 +97,12 @@ export function ServiceLabour({
     if (!d) return;
     const next = { ...d, [k]: fromLocalInput(v) };
     const s = next["start_at"] as string | null, e = next["end_at"] as string | null;
-    if (s && e && new Date(e) > new Date(s)) next["hours"] = Math.round(((new Date(e).getTime() - new Date(s).getTime()) / 3.6e6) * 4) / 4;
+    if (s && e && new Date(e) > new Date(s)) {
+      const raw = (new Date(e).getTime() - new Date(s).getTime()) / 3.6e6;
+      const rounded = Math.round(raw * 4) / 4;
+      next["hours"] = rounded;
+      setRoundedHours(Math.abs(raw - rounded) > 1e-9 ? { raw, rounded } : null);
+    }
     setD(next);
   }
 
@@ -121,7 +127,7 @@ export function ServiceLabour({
       {!work.length && <Empty text="Noch keine Arbeitszeit erfasst." />}
       {work.length > 0 && <div className="rounded-lg bg-muted px-4 py-2"><Row label="Arbeitsstunden" value={`${workHours} h`} /><Row label="Arbeit total" value={formatCHF(workTotal)} bold /></div>}
 
-      <EditSheet title="Arbeitszeit" row={d} onClose={() => setD(null)} onSave={async () => {
+      <EditSheet title="Arbeitszeit" row={d} onClose={() => { setD(null); setRoundedHours(null); }} onSave={async () => {
         const rateError = hourlyRateError(d?.["hourly_rate"]);
         if (rateError) throw new Error(rateError);
         const hoursErr = hoursError(d?.["hours"] ?? 0);
@@ -139,10 +145,11 @@ export function ServiceLabour({
             <Field label="Ende"><Input className="h-12 text-base" type="datetime-local" value={toLocalInput(d["end_at"])} onChange={(e) => setTime("end_at", e.target.value)} /></Field>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Stunden (h)"><Input className="h-12 text-base" type="number" inputMode="decimal" step="0.25" value={String(d["hours"] ?? 0)} onChange={(e) => setD({ ...d, hours: Number(e.target.value) })} /></Field>
+            <Field label="Stunden (h)"><Input className="h-12 text-base" type="number" inputMode="decimal" step="0.25" value={String(d["hours"] ?? 0)} onChange={(e) => { setRoundedHours(null); setD({ ...d, hours: Number(e.target.value) }); }} /></Field>
             <Field label="Ansatz CHF/h"><Input className="h-12 text-base" type="number" inputMode="decimal" value={d["hourly_rate"] == null ? "" : String(d["hourly_rate"])} onChange={(e) => setD({ ...d, hourly_rate: e.target.value })} placeholder="z.B. 0 für Kulanz" /></Field>
           </div>
           <Field label="Techniker"><Input className="h-12 text-base" value={String(d["technician"] ?? "")} onChange={(e) => setD({ ...d, technician: e.target.value })} /></Field>
+          {roundedHours && <p className="text-sm text-muted-foreground">Aus Start und Ende: {roundedHours.raw.toLocaleString("de-CH", { maximumFractionDigits: 2 })} h, auf Viertelstunden gerundet: {roundedHours.rounded.toLocaleString("de-CH", { maximumFractionDigits: 2 })} h.</p>}
           <div className="flex justify-between rounded-lg bg-muted px-4 py-3 font-semibold"><span>Total</span><span className="font-mono">{classifyHourlyRate(d["hourly_rate"]).rate == null ? "–" : formatCHF(lineAmount(Number(d["hours"]) || 0, classifyHourlyRate(d["hourly_rate"]).rate!))}</span></div>
         </>}
       </EditSheet>
