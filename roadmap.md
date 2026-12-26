@@ -21,3 +21,9 @@
 - [x] Schrittwechsel zum Anfang sowie Hinweise und erreichbare Entscheidungs-Knöpfe
 - [x] Navigation und Darstellung am Desktop und im iPhone-Format in isolierten Ansichten mit der echten Leiste prüfen
 - [ ] Führung in einem echten Projekt und Regieauftrag prüfen — wartet auf Anmeldung in der Vorschau; separates Testkonto nicht freigegeben
+
+# Dokumentvorschau
+
+- [x] Einheitliche echte PDF-Vorschau mit Seitenwechsel und Zoom für Offerte, Rechnung und Regierapport
+- [x] Rechnungsentwürfe vor Nummernvergabe für Projekt, Akonto und Regie anzeigen
+- [x] Vorschau ohne Speichern oder Statusänderung sowie Mobil-/Desktopdarstellung mit simulierten Aufträgen prüfen; PDF-Download und QR-Seite geprüft

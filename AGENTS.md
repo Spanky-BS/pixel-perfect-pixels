@@ -17,6 +17,7 @@
 - Supplier/Bexio tables exist as structure only; no integration code until that phase.
 - Customer invoices (`customer_invoices`) store their lines as a JSON snapshot so a sent PDF never changes; amounts/numbering/QR data live in `src/lib/customer-invoice.ts` (pure, tested).
 - PDFs are rendered client-side with html2pdf.js; `html2canvas` is overridden to `html2canvas-pro` in package.json because Tailwind v4 oklch colours make plain html2canvas hang.
+- PDF previews render the export bytes with lazily loaded browser-only PDF.js and its bundled worker, so pagination matches downloads; previewing must never allocate document numbers or write business data.
 - Sending documents goes through `sendPdfByMail` (`src/lib/mail.ts`): native share with the PDF attached, else download + prefilled mailto, so a later mail provider can replace one function.
 
 - Jobs have `job_type` (project|service); status steps per type live in `src/lib/app.ts` (`stepsFor`), legacy project statuses are mapped via `normalizeStatus` instead of rewriting rows.

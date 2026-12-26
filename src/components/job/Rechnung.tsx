@@ -21,6 +21,7 @@ import { computeQuote } from "@/lib/project-quote";
 import { groupByRubric } from "@/lib/rubrics";
 import { SERVICE_REPORT_CSS } from "@/lib/service-report";
 import { appendQrBillPage, downloadFile, elementToPdf } from "@/lib/pdf";
+import { PdfPreview } from "@/components/job/PdfPreview";
 import { greeting, sendPdfByMail, signature } from "@/lib/mail";
 import {
   INVOICE_KIND_LABEL, addDays, formatISODate, ibanStatus, invoiceLinesFromActuals, invoiceTotals,
@@ -30,6 +31,11 @@ import type { Database } from "@/integrations/supabase/types";
 
 type Invoice = Database["public"]["Tables"]["customer_invoices"]["Row"];
 type JobWithCustomer = Job & { customers?: Partial<Customer> | null };
+
+/** In-memory only: never calls numbering, storage or status updates. */
+export function invoiceDraft(input: Pick<Invoice, "job_id" | "title" | "lines" | "net" | "vat_rate" | "vat" | "total" | "amount_due"> & Partial<Invoice>): Invoice {
+  return { id: "draft", user_id: "", kind: "schluss", number: "ENTWURF", status: "offen", created_at: "", invoice_date: todayISO(), due_date: addDays(todayISO(), 30), akonto_deducted: 0, billing_address: null, terms_text: null, rubric_texts: {}, sent_at: null, paid_at: null, ...input };
+}
 
 export function useCustomerInvoices(jobId: string) {
   return useQuery({
@@ -224,6 +230,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         defaultDays={payDays}
         busy={creating}
         onSave={(c) => void saveSchluss(c)}
+        draft={invoiceDraft({ job_id: job.id, title: job.title, ...amounts })}
       />
       <AkontoSheet open={akontoOpen} onClose={() => setAkontoOpen(false)} job={job} count={akontos.length} onCreated={async () => { await moveToRechnung(); refresh(); }} />
     </div>
@@ -253,8 +260,9 @@ function daysBetween(a: string, b: string) {
   return Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
 }
 
-function ConditionsSheet({ open, onClose, job, invoice, defaultDays, busy, onSave }: {
+function ConditionsSheet({ open, onClose, job, invoice, defaultDays, busy, onSave, draft }: {
   open: boolean; onClose: () => void; job: JobWithCustomer; invoice: Invoice | null; defaultDays: number; busy: boolean; onSave: (c: Conditions) => void;
+  draft: Invoice;
 }) {
   const [date, setDate] = useState(todayISO());
   const [days, setDays] = useState(String(defaultDays));
@@ -306,6 +314,7 @@ function ConditionsSheet({ open, onClose, job, invoice, defaultDays, busy, onSav
           <Field label="Bemerkung / Konditionen (optional)">
             <Textarea className="min-h-20 text-base" value={terms} onChange={(e) => setTerms(e.target.value)} placeholder="z.B. Zahlbar netto ohne Abzug. Bei Zahlung innert 10 Tagen 2% Skonto." />
           </Field>
+          {date && <InvoiceRow inv={{ ...(invoice ?? draft), invoice_date: date, due_date: addDays(date, d), billing_address: other && addr.trim() ? addr.trim() : null, terms_text: terms.trim() || null }} job={job} onChange={() => {}} draft />}
           <button
             disabled={busy || !date}
             onClick={() => onSave({ invoice_date: date, due_date: addDays(date, d), billing_address: other && addr.trim() ? addr.trim() : null, terms_text: terms.trim() || null })}
@@ -374,6 +383,7 @@ function AkontoSheet({ open, onClose, job, count, onCreated }: { open: boolean; 
             <div className="flex justify-between"><span className="text-muted-foreground">MWST {vatRate}%</span><span>{formatCHF(t.vat)}</span></div>
             <div className="flex justify-between font-semibold"><span>Total</span><span>{formatCHF(t.total)}</span></div>
           </div>
+          <InvoiceRow inv={invoiceDraft({ job_id: job.id, kind: "akonto", title: `Akontozahlung ${count + 1} – ${job.title}`, lines: [{ kind: "akonto", description: `Akontozahlung ${count + 1} gemäss Offerte ${offerNumber(job)}`, qty: 1, unit: "", price: t.net, amount: t.net }], net: t.net, vat_rate: vatRate, vat: t.vat, total: t.total, amount_due: t.total, due_date: addDays(todayISO(), days) })} job={job} onChange={() => {}} draft disabled={!(net > 0)} />
           <button disabled={busy || !(net > 0)} onClick={() => void create()} className="flex h-12 w-full items-center justify-center rounded-xl bg-primary text-[15px] font-semibold text-primary-foreground disabled:opacity-50">
             Akontorechnung erstellen
           </button>
@@ -383,7 +393,7 @@ function AkontoSheet({ open, onClose, job, count, onCreated }: { open: boolean; 
   );
 }
 
-export function InvoiceRow({ inv, job, onChange }: { inv: Invoice; job: JobWithCustomer; onChange: () => void }) {
+export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false }: { inv: Invoice; job: JobWithCustomer; onChange: () => void; draft?: boolean; disabled?: boolean }) {
   const settings = useQuery(settingsQuery());
   const ref = useRef<HTMLDivElement>(null);
   const [render, setRender] = useState(false);
@@ -407,11 +417,11 @@ export function InvoiceRow({ inv, job, onChange }: { inv: Invoice; job: JobWithC
     } : undefined);
   }
 
-  async function run(mode: "download" | "mail") {
+  async function run(mode: "download" | "mail", previewFile?: File) {
     setBusy(true);
     const t = toast.loading("PDF wird erstellt…");
     try {
-      const file = await makePdf();
+      const file = previewFile ?? await makePdf();
       toast.dismiss(t);
       if (mode === "download") { downloadFile(file); toast.success("PDF gespeichert"); return; }
       const ok = await sendPdfByMail(file, {
@@ -448,7 +458,8 @@ export function InvoiceRow({ inv, job, onChange }: { inv: Invoice; job: JobWithC
   const label = INVOICE_KIND_LABEL[inv.kind as "akonto" | "schluss"];
 
   return (
-    <div className="px-4 py-3">
+    <div className={draft ? "" : "px-4 py-3"}>
+      {!draft && <>
       <div className="flex items-start gap-3">
         <button type="button" onClick={() => void togglePaid()} aria-label={paid ? "Als offen markieren" : "Als bezahlt markieren"} className="-ml-1 mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center">
           {paid ? <CheckCircle2 className="h-5 w-5 text-success" /> : <Circle className="h-5 w-5 text-muted-foreground" />}
@@ -466,7 +477,10 @@ export function InvoiceRow({ inv, job, onChange }: { inv: Invoice; job: JobWithC
         <button disabled={busy} onClick={() => void run("mail")} className="flex h-9 items-center gap-1.5 rounded-full border border-border px-3 text-sm font-medium disabled:opacity-50"><Mail className="h-4 w-4 text-primary" />E-Mail</button>
         <button onClick={() => void remove()} aria-label="Löschen" className="ml-auto flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground active:bg-destructive/10"><Trash2 className="h-4 w-4" /></button>
       </div>
-
+      </>}
+      <div className={draft ? "" : "mt-3"}>
+        <PdfPreview title={draft ? `${label} · Entwurf` : `${label} ${inv.number}`} makeFile={makePdf} {...(!draft ? { onMail: (file: File) => run("mail", file) } : {})} draft={draft} disabled={disabled || busy || settings.isLoading} />
+      </div>
       {render && (
         <div aria-hidden style={{ position: "fixed", left: "-10000px", top: 0, width: "190mm" }}>
           <style>{SERVICE_REPORT_CSS}</style>
@@ -481,7 +495,7 @@ export function InvoiceRow({ inv, job, onChange }: { inv: Invoice; job: JobWithC
                 {COMPANY.website}
               </div>
             </header>
-            <h1 className="sr-title">{label}</h1>
+            <h1 className="sr-title">{draft ? `Entwurf · ${label}` : label}</h1>
             <p className="sr-sub">{job.title}</p>
             <div className="sr-grid">
               <div className="sr-box">

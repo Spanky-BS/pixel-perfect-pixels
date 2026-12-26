@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Download, FileText, Printer, Share2 } from "lucide-react";
+import { Eye } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { PdfPreview } from "@/components/job/PdfPreview";
 import { formatCHF, signedUrls, type Customer, type Job } from "@/lib/app";
 import { settingsQuery } from "@/lib/queries";
 import { useServiceTotals } from "@/components/job/ServiceSections";
@@ -339,7 +340,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
     return buildServiceReport({
       job: {
         ...job,
-        report_number: rapportNr ?? job.report_number,
+        report_number: rapportNr ?? job.report_number ?? "ENTWURF",
         report_created_at: reportCreatedAt ?? job.report_created_at,
       },
       customer: job.customers ?? null,
@@ -353,34 +354,22 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
   }, [open, job, rapportNr, reportCreatedAt, settings.data, t.lab.data, t.mat.data, t.ext.data, customerSig, techSigUrl]);
 
   const loading = open && (
-    t.lab.isLoading || t.mat.isLoading || t.ext.isLoading
+    settings.isLoading || t.lab.isLoading || t.mat.isLoading || t.ext.isLoading
     || (!!job.signature_path && (sig.isLoading || (!!sig.data && customerSig == null)))
     || (!!techPath && (techSig.isLoading || (!!techSig.data && techSigUrl == null)))
   );
 
-  async function openReport() {
-    setBusy(true);
-    try {
-      if (!rapportNr && !job.report_number) {
-        const { data, error } = await supabase.rpc("assign_service_report_number", { p_job_id: job.id });
-        if (error) throw error;
-        const { data: row, error: readError } = await supabase
-          .from("jobs")
-          .select("report_number, report_created_at")
-          .eq("id", job.id)
-          .single();
-        if (readError) throw readError;
-        setRapportNr(row.report_number ?? data);
-        setReportCreatedAt(row.report_created_at);
-        void qc.invalidateQueries({ queryKey: ["job", job.id] });
-        void qc.invalidateQueries({ queryKey: ["jobs"] });
-      }
-      setOpen(true);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Rapportnummer konnte nicht vergeben werden");
-    } finally {
-      setBusy(false);
-    }
+  async function finalizeReport() {
+    if (rapportNr || job.report_number) return rapportNr ?? job.report_number;
+    const { data, error } = await supabase.rpc("assign_service_report_number", { p_job_id: job.id });
+    if (error) throw error;
+    const { data: row, error: readError } = await supabase.from("jobs").select("report_number, report_created_at").eq("id", job.id).single();
+    if (readError) throw readError;
+    const nr = row.report_number ?? data;
+    flushSync(() => { setRapportNr(nr); setReportCreatedAt(row.report_created_at); });
+    void qc.invalidateQueries({ queryKey: ["job", job.id] });
+    void qc.invalidateQueries({ queryKey: ["jobs"] });
+    return nr;
   }
 
   function htmlOf() {
@@ -392,6 +381,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
   async function onPrint() {
     setBusy(true);
     try {
+      await finalizeReport();
       printHtml(htmlOf());
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Drucken fehlgeschlagen");
@@ -400,16 +390,17 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
     }
   }
 
-  async function makePdf() {
+  async function makePdf(finalize = false) {
     if (!pageRef.current || !model) throw new Error("Rapport nicht bereit");
-    return elementToPdf(pageRef.current, model.filename);
+    const nr = finalize ? await finalizeReport() : null;
+    return elementToPdf(pageRef.current, nr ? `Regierapport-${nr}` : model.filename);
   }
 
   async function onDownload() {
     setBusy(true);
     const t = toast.loading("PDF wird erstellt…");
     try {
-      downloadFile(await makePdf());
+      downloadFile(await makePdf(true));
       toast.success("PDF gespeichert", { id: t });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Download fehlgeschlagen", { id: t });
@@ -423,7 +414,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
     setBusy(true);
     const t = toast.loading("PDF wird erstellt…");
     try {
-      const r = await shareOrDownload(await makePdf(), `Regierapport ${model.rapportNr}`);
+      const r = await shareOrDownload(await makePdf(true), "Regierapport");
       if (r === "downloaded") toast.success("PDF heruntergeladen", { id: t });
       else toast.dismiss(t);
     } catch (e) {
@@ -437,38 +428,14 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
 
   return (
     <>
-      <Button className="h-14 w-full text-base font-semibold" disabled={busy} onClick={() => void openReport()}>
-        <FileText className="h-5 w-5" /> Regierapport als PDF generieren
+      <Button variant="outline" className="h-12 w-full text-base font-semibold" disabled={busy} onClick={() => setOpen(true)}>
+        <Eye className="h-5 w-5" /> Regierapport · PDF-Vorschau
       </Button>
-      <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent side="bottom" className="flex h-[92vh] flex-col rounded-t-2xl p-0">
-          <SheetHeader className="px-4 pt-4">
-            <SheetTitle>Regierapport</SheetTitle>
-          </SheetHeader>
-          <div className="flex gap-2 px-4 pb-2">
-            <Button className="h-11 flex-1" disabled={busy || loading || !model} onClick={() => void onPrint()}>
-              <Printer className="h-4 w-4" /> Drucken
-            </Button>
-            <Button variant="outline" className="h-11 flex-1" disabled={busy || loading || !model} onClick={() => void onDownload()}>
-              <Download className="h-4 w-4" /> PDF speichern
-            </Button>
-            <Button variant="outline" className="h-11 flex-1" disabled={busy || loading || !model} onClick={() => void onShare()}>
-              <Share2 className="h-4 w-4" /> PDF teilen
-            </Button>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto bg-muted/40 p-3">
-            {loading && <p className="p-4 text-sm text-muted-foreground">Rapport wird erstellt…</p>}
-            {!loading && model && (
-              <>
-                <style>{SERVICE_REPORT_CSS}</style>
-                <div ref={pageRef} className="mx-auto max-w-[210mm] rounded-sm bg-white p-4 shadow-sm">
-                  <ServiceReportDocument model={model} />
-                </div>
-              </>
-            )}
-          </div>
-        </SheetContent>
-      </Sheet>
+      {open && model && <div aria-hidden style={{ position: "fixed", left: "-10000px", top: 0, width: "190mm" }}>
+        <style>{SERVICE_REPORT_CSS}</style>
+        <div ref={pageRef} style={{ background: "#fff" }}><ServiceReportDocument model={model} /></div>
+      </div>}
+      <PdfPreview title="Regierapport" description={rapportNr || job.report_number ? "Aktueller Stand – wird durch das Anschauen nicht versendet." : "Vorschau – Rapportnummer erst beim Speichern, Teilen oder Drucken."} open={open} onOpenChange={setOpen} ready={!loading && !!model} makeFile={() => makePdf()} onDownload={() => onDownload()} onMail={() => onShare()} onPrint={onPrint} />
     </>
   );
 }

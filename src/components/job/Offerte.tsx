@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, CheckCircle2, ChevronRight, Download, Mail, Plus, Tag, XCircle } from "lucide-react";
 import { elementToPdf, downloadFile } from "@/lib/pdf";
+import { PdfPreview } from "@/components/job/PdfPreview";
 import { greeting, sendPdfByMail, signature } from "@/lib/mail";
 import { SERVICE_REPORT_CSS } from "@/lib/service-report";
 import { supabase } from "@/integrations/supabase/client";
@@ -308,12 +309,17 @@ function OffertePdfActions({
   const custLines = c ? [c.company_name, contact, c.street, [c.zip, c.city].filter(Boolean).join(" ")].filter(Boolean) : ["–"];
   const groups = groupByRubric(rows.filter((r) => r.kind === "text" || r.kind === "heading" || r.kind === "material" || (r.amount ?? 0) > 0), (r) => r.amount ?? 0);
 
-  async function run(mode: "download" | "mail") {
+  async function makePdf() {
+    if (!ref.current) throw new Error("Offerte nicht bereit");
+    return elementToPdf(ref.current, filename);
+  }
+
+  async function run(mode: "download" | "mail", previewFile?: File) {
     if (!ref.current) return;
     setBusy(true);
     const t = toast.loading("PDF wird erstellt…");
     try {
-      const file = await elementToPdf(ref.current, filename);
+      const file = previewFile ?? await makePdf();
       toast.dismiss(t);
       if (mode === "download") {
         downloadFile(file);
@@ -335,6 +341,7 @@ function OffertePdfActions({
 
   return (
     <>
+      <PdfPreview title={`Offerte ${nr}`} makeFile={makePdf} onMail={(file) => run("mail", file)} disabled={busy} />
       <div className="grid grid-cols-2 gap-2">
         <button disabled={busy} onClick={() => void run("download")} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
           <Download className="h-4 w-4 text-primary" /> PDF herunterladen

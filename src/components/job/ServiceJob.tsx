@@ -23,7 +23,7 @@ import { Row } from "@/components/job/Kalkulation";
 import { ServiceReportAction } from "@/components/job/ServiceReport";
 import { address, customerName, displayServiceStatus, formatCHF, formatDate, servicePhotoCategory, signedUrls, uploadMedia, type Customer, type Job } from "@/lib/app";
 import { isTravelLabour, serviceBill, serviceInvoiceLines, serviceInvoiceLabelsChanged } from "@/lib/service-billing";
-import { InvoiceRow, useCustomerInvoices } from "@/components/job/Rechnung";
+import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/Rechnung";
 import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
 import { cancelJob } from "@/lib/lifecycle";
 import { settingsQuery } from "@/lib/queries";
@@ -342,9 +342,12 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
           )}
         </div>
       ) : (
+        <>
+        <InvoiceRow inv={invoiceDraft({ job_id: job.id, title: job.title, ...amounts, due_date: addDays(todayISO(), Number(s?.invoice_payment_days ?? 30)) })} job={job} onChange={() => {}} draft disabled={busy || !lines.length || t.lab.isLoading || t.mat.isLoading || t.ext.isLoading} />
         <Button data-workflow-target="service-invoice" className="h-12 w-full bg-workflow text-workflow-foreground hover:bg-workflow/90 font-semibold" disabled={busy} onClick={() => void create()}>
           <FileText className="h-4 w-4" /> QR-Rechnung erstellen
         </Button>
+        </>
       )}
     </section>
   );
