@@ -44,7 +44,7 @@ export function buildPastJobs(rows: PastJobRows): PastJob[] {
     const entries = rows.timeEntries.filter((t) => t.job_id === job.id);
     const actualHours = sum(entries.map((t) => num(t.hours)));
     if (!(actualHours > 0)) continue;
-    const quoted = items.filter((l) => l.source !== "execution");
+    const quoted = items.filter((l) => l.source !== "execution" && l.source !== "estimate");
     const extras = items
       .filter((l) => l.source === "execution")
       .map((l) => ({ description: l.description, hours: sum(entries.filter((t) => t.labour_item_id === l.id).map((t) => num(t.hours))) }))

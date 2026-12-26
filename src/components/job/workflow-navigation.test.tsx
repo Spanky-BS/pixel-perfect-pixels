@@ -22,6 +22,7 @@ vi.mock("@tanstack/react-query", () => ({
 vi.mock("@/lib/queries", () => ({
   settingsQuery: () => ({ queryKey: ["settings"] }),
   quotationsQuery: (jobId: string) => ({ queryKey: ["quotations", jobId] }),
+  categoriesQuery: () => ({ queryKey: ["categories"] }),
   invalidateJobDocuments: vi.fn(),
 }));
 vi.mock("@/components/job/LabourList", () => ({ useLabour: () => ({ data: [], isLoading: false }) }));

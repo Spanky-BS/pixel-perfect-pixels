@@ -1,4 +1,4 @@
-import { isQuotedLabour, type Labour, type Material } from "@/lib/app";
+import { isOfferMaterial, isQuotedLabour, type Labour, type Material } from "@/lib/app";
 import { discountPercent, discountedAmount } from "@/lib/discount";
 import { classifyHourlyRate, discountAmount, documentTotals, isBillablePrice, isBillableQuantity, lineAmount, sumAmounts } from "@/lib/money";
 import { unitSalesPrice, type Product } from "@/lib/products";
@@ -21,7 +21,7 @@ export function quotedLabour(list: Labour[] | null | undefined) {
 }
 
 export function extraLabour(list: Labour[] | null | undefined) {
-  return (list ?? []).filter((l) => !isQuotedLabour(l));
+  return (list ?? []).filter((l) => l.source === "execution");
 }
 
 export type QuoteTotals = {
@@ -66,7 +66,7 @@ export function computeQuote(
   const labourTotal = sumAmounts(labourAmounts);
   const materialAmounts: number[] = [];
   let unpriced = 0;
-  (materials ?? []).forEach((m) => {
+  (materials ?? []).filter(isOfferMaterial).forEach((m) => {
     if (!isBillableQuantity(m.quantity)) {
       invalidQuantities += 1;
       return;

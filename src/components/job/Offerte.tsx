@@ -20,6 +20,7 @@ import {
   formatCHF,
   formatDate,
   isOfferLocked,
+  isOfferMaterial,
   type Customer,
   type Job,
   type Labour,
@@ -33,6 +34,8 @@ import { ExclusionsSection, OfferRubrics } from "@/components/job/OfferRubrics";
 import { offerRows, type OfferRow } from "@/lib/offer-editor";
 import { effectiveExclusions, groupByRubric, rubricByCode } from "@/lib/rubrics";
 import { JobHints } from "@/components/job/JobHints";
+import { EstimateSuggestions } from "@/components/job/EstimateSuggestions";
+import { useAnalyzeAndApply } from "@/components/job/AiAnalysis";
 import type { HintSnapshot } from "@/lib/job-hints";
 
 const seedingJobs = new Set<string>();
@@ -62,20 +65,22 @@ export function OfferteWorkspace({
 }) {
   const qc = useQueryClient();
   const locked = isOfferLocked(job.status);
+  const ai = useAnalyzeAndApply(jobId);
   const settings = useQuery(settingsQuery());
   const labour = useLabour(jobId);
   const materials = useMaterials(jobId);
   const [productFor, setProductFor] = useState<Material | null>(null);
   const sent = useQuery(quotationsQuery(jobId));
   const quoted = quotedLabour(labour.data);
+  const offerMaterials = (materials.data ?? []).filter(isOfferMaterial);
   const vatRate = Number(settings.data?.vat_rate ?? 8.1);
   const markup = Number(settings.data?.default_material_markup ?? 0);
   const validDays = Number(settings.data?.offer_valid_days ?? 30);
   const offerDiscount = quoteDiscountPercent(job);
-  const totals = computeQuote(labour.data, materials.data, vatRate, markup, offerDiscount);
+  const totals = computeQuote(labour.data, offerMaterials, vatRate, markup, offerDiscount);
   const lastSent = (sent.data ?? []).find((q) => q.status === "Versendet");
   const rate = settingsHourlyRate(settings.data);
-  const rows = offerRows(quoted, materials.data ?? [], markup, job.offer_text_rows);
+  const rows = offerRows(quoted, offerMaterials, markup, job.offer_text_rows);
   const texts = (job.offer_rubric_texts && typeof job.offer_rubric_texts === "object" && !Array.isArray(job.offer_rubric_texts) ? job.offer_rubric_texts : {}) as Record<string, string>;
   const exclusions = effectiveExclusions(job.offer_exclusions, settings.data?.offer_exclusions);
   const itemized = job.offer_pricing_mode === "itemized";
@@ -134,6 +139,12 @@ export function OfferteWorkspace({
       )}
 
       {!locked && <JobHints jobId={jobId} stage="offerte" snapshot={snapshot} />}
+      <EstimateSuggestions jobId={jobId} mode="offer" locked={locked} customerRequest={job.customer_request} />
+      {!locked && !labour.isLoading && !materials.isLoading && quoted.length === 0 && offerMaterials.length === 0 && (
+        <button type="button" disabled={ai.busy} onClick={() => void ai.analyze()} className="h-11 w-full rounded-xl border border-border bg-card text-sm font-medium text-primary disabled:opacity-60">
+          {ai.busy ? "Begehung wird ausgewertet…" : "Vorschlag aus der Begehung erstellen"}
+        </button>
+      )}
 
       {!locked && !labour.isLoading && quoted.length === 0 && (
         <button type="button" onClick={() => void seedDefaults()} className="min-h-11 w-full rounded-xl border border-border bg-card px-3 text-sm font-medium text-foreground">Standard-Arbeiten hinzufügen</button>

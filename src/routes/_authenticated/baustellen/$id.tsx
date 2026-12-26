@@ -485,7 +485,7 @@ function CompletionChecklist({ jobId, onComplete }: { jobId: string; onComplete:
     },
   });
   const openCount = (open.data ?? []).filter((o) => o.status === "offen").length;
-  const unpriced = (materials.data ?? []).filter((m) => {
+  const unpriced = (materials.data ?? []).filter((m) => m.source !== "execution" && m.source !== "estimate").filter((m) => {
     const raw = (m as { products?: { purchase_price: number | null; sales_price: number | null; markup: number | null } | { purchase_price: number | null; sales_price: number | null; markup: number | null }[] | null }).products;
     const p = Array.isArray(raw) ? raw[0] : raw;
     return !p || unitSalesPrice(p) == null;

@@ -40,7 +40,7 @@ export function Nachkalkulation({ jobId }: { jobId: string }) {
 
   let plannedEk = 0;
   let plannedVk = 0;
-  (materials.data ?? []).forEach((m) => {
+  (materials.data ?? []).filter((m) => m.source !== "execution" && m.source !== "estimate").forEach((m) => {
     const p = linkedProduct(m as { products?: Product | Product[] | null });
     const qty = Number(m.quantity);
     if (p?.purchase_price != null) plannedEk += Number(p.purchase_price) * qty;
