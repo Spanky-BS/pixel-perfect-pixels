@@ -9,7 +9,7 @@ import { ESTIMATE_DISCLAIMER, ESTIMATE_SECTIONS, formatCHF, roundTo } from "@/li
 import { breakdownFromGuide, estimateFromGuide, type GuideLine, type GuideMaterial, type GuideLabour } from "@/lib/price-guide";
 import { useAnalyzeAndApply } from "@/components/job/AiAnalysis";
 import { EstimateSuggestions } from "@/components/job/EstimateSuggestions";
-import { estimateRows, hasSeparatedEstimate } from "@/lib/estimate-offer";
+import { estimateRows, hasSeparatedEstimate, planEstimateWrite } from "@/lib/estimate-offer";
 import { JobHints } from "@/components/job/JobHints";
 import { useLabour } from "@/components/job/LabourList";
 import { useMaterials } from "@/components/job/MaterialList";
@@ -73,24 +73,26 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
     const [m, l] = await guideInput(jobId);
     const amounts = estimateFromGuide(m, l, rates);
     const note = `Berechnet am ${new Date().toLocaleString("de-CH")} aus Begehung (Schweizer Richtwerte)`;
-    if (!cur) {
+    const { data: stored, error: readError } = await supabase.from("cost_estimates").select("id, cost_estimate_items(id, section, description)").eq("job_id", jobId).order("version", { ascending: false }).limit(1);
+    if (readError) throw readError;
+    const current = stored?.[0] ? { id: stored[0].id, items: stored[0].cost_estimate_items ?? [] } : null;
+    const plan = planEstimateWrite(current, ESTIMATE_SECTIONS, amounts);
+    let estimateId = plan.estimateId;
+    if (!estimateId) {
       const { data, error } = await supabase.from("cost_estimates")
         .insert({ job_id: jobId, version: 1, tolerance: Number(settings.data?.estimate_tolerance ?? 20), notes: note })
         .select("id").single();
       if (error) throw error;
-      const { error: itemsError } = await supabase.from("cost_estimate_items").insert(ESTIMATE_SECTIONS.map((section, i) => ({ estimate_id: data.id, section, description: section, amount: amounts[section] ?? 0, sort_order: i })));
-      if (itemsError) throw itemsError;
-    } else {
-      const existing = cur.cost_estimate_items;
-      const results = await Promise.all(ESTIMATE_SECTIONS.map((section, i) => {
-        const row = existing.find((it) => it.section === section && it.description === section);
-        const amount = amounts[section] ?? 0;
-        if (row) return supabase.from("cost_estimate_items").update({ amount }).eq("id", row.id);
-        return supabase.from("cost_estimate_items").insert({ estimate_id: cur.id, section, description: section, amount, sort_order: i });
-      }));
-      const itemError = results.find((result) => result.error)?.error;
-      if (itemError) throw itemError;
-      const { error: noteError } = await supabase.from("cost_estimates").update({ notes: note }).eq("id", cur.id);
+      estimateId = data.id;
+    }
+    const results = await Promise.all(plan.writes.map((write, i) => {
+      if (write.existingId) return supabase.from("cost_estimate_items").update({ amount: write.amount }).eq("id", write.existingId);
+      return supabase.from("cost_estimate_items").insert({ estimate_id: estimateId!, section: write.section, description: write.section, amount: write.amount, sort_order: i });
+    }));
+    const itemError = results.find((result) => result.error)?.error;
+    if (itemError) throw itemError;
+    if (plan.estimateId) {
+      const { error: noteError } = await supabase.from("cost_estimates").update({ notes: note }).eq("id", plan.estimateId);
       if (noteError) throw noteError;
     }
     refresh();

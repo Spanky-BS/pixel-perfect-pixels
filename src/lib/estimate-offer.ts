@@ -341,6 +341,107 @@ export type OfferProposalDraft = {
   material: AiMaterialSuggestion[];
 };
 
+const MENTION_STOP = new Set(["oder", "eine", "einen", "einem", "einer", "und", "der", "die", "das", "den", "dem", "mit", "für", "von", "zum", "zur", "beim", "eine"]);
+
+/** True when the instruction names this position clearly enough to change or restore it. */
+export function instructionMentions(instruction: string, description: string): boolean {
+  const text = instruction.trim().toLowerCase();
+  const desc = description.trim().toLowerCase();
+  if (!text || !desc) return false;
+  if (text.includes(desc)) return true;
+  const words = desc.split(/[^0-9a-zäöüß]+/i).filter((word) => word.length >= 2 && !MENTION_STOP.has(word));
+  return words.some((word) => text.includes(word));
+}
+
+/** Use the hours and quantities the owner already set, and keep deselected lines aside. */
+export function proposalForAdjustment(draft: OfferProposalDraft, choices: AcceptChoice[]): { active: OfferProposalDraft; dismissed: OfferProposalDraft } {
+  const chosen = new Map(choices.map((choice) => [choice.key, choice]));
+  const active: OfferProposalDraft = { labour: [], material: [] };
+  const dismissed: OfferProposalDraft = { labour: [], material: [] };
+  for (const row of draft.labour) {
+    const choice = chosen.get(positionKey("labour", row.description));
+    const next = { ...row, hours: choice?.hours !== undefined ? choice.hours : row.hours };
+    if (choice?.keep === false) dismissed.labour.push(next);
+    else active.labour.push(next);
+  }
+  for (const row of draft.material) {
+    const choice = chosen.get(positionKey("material", row.description));
+    const next = { ...row, quantity: choice?.quantity != null ? choice.quantity : row.quantity };
+    if (choice?.keep === false) dismissed.material.push(next);
+    else active.material.push(next);
+  }
+  return { active, dismissed };
+}
+
+/**
+ * Keep manual hours and deselections after a further adjustment.
+ * A deselected line returns only when the instruction names it.
+ */
+export function settleAdjustedProposal(input: {
+  active: OfferProposalDraft;
+  dismissed: OfferProposalDraft;
+  revised: OfferProposalDraft;
+  instruction: string;
+}): { draft: OfferProposalDraft; dismissedKeys: string[] } {
+  const activeLabour = new Map(input.active.labour.map((row) => [positionKey("labour", row.description), row]));
+  const activeMaterial = new Map(input.active.material.map((row) => [positionKey("material", row.description), row]));
+  const dismissedLabour = new Map(input.dismissed.labour.map((row) => [positionKey("labour", row.description), row]));
+  const dismissedMaterial = new Map(input.dismissed.material.map((row) => [positionKey("material", row.description), row]));
+  const restored = new Set<string>();
+  const labour: AiLabourSuggestion[] = [];
+  const material: AiMaterialSuggestion[] = [];
+
+  for (const row of input.revised.labour) {
+    const key = positionKey("labour", row.description);
+    const previous = activeLabour.get(key);
+    const dropped = dismissedLabour.get(key);
+    if (dropped && !instructionMentions(input.instruction, row.description)) continue;
+    if (dropped) restored.add(key);
+    labour.push(!dropped && previous && !instructionMentions(input.instruction, row.description) ? { ...row, hours: previous.hours } : row);
+  }
+  for (const row of input.revised.material) {
+    const key = positionKey("material", row.description);
+    const previous = activeMaterial.get(key);
+    const dropped = dismissedMaterial.get(key);
+    if (dropped && !instructionMentions(input.instruction, row.description)) continue;
+    if (dropped) restored.add(key);
+    material.push(!dropped && previous && !instructionMentions(input.instruction, row.description) ? { ...row, quantity: previous.quantity, unit: previous.unit } : row);
+  }
+
+  const dismissedKeys: string[] = [];
+  for (const row of input.dismissed.labour) {
+    const key = positionKey("labour", row.description);
+    if (restored.has(key)) continue;
+    dismissedKeys.push(key);
+    if (!labour.some((item) => positionKey("labour", item.description) === key)) labour.push(row);
+  }
+  for (const row of input.dismissed.material) {
+    const key = positionKey("material", row.description);
+    if (restored.has(key)) continue;
+    dismissedKeys.push(key);
+    if (!material.some((item) => positionKey("material", item.description) === key)) material.push(row);
+  }
+  return { draft: { labour, material }, dismissedKeys };
+}
+
+export type EstimateSectionWrite = { section: string; amount: number; existingId: string | null };
+
+/** Reuse the estimate already stored for this job and fill only missing sections. */
+export function planEstimateWrite(
+  existing: { id: string; items: Array<{ id: string; section: string; description: string }> } | null,
+  sections: string[],
+  amounts: Record<string, number>,
+): { estimateId: string | null; writes: EstimateSectionWrite[] } {
+  return {
+    estimateId: existing?.id ?? null,
+    writes: sections.map((section) => ({
+      section,
+      amount: amounts[section] ?? 0,
+      existingId: existing?.items.find((item) => item.section === section && item.description === section)?.id ?? null,
+    })),
+  };
+}
+
 /** Apply a revised open proposal. Saved positions are not part of this draft. */
 export function revisedProposalOrKeep(current: OfferProposalDraft, revised: { unklar?: boolean; labour?: AiLabourSuggestion[]; material?: AiMaterialSuggestion[] }): { draft: OfferProposalDraft; changed: boolean; message: string | null } {
   if (revised.unklar) return { draft: current, changed: false, message: "Die Anweisung ist unklar. Der Vorschlag bleibt unverändert." };

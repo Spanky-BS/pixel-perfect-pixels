@@ -9,9 +9,12 @@ import {
   mergeMetaPayload,
   offerMayChange,
   planAcceptance,
+  planEstimateWrite,
   positionKey,
   proposalClosed,
+  proposalForAdjustment,
   revisedProposalOrKeep,
+  settleAdjustedProposal,
   sourcesFingerprint,
   sourcesUnchanged,
   staleAnalysisIds,
@@ -219,5 +222,81 @@ describe("Übergang Grobkosten zur Offerte", () => {
   it("eine manuelle Offerte braucht keinen KI-Vorschlag", () => {
     expect(buildProposals({ labour: [], material: [], existingLabour: [], existingMaterial: [] })).toEqual([]);
     expect(planAcceptance([], [], "offer").labourInserts).toEqual([]);
+  });
+
+  it("eine weitere Anpassung behält manuelle Stunden und abgewählte Positionen", () => {
+    const draft = {
+      labour: [
+        { description: "Leitungen anpassen", hours: 2, note: null },
+        { description: "WC demontieren", hours: 0.75, note: null },
+      ],
+      material: [{ description: "Wand-WC", quantity: 1, unit: "Stk", note: null }],
+    };
+    const prepared = proposalForAdjustment(draft, [
+      { key: positionKey("labour", "Leitungen anpassen"), keep: true, hours: 3 },
+      { key: positionKey("labour", "WC demontieren"), keep: false, hours: 0.75 },
+      { key: positionKey("material", "Wand-WC"), keep: true, quantity: 1 },
+    ]);
+    expect(prepared.active.labour).toEqual([{ description: "Leitungen anpassen", hours: 3, note: null }]);
+    expect(prepared.dismissed.labour.map((row) => row.description)).toEqual(["WC demontieren"]);
+    const settled = settleAdjustedProposal({
+      active: prepared.active,
+      dismissed: prepared.dismissed,
+      revised: {
+        labour: [
+          { description: "Leitungen anpassen", hours: 2, note: null },
+          { description: "WC demontieren", hours: 0.75, note: null },
+        ],
+        material: [{ description: "Wand-WC", quantity: 1, unit: "Stk", note: null }],
+      },
+      instruction: "Das Lavabo bleibt bestehen.",
+    });
+    expect(settled.draft.labour.find((row) => row.description === "Leitungen anpassen")?.hours).toBe(3);
+    expect(settled.dismissedKeys).toContain(positionKey("labour", "WC demontieren"));
+  });
+
+  it("nimmt eine abgewählte Position nur bei ausdrücklicher Anweisung wieder auf", () => {
+    const dismissed = { labour: [{ description: "WC demontieren", hours: 0.75, note: null }], material: [] };
+    const active = { labour: [{ description: "Leitungen anpassen", hours: 3, note: null }], material: [] };
+    const restored = settleAdjustedProposal({
+      active,
+      dismissed,
+      revised: { labour: [...active.labour, ...dismissed.labour], material: [] },
+      instruction: "WC demontieren wieder aufnehmen.",
+    });
+    expect(restored.dismissedKeys).toEqual([]);
+    expect(restored.draft.labour.map((row) => row.description)).toEqual(["Leitungen anpassen", "WC demontieren"]);
+  });
+
+  it("wiederholt die Übernahme mit dem gespeicherten Stand und legt die Arbeit nicht doppelt an", () => {
+    const proposals = buildProposals({
+      labour: [{ description: "Leitungen anpassen", hours: 2, note: null }],
+      material: [{ description: "Wand-WC", quantity: 1, unit: "Stk", note: null }],
+      existingLabour: [],
+      existingMaterial: [],
+    });
+    const plan = planAcceptance(proposals, proposals.map((p) => ({ key: p.key, keep: true, hours: p.hours, quantity: p.quantity })), "offer");
+    const staleRetry = withoutSavedInserts(plan, [], []);
+    expect(staleRetry.labourInserts).toHaveLength(1);
+    const freshRetry = withoutSavedInserts(plan, [{ description: "Leitungen anpassen" }], []);
+    expect(freshRetry.labourInserts).toEqual([]);
+    expect(freshRetry.materialInserts.map((row) => row.description)).toEqual(["Wand-WC"]);
+  });
+
+  it("schreibt nach einem Teilfehler keine zweite Grobkostenschätzung", () => {
+    const sections = ["Arbeitsaufwand", "Sanitärapparate"];
+    const first = planEstimateWrite(null, sections, { Arbeitsaufwand: 260, Sanitärapparate: 400 });
+    expect(first.estimateId).toBeNull();
+    expect(first.writes.every((row) => row.existingId == null)).toBe(true);
+    const retry = planEstimateWrite(
+      { id: "est-1", items: [{ id: "item-1", section: "Arbeitsaufwand", description: "Arbeitsaufwand" }] },
+      sections,
+      { Arbeitsaufwand: 260, Sanitärapparate: 400 },
+    );
+    expect(retry.estimateId).toBe("est-1");
+    expect(retry.writes).toEqual([
+      { section: "Arbeitsaufwand", amount: 260, existingId: "item-1" },
+      { section: "Sanitärapparate", amount: 400, existingId: null },
+    ]);
   });
 });

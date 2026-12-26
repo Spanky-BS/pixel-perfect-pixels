@@ -25,7 +25,9 @@ import {
   planAcceptance,
   positionKey,
   proposalClosed,
+  proposalForAdjustment,
   revisedProposalOrKeep,
+  settleAdjustedProposal,
   stageDecisions,
   withoutSavedInserts,
   type AcceptChoice,
@@ -155,7 +157,20 @@ export function EstimateSuggestions({
   const loading = labour.isLoading || materials.isLoading || pending.isLoading || pending.isError || labour.isError || materials.isError || settings.isLoading || cats.isLoading || (mode === "offer" && (quotes.isLoading || quotes.isError));
   const statusKnown = mode === "estimate" || (!quotes.isLoading && !quotes.isError && quotes.data != null);
   const mayChange = !loading && statusKnown && (mode === "estimate" || offerMayChange({ locked, quotationStatuses: (quotes.data ?? []).map((q) => q.status) }));
-  const choiceOf = (p: PositionProposal): AcceptChoice => choices[p.key] ?? { key: p.key, keep: p.action === "new", hours: p.hours, quantity: p.quantity };
+  const dismissedKeys = useMemo(() => {
+    const keys = new Set<string>();
+    const rows = (pending.data ?? []).filter((row) => row.kind === "labour" || row.kind === "material");
+    const stand = latestRevisionStand(rows.filter((row) => isOfferRevision(row.payload)).map((row) => row.payload));
+    for (const row of rows) {
+      const payload = (row.payload ?? {}) as Payload;
+      if (payload["abgewaehlt"] !== true || !isOfferRevision(payload)) continue;
+      if (stand && text(payload["stand"]) !== stand) continue;
+      const description = text(payload["beschreibung"]);
+      if (description) keys.add(positionKey(row.kind, description));
+    }
+    return keys;
+  }, [pending.data]);
+  const choiceOf = (p: PositionProposal): AcceptChoice => choices[p.key] ?? { key: p.key, keep: p.action === "new" && !dismissedKeys.has(p.key), hours: p.hours, quantity: p.quantity };
 
   async function markDecisions(keys: string[], decision: "uebernommen" | "verworfen", rowIds?: string[]) {
     if (!keys.length && !rowIds?.length) return;
@@ -188,10 +203,18 @@ export function EstimateSuggestions({
 
   async function apply() {
     if (loading || !mayChange) return toast.error(mode === "offer" ? "Offertenstatus noch nicht sicher. Bitte kurz warten." : "Daten werden noch geladen.");
+    const [labRead, matRead] = await Promise.all([
+      supabase.from("labour_items").select("*").eq("job_id", jobId),
+      supabase.from("material_requirements").select("*").eq("job_id", jobId),
+    ]);
+    if (labRead.error || matRead.error) return toast.error(labRead.error?.message ?? matRead.error?.message ?? "Aktueller Stand konnte nicht gelesen werden.");
+    const separatedNow = hasSeparatedEstimate(labRead.data ?? [], matRead.data ?? []);
+    const freshLabour = mode === "estimate" ? estimateRows(labRead.data ?? [], true, separatedNow) : quotedLabour(labRead.data);
+    const freshMaterial = mode === "estimate" ? estimateRows(matRead.data ?? [], true, separatedNow) : (matRead.data ?? []).filter(isOfferMaterial);
     const plan = withoutSavedInserts(
       planAcceptance(proposals, proposals.map(choiceOf), mode),
-      existingLabour,
-      existingMaterial,
+      freshLabour,
+      freshMaterial,
     );
     if (plan.error) return toast.error(plan.error);
     const wrote = plan.labourInserts.length + plan.materialInserts.length + plan.labourUpdates.length + plan.materialUpdates.length;
@@ -230,6 +253,7 @@ export function EstimateSuggestions({
       toast.success(wrote ? (mode === "estimate" ? "Grobkosten übernommen" : "Offerte übernommen") : "Abgewählte Vorschläge bleiben aussen vor.");
       onApplied?.();
     } catch (e) {
+      await Promise.all(["labour", "materials", "ai"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
       toast.error(e instanceof Error ? e.message : "Übernahme fehlgeschlagen");
     } finally {
       setBusy(false);
@@ -254,27 +278,48 @@ export function EstimateSuggestions({
     if (!mayChange || !instruction.trim()) return;
     setBusy(true);
     try {
-      const revised = await revise({ data: { jobId, instruction: instruction.trim(), labour: draft.labour, material: draft.material } });
-      const next = revisedProposalOrKeep({ labour: draft.labour, material: draft.material }, revised);
+      const prepared = proposalForAdjustment(draft, proposals.map(choiceOf));
+      const revised = await revise({ data: {
+        jobId,
+        instruction: instruction.trim(),
+        labour: prepared.active.labour,
+        material: prepared.active.material,
+        abgewaehlt: {
+          labour: prepared.dismissed.labour.map((row) => ({ description: row.description, hours: row.hours })),
+          material: prepared.dismissed.material.map((row) => ({ description: row.description, quantity: row.quantity, unit: row.unit })),
+        },
+      } });
+      const next = revisedProposalOrKeep(prepared.active, revised);
       if (!next.changed) {
         toast.message(next.message ?? "Der Vorschlag bleibt unverändert.");
         return;
       }
+      const settled = settleAdjustedProposal({ active: prepared.active, dismissed: prepared.dismissed, revised: next.draft, instruction: instruction.trim() });
+      const dismissed = new Set(settled.dismissedKeys);
       const previousIds = (pending.data ?? [])
         .filter((row) => (row.kind === "labour" || row.kind === "material") && !proposalClosed(positionKey(row.kind, text((row.payload as Payload | null)?.["beschreibung"])), "offerte", row.payload, decisions))
         .map((row) => row.id);
       const previousKeys = [...draft.labour.map((row) => positionKey("labour", row.description)), ...draft.material.map((row) => positionKey("material", row.description))];
-      const nextKeys = new Set([...next.draft.labour.map((row) => positionKey("labour", row.description)), ...next.draft.material.map((row) => positionKey("material", row.description))]);
+      const nextKeys = new Set([...settled.draft.labour.map((row) => positionKey("labour", row.description)), ...settled.draft.material.map((row) => positionKey("material", row.description))]);
       const stand = new Date().toISOString();
       const inserts = [
-        ...next.draft.labour.map((row) => ({ job_id: jobId, kind: "labour", state: "pending", payload: json({ beschreibung: row.description, stunden: row.hours, notiz: row.note, ziel: "offerte", stand }) })),
-        ...next.draft.material.map((row) => ({ job_id: jobId, kind: "material", state: "pending", payload: json({ beschreibung: row.description, menge: row.quantity, einheit: row.unit, notiz: row.note, kategorie: row.category, marke: row.brand, dimension: row.dimensions, ausfuehrung: row.finish, ziel: "offerte", stand }) })),
+        ...settled.draft.labour.map((row) => ({ job_id: jobId, kind: "labour", state: "pending", payload: json({ beschreibung: row.description, stunden: row.hours, notiz: row.note, ziel: "offerte", stand, abgewaehlt: dismissed.has(positionKey("labour", row.description)) }) })),
+        ...settled.draft.material.map((row) => ({ job_id: jobId, kind: "material", state: "pending", payload: json({ beschreibung: row.description, menge: row.quantity, einheit: row.unit, notiz: row.note, kategorie: row.category, marke: row.brand, dimension: row.dimensions, ausfuehrung: row.finish, ziel: "offerte", stand, abgewaehlt: dismissed.has(positionKey("material", row.description)) }) })),
       ];
       const { error } = await supabase.from("ai_suggestions").insert(inserts);
       if (error) throw new Error(error.message);
       await markDecisions(previousKeys.filter((key) => !nextKeys.has(key)), "verworfen", previousIds);
       setInstruction("");
-      setChoices({});
+      setChoices(Object.fromEntries([
+        ...settled.draft.labour.map((row) => {
+          const key = positionKey("labour", row.description);
+          return [key, { key, keep: !dismissed.has(key), hours: row.hours, quantity: null }];
+        }),
+        ...settled.draft.material.map((row) => {
+          const key = positionKey("material", row.description);
+          return [key, { key, keep: !dismissed.has(key), hours: null, quantity: row.quantity }];
+        }),
+      ]));
       await qc.invalidateQueries({ queryKey: ["ai", jobId] });
       toast.success("Vorschlag angepasst. Bitte prüfen und übernehmen.");
     } catch (e) {

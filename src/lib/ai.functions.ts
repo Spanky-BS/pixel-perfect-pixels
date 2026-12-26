@@ -574,6 +574,8 @@ const REVISE_OFFER_SYSTEM = `Du passt einen noch nicht übernommenen Offertenvor
 Ändere NUR diesen Vorschlag. Erfinde keine Produkte, Preise, Stundenansätze oder Ist-Stunden.
 Wenn die Anweisung unklar ist oder mehrere Deutungen zulässt, setze unklar auf true und lass arbeit und material leer.
 Wenn die Anweisung klar ist, gib den vollständigen überarbeiteten Vorschlag zurück: behaltene, geänderte, ergänzte und entfernte Positionen.
+Bereits gesetzte Stunden nur ändern, wenn die Anweisung diese Position betrifft.
+Abgewählte Positionen nur wieder aufnehmen, wenn die Anweisung das ausdrücklich verlangt.
 Bestehende gespeicherte Positionen sind nicht Teil dieses Vorschlags und dürfen nicht erwähnt werden als zu löschen.
 Schweizer Deutsch ohne ß.`;
 
@@ -622,6 +624,10 @@ export const reviseOfferProposal = createServerFn({ method: "POST" })
       category: z.string().nullable().optional(), brand: z.string().nullable().optional(),
       dimensions: z.string().nullable().optional(), finish: z.string().nullable().optional(),
     })).max(80),
+    abgewaehlt: z.object({
+      labour: z.array(z.object({ description: z.string(), hours: z.number().nullable() })).max(80),
+      material: z.array(z.object({ description: z.string(), quantity: z.number(), unit: z.string() })).max(80),
+    }).optional(),
   }).parse(d))
   .handler(async ({ data, context }) => {
     const [{ data: job, error }, { data: quotes, error: quoteError }] = await Promise.all([
@@ -642,6 +648,10 @@ export const reviseOfferProposal = createServerFn({ method: "POST" })
           `Anweisung: ${data.instruction}`,
           `Aktueller Vorschlag Arbeit:\n${data.labour.map((l) => `- ${l.description}: ${l.hours ?? "Stunden offen"}`).join("\n") || "(keine)"}`,
           `Aktueller Vorschlag Material:\n${data.material.map((m) => `- ${m.description}: ${m.quantity} ${m.unit}${m.category ? `, ${m.category}` : ""}${m.brand ? `, ${m.brand}` : ""}${m.dimensions ? `, ${m.dimensions}` : ""}${m.finish ? `, ${m.finish}` : ""}${m.note ? `, ${m.note}` : ""}`).join("\n") || "(keines)"}`,
+          `Abgewählt, nur bei ausdrücklicher Anweisung wieder aufnehmen:\n${[
+            ...(data.abgewaehlt?.labour ?? []).map((l) => `- Arbeit: ${l.description}`),
+            ...(data.abgewaehlt?.material ?? []).map((m) => `- Material: ${m.description}`),
+          ].join("\n") || "(keine)"}`,
         ].join("\n"),
       }],
       tools: [reviseOfferTool],
