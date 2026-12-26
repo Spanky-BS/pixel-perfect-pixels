@@ -131,7 +131,7 @@ export function OfferteWorkspace({
         </div>
       </section>
 
-      {!locked && <JobHints jobId={jobId} snapshot={snapshot} />}
+      {!locked && <JobHints jobId={jobId} stage="offerte" snapshot={snapshot} />}
 
       {!locked && !labour.isLoading && quoted.length === 0 && (
         <button type="button" onClick={() => void seedDefaults()} className="min-h-11 w-full rounded-xl border border-border bg-card px-3 text-sm font-medium text-foreground">Standard-Arbeiten hinzufügen</button>

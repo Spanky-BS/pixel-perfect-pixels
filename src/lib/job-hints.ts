@@ -122,7 +122,7 @@ export function sanitizeAiHints(raw: RawAiHint[], jobsByRef: Record<string, stri
     const title = typeof r.ref === "string" ? jobsByRef[r.ref.trim().replace(/[[\]]/g, "")] : undefined;
     if (quelle === "erfahrung" && !title) continue;
     // A guideline or own-data hint must not talk about earlier jobs it cannot prove.
-    if (quelle !== "erfahrung" && /\[A\d+\]|letzte[nmr]? (auftrag|mal)|frühere[nmr]? (auftrag|aufträgen|projekt)|beim letzten/i.test(text)) continue;
+    if (quelle !== "erfahrung" && /\[A\d+\]|\bA\d+\b|letzte[nmr]? (auftrag|mal|projekt)|früher\w* (auftr|projekt|arbeit)|ähnliche\w* (auftr|projekt)|vergleichbar\w* (auftr|projekt)|beim letzten|deine[nmr]? (bisherigen|abgeschlossenen)/i.test(text)) continue;
     seen.add(key);
     out.push({
       id: `ai:${out.length}:${key.slice(0, 24)}`,

@@ -182,7 +182,7 @@ export function CostEstimate({ jobId, onWantsOffer, onDeclined, questions }: { j
         </button>
       </div>
 
-      <JobHints jobId={jobId} snapshot={snapshot} runSignal={reviewRun} />
+      <JobHints jobId={jobId} stage="grobkosten" snapshot={snapshot} runSignal={reviewRun} />
 
       {questions}
 

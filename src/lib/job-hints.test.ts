@@ -58,6 +58,8 @@ describe("KI-Hinweise bleiben belegbar", () => {
   it("verwirft Vergleiche mit früheren Aufträgen, die als Richtwert getarnt sind", () => {
     const out = sanitizeAiHints([
       { art: "hinweis", text: "Beim letzten Auftrag hast du 8 h gebraucht.", quelle: "branche", ref: null },
+      { art: "hinweis", text: "Frühere Aufträge zeigen einen höheren Aufwand.", quelle: "branche", ref: null },
+      { art: "hinweis", text: "Bei einem ähnlichen Auftrag waren es 6 h.", quelle: "angaben", ref: null },
       { art: "frage", text: "Ist das Entleeren der Leitung eingerechnet?", quelle: "branche", ref: null },
     ], {});
     expect(out.map((h) => [h.kind, h.source])).toEqual([["frage", "branche"]]);

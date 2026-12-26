@@ -132,7 +132,7 @@ export function ServiceJobView({
             </div>
           </section>
 
-          {!billed && <JobHints jobId={job.id} snapshot={hintSnapshot} />}
+          {!billed && <JobHints jobId={job.id} stage="regie" snapshot={hintSnapshot} />}
 
           <section className="space-y-3">
             <h2 className="text-base font-semibold">Fotos & Dokumentation</h2>

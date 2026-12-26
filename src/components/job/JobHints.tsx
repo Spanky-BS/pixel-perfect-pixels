@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { CircleHelp, Info, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { reviewJob } from "@/lib/review.functions";
-import { SOURCE_LABEL, fingerprint, quickChecks, type Hint, type HintSnapshot } from "@/lib/job-hints";
+import { SOURCE_LABEL, fingerprint, quickChecks, type Hint, type HintSnapshot, type HintStage } from "@/lib/job-hints";
 
 type Stored = { fp: string; at: string; hints: Hint[]; compared: string[]; dismissed: string[] };
 const MAX_VISIBLE = 3;
@@ -26,9 +26,8 @@ function writeStored(key: string, value: Stored) {
  * Prüfhilfe: one calm card with free quick checks (live) and a few AI questions.
  * Looking at it never changes the job; the AI check runs once per opened step and on request.
  */
-export function JobHints({ jobId, snapshot, runSignal = 0 }: { jobId: string; snapshot: HintSnapshot | null; runSignal?: number }) {
+export function JobHints({ jobId, stage, snapshot, runSignal = 0 }: { jobId: string; stage: HintStage; snapshot: HintSnapshot | null; runSignal?: number }) {
   const run = useServerFn(reviewJob);
-  const stage = snapshot?.stage ?? "offerte";
   const key = storeKey(jobId, stage);
   const [stored, setStored] = useState<Stored | null>(null);
   const [ready, setReady] = useState(false);
@@ -66,7 +65,7 @@ export function JobHints({ jobId, snapshot, runSignal = 0 }: { jobId: string; sn
     if (!ready || !hasContent) return;
     const token = `${key}:${runSignal}`;
     if (started.current === token) return;
-    if (runSignal === 0 && stored) { started.current = token; return; }
+    if (runSignal === 0 && readStored(key)) { started.current = token; return; }
     started.current = token;
     void check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
