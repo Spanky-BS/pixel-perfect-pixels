@@ -23,7 +23,7 @@ import {
 } from "@/components/job/ServiceSections";
 import { Row } from "@/components/job/Kalkulation";
 import { ServiceReportAction } from "@/components/job/ServiceReport";
-import { address, customerName, displayServiceStatus, formatCHF, formatDate, servicePhotoCategory, signedUrls, uploadMedia, type Customer, type Job } from "@/lib/app";
+import { address, customerName, displayServiceStatus, formatCHF, formatDate, signedUrls, uploadMedia, type Customer, type Job } from "@/lib/app";
 import { isTravelLabour, serviceBill, serviceInvoiceLines, serviceInvoiceLabelsChanged } from "@/lib/service-billing";
 import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/Rechnung";
 import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
@@ -34,12 +34,11 @@ import { WorkflowGuide } from "@/components/job/WorkflowGuide";
 import { serviceGuidance } from "@/lib/workflow-guidance";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 
-type Section = "auftrag" | "erfassung" | "abrechnung" | "abschluss";
+type Section = "auftrag" | "erfassung" | "abrechnung";
 const SECTIONS: [Section, string][] = [
   ["auftrag", "Auftrag"],
-  ["erfassung", "Erfassung"],
+  ["erfassung", "Vor Ort"],
   ["abrechnung", "Abrechnung"],
-  ["abschluss", "Abschluss"],
 ];
 
 type ServiceJob = Job & { customers?: Customer | null };
@@ -68,13 +67,11 @@ export function ServiceJobView({
   const totals = useServiceTotals(job.id);
   const invoices = useCustomerInvoices(job.id);
   const st = displayServiceStatus(job.status);
-  const captured = (totals.lab.data?.length ?? 0) + (totals.mat.data?.length ?? 0) > 0;
   const billed = (invoices.data ?? []).some((i) => i.status !== "storniert") || st === "Verrechnet";
   const doneMap: Record<Section, boolean> = {
     auftrag: !!(job.customer_request || job.problem_description || job.customer_id),
-    erfassung: captured,
+    erfassung: st === "Erledigt" || st === "Verrechnet",
     abrechnung: billed,
-    abschluss: st === "Erledigt" || st === "Verrechnet",
   };
   const hintSnapshot: HintSnapshot | null = totals.lab.data && totals.mat.data ? {
     stage: "regie",
@@ -156,10 +153,10 @@ export function ServiceJobView({
             <NotesList jobId={job.id} hideEmpty />
             <DocumentList jobId={job.id} hideEmpty />
           </section>
+          <ServiceRapport job={job} />
         </div>
       )}
       {section === "abrechnung" && <ServiceBilling job={job} />}
-      {section === "abschluss" && <ServiceClose job={job} />}
       {st !== "Abgesagt" && <WorkflowGuide step={section} action={serviceGuidance(section, (invoices.data ?? []).some((invoice) => invoice.kind === "schluss" && invoice.status !== "storniert"))} {...(previous ? { previous } : {})} onSelect={(key) => setSection(key as Section)} />}
     </>
   );
@@ -325,7 +322,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   }
 
   return (
-    <section className="space-y-3 rounded-xl border bg-card p-4">
+    <section data-workflow-target="service-billing" tabIndex={-1} className="space-y-3 rounded-xl border bg-card p-4">
       <h2 className="section-title">Abrechnung</h2>
       <p className="text-sm text-muted-foreground">Aus den erfassten Regie-Positionen (Ist-Werte).</p>
       <Row label={`Arbeit (${b.workHours} h)`} value={formatCHF(b.workCHF)} />
@@ -363,18 +360,10 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   );
 }
 
-function ServiceClose({ job }: { job: ServiceJob }) {
+function ServiceRapport({ job }: { job: ServiceJob }) {
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
   const t = useServiceTotals(job.id);
-  const photos = useQuery({
-    queryKey: ["photos", job.id],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("job_photos").select("category").eq("job_id", job.id);
-      if (error) throw error;
-      return data;
-    },
-  });
   const [notes, setNotes] = useState(job.completion_notes ?? "");
   const [sigOpen, setSigOpen] = useState(false);
   const sig = useQuery({
@@ -386,8 +375,6 @@ function ServiceClose({ job }: { job: ServiceJob }) {
   const vatRate = Number(settings.data?.vat_rate ?? 8.1);
   const b = serviceBill(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? [], vatRate);
   const work = (t.lab.data ?? []).filter((r) => !isTravelLabour(r));
-  const before = (photos.data ?? []).filter((p) => servicePhotoCategory(p.category) === "Vorher").length;
-  const after = (photos.data ?? []).filter((p) => servicePhotoCategory(p.category) === "Nachher").length;
   const warnings = [
     !work.length ? "Keine Arbeitszeit erfasst" : null,
   ].filter(Boolean) as string[];
@@ -411,17 +398,14 @@ function ServiceClose({ job }: { job: ServiceJob }) {
   }
 
   return (
-    <div className="space-y-4">
-      <Field label="Abschlussnotiz">
+    <div className="space-y-4 border-t pt-5">
+      <div>
+        <h2 className="section-title">Rapport & Unterschrift</h2>
+        <p className="mt-1 text-sm text-muted-foreground">Vor der Abrechnung den Rapport prüfen und bei Bedarf unterschreiben lassen.</p>
+      </div>
+      <Field label="Rapportnotiz">
         <Textarea className="min-h-24 text-base" value={notes} onChange={(e) => setNotes(e.target.value)} onBlur={() => notes !== (job.completion_notes ?? "") && patch({ completion_notes: notes })} />
       </Field>
-      <section className="space-y-3">
-        <h2 className="section-title">Dokumentation</h2>
-        {!before && <p className="text-sm text-muted-foreground">Keine Vorher-Fotos vorhanden</p>}
-        {before > 0 && <PhotoGallery jobId={job.id} variant="service" filterCategories={["Vorher"]} title="Vorher-Fotos" />}
-        {!after && <p className="text-sm text-muted-foreground">Keine Nachher-Fotos vorhanden</p>}
-        {after > 0 && <PhotoGallery jobId={job.id} variant="service" filterCategories={["Nachher"]} title="Nachher-Fotos" />}
-      </section>
       {job.report_number && (
         <section className="rounded-xl border bg-card p-4 text-sm">
           <p><span className="font-semibold">Rapportnummer: </span>{job.report_number}</p>
@@ -442,6 +426,7 @@ function ServiceClose({ job }: { job: ServiceJob }) {
       <section className="rounded-xl border bg-card p-4">
         <Row label="Zu verrechnen" value={formatCHF(b.total)} bold />
       </section>
+      {(status === "Erledigt" || status === "Verrechnet") && <p className="flex items-center gap-2 text-sm text-muted-foreground"><CheckCircle2 className="h-4 w-4" /> Vor-Ort-Arbeit erledigt{status === "Verrechnet" ? " · Rechnung erstellt" : " · bereit zur Abrechnung"}</p>}
       {status === "Offen" && (
         <Button className="h-14 w-full bg-workflow text-workflow-foreground hover:bg-workflow/90 text-base font-semibold" onClick={() => void markDone().catch((e) => toast.error(e instanceof Error ? e.message : "Fehler"))}>
           <CheckCircle2 className="h-5 w-5" /> Auftrag erledigt

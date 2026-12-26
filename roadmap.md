@@ -34,3 +34,9 @@
 - [x] Abgeschlossene Aufträge mit Ist-Stunden fliessen als belegte Erfahrungswerte in Grobkosten-Analyse und Prüfung ein; ohne Vergleichsauftrag nur Branchenrichtwerte
 - [x] Regeln getestet; Karte mit echten Aufträgen am Computer und im iPhone-Format geprüft
 - [ ] Erfahrungs-Hinweis an einem echten abgeschlossenen Projekt mit Ist-Stunden prüfen — wartet auf den ersten abgeschlossenen Auftrag mit erfasster Arbeitszeit
+
+# Regie in drei Phasen
+
+- [x] Auftrag → Vor Ort → Abrechnung; Rapport und optionale Unterschrift in Vor Ort
+- [x] Weiter-Leiste und Erledigt-Anzeige passend zur neuen Reihenfolge
+- [x] Navigation und Rapport-Zugang am Desktop und im iPhone-Format mit simulierten Aufträgen prüfen

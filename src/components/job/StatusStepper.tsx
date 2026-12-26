@@ -54,7 +54,7 @@ export function StepBar({ label, steps, selected, onSelect, fill }: { label: str
               data-step={i}
               aria-current={viewing ? "step" : undefined}
               onClick={() => onSelect(s.key)}
-              className={`flex h-11 shrink-0 items-center justify-center gap-2 rounded-lg px-3 text-sm font-semibold transition-colors ${
+              className={`flex h-11 shrink-0 items-center justify-center gap-2 rounded-lg ${fill ? "whitespace-nowrap px-2" : "px-3"} text-sm font-semibold transition-colors ${
                 viewing ? "bg-primary text-primary-foreground shadow-sm" : s.done ? "text-foreground active:bg-muted" : "text-muted-foreground active:bg-muted"
               }`}
             >

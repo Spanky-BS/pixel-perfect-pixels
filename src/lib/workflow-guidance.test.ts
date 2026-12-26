@@ -20,16 +20,20 @@ describe("Projektführung", () => {
   });
 });
 describe("Regieführung", () => {
-  it("führt nach der Erfassung zur Abrechnung", () => {
+  it("führt vom Auftrag zu Vor Ort", () => {
+    expect(serviceGuidance("auftrag", false)).toMatchObject({ label: "Weiter zu Vor Ort", next: "erfassung" });
+  });
+  it("führt erst nach dem Hinweis auf Rapport und Unterschrift zur Abrechnung", () => {
     expect(serviceGuidance("erfassung", false).next).toBe("abrechnung");
+    expect(serviceGuidance("erfassung", false).hint).toContain("Rapport und optionale Unterschrift");
   });
   it("erstellt keine Rechnung durch Weiterklicken", () => {
     expect(serviceGuidance("abrechnung", false).target).toBe("service-invoice");
     expect(serviceGuidance("abrechnung", false).next).toBeUndefined();
-    expect(serviceGuidance("abrechnung", true).next).toBe("abschluss");
+    expect(serviceGuidance("abrechnung", true).next).toBeUndefined();
+    expect(serviceGuidance("abrechnung", true).target).toBe("service-billing");
   });
-  it("schliesst den Auftrag nie automatisch ab", () => {
-    expect(serviceGuidance("abschluss", true).target).toBe("service-complete");
-    expect(serviceGuidance("abschluss", true).next).toBeUndefined();
+  it("führt nach der Rechnung nicht in einen vierten Schritt", () => {
+    expect(serviceGuidance("abrechnung", true).label).toBe("Rechnung prüfen & senden");
   });
 });

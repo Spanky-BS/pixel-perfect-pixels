@@ -18,11 +18,11 @@ export function projectGuidance(step: string, offerConfirmed: boolean, invoiceCr
 
 export function serviceGuidance(section: string, invoiceCreated: boolean): WorkflowAction {
   switch (section) {
-    case "auftrag": return { label: "Weiter zur Erfassung", hint: "Kunde, Adresse und Auftrag geprüft?", next: "erfassung" };
-    case "erfassung": return { label: "Weiter zur Abrechnung", hint: "Arbeit, Material und Zusatzkosten erfasst?", next: "abrechnung" };
+    case "auftrag": return { label: "Weiter zu Vor Ort", hint: "Kunde, Adresse und Auftrag geprüft?", next: "erfassung" };
+    case "erfassung": return { label: "Weiter zur Abrechnung", hint: "Arbeit und Material erfasst? Rapport und optionale Unterschrift geprüft?", next: "abrechnung" };
     case "abrechnung": return invoiceCreated
-      ? { label: "Weiter zum Abschluss", hint: "Rechnungs-PDF prüfen und senden, dann Rapport abschliessen.", next: "abschluss" }
+      ? { label: "Rechnung prüfen & senden", hint: "Die Rechnung ist erstellt. PDF prüfen und Versand vorbereiten.", target: "service-billing" }
       : { label: "Zur QR-Rechnung", hint: "Beträge prüfen. Die Rechnung wird nicht automatisch erstellt.", target: "service-invoice" };
-    default: return { label: "Rapport & Abschluss prüfen", hint: "Rapport, optionale Unterschrift und Abschluss prüfen.", target: "service-complete" };
+    default: return { label: "Weiter zu Vor Ort", hint: "Arbeit, Material und Rapport erfassen.", next: "erfassung" };
   }
 }
