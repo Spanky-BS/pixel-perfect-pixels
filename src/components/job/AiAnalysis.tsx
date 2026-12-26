@@ -6,85 +6,49 @@ import { Check, X, Plus, RotateCcw, CircleHelp, MessageSquareReply } from "lucid
 import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
 import { analyzeJob } from "@/lib/ai.functions";
-import { categoriesQuery, settingsQuery } from "@/lib/queries";
-import { quantityError, settingsHourlyRate } from "@/lib/money";
 
 type P = Record<string, unknown>;
-const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
-const n = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
 
 /** Prefix of the text note that stores an answer to an open question (picked up by the next AI run). */
 export const answerPrefix = (question: string) => `Antwort zu «${question}»: `;
 
-/** Removes everything the AI created for this job (manual items and clarified questions stay). */
-export async function clearAiItems(jobId: string, everything = false) {
-  await Promise.all([
-    supabase.from("labour_items").delete().eq("job_id", jobId).eq("source", "ai"),
-    supabase.from("material_requirements").delete().eq("job_id", jobId).eq("source", "ai"),
-    everything
-      ? supabase.from("open_questions").delete().eq("job_id", jobId)
-      : supabase.from("open_questions").delete().eq("job_id", jobId).eq("source", "ai").neq("status", "geklärt"),
-  ]);
-}
-
 /**
- * Runs the AI on all not-yet-analysed captures and applies the result directly:
- * material + labour go into the job, unclear points become open questions.
+ * Runs the AI on the Begehung and stores proposals.
+ * Existing positions, answered questions and rubric texts stay unchanged.
  */
 export function useAnalyzeAndApply(jobId: string) {
   const qc = useQueryClient();
   const run = useServerFn(analyzeJob);
-  const cats = useQuery(categoriesQuery());
-  const settings = useQuery(settingsQuery());
   const [busy, setBusy] = useState(false);
 
-  /** true = new data applied, false = nothing new, null = failed */
+  /** true = proposals ready, false = nothing new, null = failed */
   async function analyze(): Promise<boolean | null> {
     setBusy(true);
     try {
       const r = await run({ data: { jobId } });
       if (r.nothingNew) {
-        await clearAiItems(jobId, true);
-        ["materials", "labour", "open", "ai"].forEach((k) => qc.invalidateQueries({ queryKey: [k, jobId] }));
-        toast.message("Begehung ist leer – KI-Positionen und offene Fragen entfernt.");
-        return true;
+        toast.message("Keine Aufnahmen der Begehung. Bestehende Angaben bleiben unverändert.");
+        return false;
       }
-      const { data: rows } = await supabase.from("ai_suggestions").select("*").eq("job_id", jobId).eq("state", "pending");
-      const catId = (name: unknown) => cats.data?.find((c) => c.name.toLowerCase() === String(name ?? "").toLowerCase())?.id ?? null;
-      const rate = settingsHourlyRate(settings.data);
-      if (rate == null) throw new Error("Stundenansatz aus den Einstellungen prüfen");
-      const mats = (rows ?? []).filter((x) => x.kind === "material").map((x, i) => {
-        const p = (x.payload ?? {}) as P;
-        const quantity = n(p["menge"], 1);
-        if (quantityError(quantity)) return null;
-        return {
-          job_id: jobId, category_id: catId(p["kategorie"]), description: s(p["beschreibung"]) ?? "", quantity, unit: s(p["einheit"]) ?? "Stk",
-          preferred_brand: s(p["marke"]), dimensions: s(p["dimension"]), finish: s(p["ausfuehrung"]), notes: s(p["notiz"]), status: "Offen", source: "ai", sort_order: (Date.now() % 1e9) + i,
-        };
-      }).filter((m): m is NonNullable<typeof m> => !!m?.description);
-      const labs = (rows ?? []).filter((x) => x.kind === "labour").map((x, i) => {
-        const p = (x.payload ?? {}) as P;
-        const h = typeof p["stunden"] === "number" && p["stunden"] > 0 ? p["stunden"] : null;
-        const note = [s(p["notiz"]), h ? null : "Stunden geschätzt – prüfen"].filter(Boolean).join(" · ") || null;
-        return { job_id: jobId, description: s(p["beschreibung"]) ?? "", hours: h ?? 1, hourly_rate: rate, notes: note, source: "ai", sort_order: (Date.now() % 1e9) + i };
-      }).filter((l) => l.description);
-      // Replace (not append) the previous AI result; clarified questions stay.
-      await clearAiItems(jobId);
-      const { data: kept } = await supabase.from("open_questions").select("text").eq("job_id", jobId);
+      if (r.unchanged) {
+        toast.message("Begehung unverändert – keine neue KI-Auswertung.");
+        qc.invalidateQueries({ queryKey: ["ai", jobId] });
+        return false;
+      }
+      const { data: rows, error } = await supabase.from("ai_suggestions").select("*").eq("job_id", jobId).eq("state", "pending");
+      if (error) throw new Error(error.message);
+      const { data: kept, error: openError } = await supabase.from("open_questions").select("text").eq("job_id", jobId);
+      if (openError) throw new Error(openError.message);
       const keptTexts = new Set((kept ?? []).map((o) => o.text.toLowerCase()));
       const opens = (rows ?? []).filter((x) => x.kind === "open").map((x) => ({ job_id: jobId, text: String(((x.payload ?? {}) as P)["text"] ?? ""), source: "ai" }))
         .filter((o) => o.text && !keptTexts.has(o.text.toLowerCase()));
-      const results = await Promise.all([
-        mats.length ? supabase.from("material_requirements").insert(mats) : null,
-        labs.length ? supabase.from("labour_items").insert(labs) : null,
-        opens.length ? supabase.from("open_questions").insert(opens) : null,
-      ]);
-      const err = results.find((x) => x?.error)?.error;
-      if (err) throw new Error(err.message);
-      if (rows?.length) await supabase.from("ai_suggestions").update({ state: "accepted" }).in("id", rows.map((x) => x.id));
-      toast.success(`${mats.length} Material · ${labs.length} Arbeit · ${opens.length} offene Fragen`);
+      if (opens.length) {
+        const { error: insertError } = await supabase.from("open_questions").insert(opens);
+        if (insertError) throw new Error(insertError.message);
+      }
       if (r.skippedDocuments?.length) toast.message(`Nicht automatisch ausgewertet: ${r.skippedDocuments.join(", ")}`);
-      ["materials", "labour", "open", "ai"].forEach((k) => qc.invalidateQueries({ queryKey: [k, jobId] }));
+      ["open", "ai"].forEach((k) => qc.invalidateQueries({ queryKey: [k, jobId] }));
+      toast.success("Vorschläge bereit – bitte prüfen und übernehmen");
       return true;
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Auswertung fehlgeschlagen");

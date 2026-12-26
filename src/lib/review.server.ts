@@ -37,20 +37,26 @@ export type ReviewContext = { text: string; queryText: string; hasContent: boole
 
 /** Everything the reviewer may look at, read with the caller's own rights (RLS). */
 export async function loadReviewContext(sb: Sb, jobId: string, stage: HintStage): Promise<ReviewContext | null> {
-  const [{ data: job }, { data: notes }] = await Promise.all([
+  const [{ data: job, error: jobError }, { data: notes, error: notesError }, { data: photos, error: photosError }] = await Promise.all([
     sb.from("jobs").select("title, job_type, notes, problem_description, customer_request, completion_notes, offer_rubric_texts, offer_text_rows").eq("id", jobId).maybeSingle(),
     sb.from("voice_notes").select("kind, transcript").eq("job_id", jobId).order("created_at").limit(60),
+    sb.from("job_photos").select("category, description").eq("job_id", jobId).order("taken_at").limit(20),
   ]);
+  if (jobError) throw new Error(jobError.message);
+  if (notesError) throw new Error(notesError.message);
+  if (photosError) throw new Error(photosError.message);
   if (!job) return null;
   const said = (notes ?? []).filter((x) => x.transcript).map((x) => `- ${clip(x.transcript, 700)}`);
+  const seen = (photos ?? []).map((p) => [p.category, p.description].filter(Boolean).join(" – ")).filter(Boolean);
   const head = [
     `Auftrag: ${job.title}`,
     job.problem_description && `Problem: ${clip(job.problem_description, 600)}`,
     job.customer_request && `Kundenwunsch: ${clip(job.customer_request, 600)}`,
     job.notes && `Notizen: ${clip(job.notes, 600)}`,
     said.length ? `Aufnahmen und Notizen des Installateurs:\n${said.slice(-25).join("\n")}` : null,
+    seen.length ? `Fotos der Begehung:\n${seen.map((line) => `- ${clip(line, 300)}`).join("\n")}` : null,
   ];
-  const queryParts = [job.title, job.problem_description, job.customer_request, job.notes, ...(notes ?? []).map((x) => x.transcript)];
+  const queryParts = [job.title, job.problem_description, job.customer_request, job.notes, ...(notes ?? []).map((x) => x.transcript), ...seen];
 
   if (stage === "regie") {
     const [{ data: lab }, { data: mat }, { data: extra }] = await Promise.all([
@@ -74,24 +80,30 @@ export async function loadReviewContext(sb: Sb, jobId: string, stage: HintStage)
 
   const [{ data: lab }, { data: mat }, { data: open }] = await Promise.all([
     sb.from("labour_items").select("description, hours, hourly_rate, rubric, source").eq("job_id", jobId).order("sort_order").limit(400),
-    sb.from("material_requirements").select("description, quantity, unit, rubric, product_id").eq("job_id", jobId).order("sort_order").limit(400),
+    sb.from("material_requirements").select("description, quantity, unit, rubric, product_id, source").eq("job_id", jobId).order("sort_order").limit(400),
     sb.from("open_questions").select("text, status").eq("job_id", jobId).limit(100),
   ]);
-  const quoted = (lab ?? []).filter((l) => l.source !== "execution");
+  const hasEstimate = (lab ?? []).some((l) => l.source === "estimate") || (mat ?? []).some((m) => m.source === "estimate");
+  const quoted = (lab ?? []).filter((l) => stage === "grobkosten"
+    ? (hasEstimate ? l.source === "estimate" : l.source !== "execution" && l.source !== "estimate")
+    : l.source !== "execution" && l.source !== "estimate");
+  const offerMaterial = (mat ?? []).filter((m) => stage === "grobkosten"
+    ? (hasEstimate ? m.source === "estimate" : m.source !== "execution" && m.source !== "estimate")
+    : m.source !== "execution" && m.source !== "estimate");
   const rubricTexts = job.offer_rubric_texts && typeof job.offer_rubric_texts === "object" && !Array.isArray(job.offer_rubric_texts)
     ? Object.entries(job.offer_rubric_texts as Record<string, unknown>).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => `- ${k}: ${clip(String(v), 500)}`)
     : [];
   const text = [
     ...head,
     `Arbeiten:\n${quoted.map((l) => `- ${l.rubric ? `[${l.rubric}] ` : ""}${l.description}: ${n(l.hours)} h`).join("\n") || "(keine)"}`,
-    `Material:\n${(mat ?? []).map((m) => `- ${m.rubric ? `[${m.rubric}] ` : ""}${m.description}: ${n(m.quantity)} ${m.unit}${stage === "offerte" && !m.product_id ? " (noch kein Produkt gewählt)" : ""}`).join("\n") || "(keines)"}`,
+    `Material:\n${offerMaterial.map((m) => `- ${m.rubric ? `[${m.rubric}] ` : ""}${m.description}: ${n(m.quantity)} ${m.unit}${stage === "offerte" && !m.product_id ? " (noch kein Produkt gewählt)" : ""}`).join("\n") || "(keines)"}`,
     stage === "offerte" && rubricTexts.length ? `Leistungsbeschriebe für den Kunden:\n${rubricTexts.join("\n")}` : null,
     (open ?? []).length ? `Offene Fragen (bereits gestellt):\n${(open ?? []).map((o) => `- ${clip(o.text, 200)} (${o.status})`).join("\n")}` : null,
   ].filter(Boolean).join("\n");
   return {
     text,
-    queryText: [...queryParts, ...quoted.map((l) => l.description), ...(mat ?? []).map((m) => m.description)].filter(Boolean).join(" "),
-    hasContent: quoted.length + (mat ?? []).length > 0,
+      queryText: [...queryParts, ...quoted.map((l) => l.description), ...offerMaterial.map((m) => m.description)].filter(Boolean).join(" "),
+      hasContent: quoted.length + offerMaterial.length > 0,
   };
 }
 

@@ -99,7 +99,7 @@ export function AusfuehrungWorkspace({
   const quotedHours = quoted.reduce((s, l) => s + Number(l.hours), 0);
   const workedHours = entries.reduce((s, e) => s + Number(e.hours), 0);
   const diff = workedHours - quotedHours;
-  const offerMaterials = (materials.data ?? []).filter((m) => m.source !== EXECUTION_SOURCE);
+  const offerMaterials = (materials.data ?? []).filter((m) => m.source !== EXECUTION_SOURCE && m.source !== "estimate");
   const extraMaterials = (materials.data ?? []).filter((m) => m.source === EXECUTION_SOURCE);
   const extraIds = new Set(extra.map((l) => l.id));
   const fmtH = (n: number) => `${n.toLocaleString("de-CH", { maximumFractionDigits: 2 })} h`;

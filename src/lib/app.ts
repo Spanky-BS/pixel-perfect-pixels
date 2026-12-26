@@ -152,8 +152,16 @@ const LEGACY: Record<string, string> = {
 
 export const STANDARD_WORK_POSITIONS = ["Demontage", "Schmutzwasser", "Warm- und Kaltwasser", "Endmontage", "Unvorhergesehenes"] as const;
 export const EXECUTION_SOURCE = "execution";
+/** Grobkosten working rows. They are not offer positions and must not be billed. */
+export const ESTIMATE_SOURCE = "estimate";
+export function isEstimateSource(source?: string | null) {
+  return source === ESTIMATE_SOURCE;
+}
 export function isQuotedLabour(l: { source?: string | null }) {
-  return l.source !== EXECUTION_SOURCE;
+  return l.source !== EXECUTION_SOURCE && l.source !== ESTIMATE_SOURCE;
+}
+export function isOfferMaterial(m: { source?: string | null }) {
+  return m.source !== EXECUTION_SOURCE && m.source !== ESTIMATE_SOURCE;
 }
 export function isOfferLocked(status: string) {
   const s = normalizeStatus("project", status);

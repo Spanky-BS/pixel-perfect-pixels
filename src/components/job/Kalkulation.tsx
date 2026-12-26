@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { FileText } from "lucide-react";
 import { settingsQuery } from "@/lib/queries";
-import { formatCHF, isQuotedLabour } from "@/lib/app";
+import { formatCHF, isOfferMaterial, isQuotedLabour } from "@/lib/app";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { useMaterials } from "./MaterialList";
 import { useLabour } from "./LabourList";
@@ -23,7 +23,7 @@ export function Kalkulation({ jobId }: { jobId: string }) {
   const labourTotal = lab.reduce((s, l) => s + Number(l.hours) * Number(l.hourly_rate), 0);
 
   let materialTotal = 0;
-  const lines = (materials.data ?? []).map((m) => {
+  const lines = (materials.data ?? []).filter(isOfferMaterial).map((m) => {
     const p = linkedProduct(m as { products?: Product | Product[] | null });
     const qty = Number(m.quantity);
     const ekUnit = p?.purchase_price != null ? Number(p.purchase_price) : null;

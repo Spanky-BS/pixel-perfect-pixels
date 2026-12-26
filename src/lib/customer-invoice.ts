@@ -34,6 +34,7 @@ export function invoiceLinesFromActuals(input: {
   let unresolvedRates = 0;
   let invalidQuantities = 0;
   for (const l of input.labour) {
+    if (l.source === "estimate") continue;
     const booked = l.source === "execution"
       ? input.times.filter((t) => t.labour_item_id === l.id).reduce((s, t) => s + Number(t.hours), 0)
       : Number(l.hours ?? 0);
@@ -54,6 +55,7 @@ export function invoiceLinesFromActuals(input: {
   }
   let unpriced = 0;
   for (const m of input.materials) {
+    if (m.source === "estimate") continue;
     const rawQty = m.actual_quantity != null ? m.actual_quantity : m.quantity;
     if (!isBillableQuantity(rawQty)) {
       invalidQuantities += 1;
