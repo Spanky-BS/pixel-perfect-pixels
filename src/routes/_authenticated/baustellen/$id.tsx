@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { Camera, Mic, FileText, Package, Wrench, MapPin, Phone, Trash2, ChevronLeft, ChevronRight, MoreHorizontal, FileUp } from "lucide-react";
@@ -121,7 +121,7 @@ function JobPage() {
         <p className="text-xs text-muted-foreground">KI wertet bei Grobkosten aus</p>
       </div>
       <div className="grid grid-cols-3 gap-2">
-        <CaptureBtn primary onClick={capture.openVoice} icon={<Mic className="h-6 w-6" strokeWidth={1.75} />}>Sprache</CaptureBtn>
+        <CaptureBtn onClick={capture.openVoice} icon={<Mic className="h-6 w-6" strokeWidth={1.75} />}>Sprache</CaptureBtn>
         <CaptureBtn onClick={files.openCamera} icon={<Camera className="h-6 w-6" strokeWidth={1.75} />}>Foto</CaptureBtn>
         <CaptureBtn onClick={capture.openText} icon={<FileText className="h-6 w-6" strokeWidth={1.75} />}>Text</CaptureBtn>
       </div>
@@ -254,12 +254,6 @@ function JobPage() {
             setSelectedWorkflowStep("Ausführung");
             toast.success("Offerte bestätigt – Ausführung");
           }}
-          onTouchOfferte={async () => {
-            const current = normalizeStatus(j.job_type, j.status);
-            const curIdx = PROJECT_STEPS.indexOf(current as (typeof PROJECT_STEPS)[number]);
-            const offerIdx = PROJECT_STEPS.indexOf("Offerte");
-            if (curIdx >= 0 && curIdx < offerIdx) await setStatus("Offerte");
-          }}
           onComplete={async () => {
             if (!confirm("Projekt wirklich abschliessen? Es erscheint danach im Archiv.")) return;
             try {
@@ -295,24 +289,13 @@ function JobPage() {
         />
       )}
 
-      {!service && isActiveJob(j) && <ProjectWorkflowGuide jobId={id} step={viewStep} persisted={persisted} onSelect={async (step) => {
-        if (viewStep === "Begehung" && step === "Grobkosten" && persisted === "Begehung") await setStatus("Grobkosten");
-        setSelectedWorkflowStep(step);
-      }} />}
+      {!service && isActiveJob(j) && <ProjectWorkflowGuide jobId={id} step={viewStep} persisted={persisted} onSelect={setSelectedWorkflowStep} />}
 
       <MaterialEditor key={mat ? (mat.id ?? "new" + (mat.description ?? "")) : "mat-none"} draft={mat} onClose={() => {
         setMat(null);
-        if (!service && viewStep === "Offerte") void (async () => {
-          const curIdx = PROJECT_STEPS.indexOf(persisted as (typeof PROJECT_STEPS)[number]);
-          if (curIdx >= 0 && curIdx < PROJECT_STEPS.indexOf("Offerte")) await setStatus("Offerte");
-        })();
       }} />
       <LabourEditor key={lab ? (lab.id ?? "new" + (lab.description ?? "")) : "lab-none"} draft={lab} onClose={() => {
         setLab(null);
-        if (!service && viewStep === "Offerte") void (async () => {
-          const curIdx = PROJECT_STEPS.indexOf(persisted as (typeof PROJECT_STEPS)[number]);
-          if (curIdx >= 0 && curIdx < PROJECT_STEPS.indexOf("Offerte")) await setStatus("Offerte");
-        })();
       }} />
       <SourceFilesSheet jobId={id} open={sourcesOpen} onClose={() => setSourcesOpen(false)} />
       <Sheet open={cancelOpen} onOpenChange={setCancelOpen}>
@@ -364,7 +347,6 @@ function ProjectStepContent({
   onAddPhoto,
   onPhotoFiles,
   onConfirmOffer,
-  onTouchOfferte,
   onComplete,
   onDeleted,
   onWantsOffer,
@@ -383,7 +365,6 @@ function ProjectStepContent({
   onAddPhoto: () => void;
   onPhotoFiles: (files: FileList | File[] | null) => Promise<void> | void;
   onConfirmOffer: () => Promise<void>;
-  onTouchOfferte: () => void;
   onComplete: () => void;
   onDeleted: () => void;
   onWantsOffer: () => void;
@@ -418,7 +399,6 @@ function ProjectStepContent({
           onViewSources={onViewSources}
           onConfirmed={() => void onConfirmOffer()}
           onDeclined={onDeclinedOffer}
-          onTouchOfferte={onTouchOfferte}
         />
       );
     case "Auftrag":
@@ -516,23 +496,22 @@ function CompletionChecklist({ jobId, onComplete }: { jobId: string; onComplete:
   );
 }
 
-function CaptureBtn({ onClick, icon, children, primary }: { onClick: () => void; icon: React.ReactNode; children: React.ReactNode; primary?: boolean }) {
+function CaptureBtn({ onClick, icon, children }: { onClick: () => void; icon: React.ReactNode; children: React.ReactNode }) {
   return (
     <button
       onClick={onClick}
-      className={`flex h-20 flex-col items-center justify-center gap-1.5 rounded-xl text-sm font-medium transition-opacity active:opacity-80 ${primary ? "bg-primary text-primary-foreground" : "border border-border bg-muted/50 text-foreground"}`}
-      style={primary ? { boxShadow: "var(--shadow-primary)" } : undefined}
+      className="flex h-20 flex-col items-center justify-center gap-1.5 rounded-xl border border-border bg-muted/50 text-sm font-medium text-foreground transition-opacity active:opacity-80"
     >
-      <span className={primary ? "" : "text-primary"}>{icon}</span>{children}
+      <span className="text-primary">{icon}</span>{children}
     </button>
   );
 }
 
 /** Single empty hint when nothing has been captured; reads the lists' cached queries. */
 function CaptureSummary({ jobId }: { jobId: string }) {
-  const photos = useQuery<unknown[]>({ queryKey: ["photos", jobId], enabled: false });
-  const notes = useQuery<unknown[]>({ queryKey: ["notes", jobId], enabled: false });
-  const docs = useQuery<unknown[]>({ queryKey: ["documents", jobId], enabled: false });
+  const photos = useQuery<unknown[]>({ queryKey: ["photos", jobId], queryFn: skipToken });
+  const notes = useQuery<unknown[]>({ queryKey: ["notes", jobId], queryFn: skipToken });
+  const docs = useQuery<unknown[]>({ queryKey: ["documents", jobId], queryFn: skipToken });
   if (!photos.data || !notes.data || !docs.data) return null;
   if (photos.data.length + notes.data.length + docs.data.length > 0) return null;
   return <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">Noch nichts erfasst. Starte mit Sprache, Foto oder Text.</p>;

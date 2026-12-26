@@ -62,7 +62,7 @@ export function StepBar({ label, steps, selected, onSelect, fill }: { label: str
                 className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular ${
                   viewing
                     ? s.done ? "bg-primary-foreground text-primary" : "border-2 border-primary-foreground text-primary-foreground"
-                    : s.done ? "bg-success text-white" : s.current ? "bg-primary text-primary-foreground" : "border border-border text-muted-foreground"
+                    : s.done ? "bg-muted text-muted-foreground" : "border border-border text-muted-foreground"
                 }`}
               >
                 {s.done ? <Check className="h-3 w-3" strokeWidth={3} /> : i + 1}

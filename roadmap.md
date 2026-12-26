@@ -14,6 +14,9 @@
 
 # Prozessführung
 
+- [x] Beim Anschauen der Offerte keine automatischen Positionen und kein Statuswechsel; Standard-Arbeiten nur auf Wunsch
+- [x] Nur den betrachteten Schritt kräftig betonen, Erfassungskacheln hell und Weiter-Leiste kompakt halten
+- [x] Alle sechs Projektschritte und Weiterknopf am Desktop und im iPhone-Format mit simulierten Daten ohne Status-/Positionsänderung prüfen
 - [x] Einheitliche smaragdgrüne nächste Aktion für Projekt und Regie, ohne automatische Bestätigungen
 - [x] Schrittwechsel zum Anfang sowie Hinweise und erreichbare Entscheidungs-Knöpfe
 - [x] Navigation und Darstellung am Desktop und im iPhone-Format in isolierten Ansichten mit der echten Leiste prüfen

@@ -47,7 +47,6 @@ export function OfferteWorkspace({
   onViewSources,
   onConfirmed,
   onDeclined,
-  onTouchOfferte,
 }: {
   job: JobWithCustomer;
   jobId: string;
@@ -56,7 +55,6 @@ export function OfferteWorkspace({
   onViewSources: () => void;
   onConfirmed: () => void;
   onDeclined: () => void;
-  onTouchOfferte: () => void;
 }) {
   const qc = useQueryClient();
   const locked = isOfferLocked(job.status);
@@ -86,12 +84,6 @@ export function OfferteWorkspace({
   const exclusions = effectiveExclusions(job.offer_exclusions, settings.data?.offer_exclusions);
   const itemized = job.offer_pricing_mode === "itemized";
 
-  useEffect(() => {
-    if (labour.isLoading || quoted.length || locked) return;
-    void seedDefaults();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [labour.isLoading, quoted.length]);
-
   async function seedDefaults() {
     if (seedingJobs.has(jobId)) return;
     seedingJobs.add(jobId);
@@ -105,7 +97,6 @@ export function OfferteWorkspace({
       );
       if (error) return toast.error(error.message);
       qc.invalidateQueries({ queryKey: ["labour", jobId] });
-      onTouchOfferte();
     } finally {
       seedingJobs.delete(jobId);
     }
@@ -136,6 +127,10 @@ export function OfferteWorkspace({
             {openHours > 0 && <p>{openHours} Arbeit{openHours === 1 ? "" : "en"} ohne Stunden.</p>}
           </div>
         </div>
+      )}
+
+      {!locked && !labour.isLoading && quoted.length === 0 && (
+        <button type="button" onClick={() => void seedDefaults()} className="min-h-11 w-full rounded-xl border border-border bg-card px-3 text-sm font-medium text-foreground">Standard-Arbeiten hinzufügen</button>
       )}
 
       <OfferRubrics

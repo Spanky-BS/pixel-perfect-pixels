@@ -36,12 +36,12 @@ export function WorkflowGuide({ step, action, previous, onSelect }: {
 
   return (
     <>
-      <div className="h-32" aria-hidden="true" />
-      <nav aria-label="Nächster Schritt" className="fixed inset-x-3 bottom-[calc(5.75rem+env(safe-area-inset-bottom))] z-20 mx-auto max-w-2xl rounded-2xl border border-border bg-card p-3 shadow-lg lg:bottom-4 lg:left-64 lg:right-10">
-        <p className="mb-2 text-xs leading-snug text-muted-foreground" aria-live="polite">{notice || action.hint}</p>
+      <div className="h-28" aria-hidden="true" />
+      <nav aria-label="Nächster Schritt" className="fixed inset-x-3 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-20 mx-auto max-w-2xl rounded-xl border border-border bg-card p-2 shadow-sm lg:bottom-4 lg:left-64 lg:right-10">
+        <p className="mb-1.5 px-1 text-[11px] leading-snug text-muted-foreground" aria-live="polite">{notice || action.hint}</p>
         <div className="flex gap-2">
-          {previous && <button type="button" aria-label="Vorheriger Schritt" onClick={() => onSelect(previous)} className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-border bg-card"><ArrowLeft className="h-5 w-5" /></button>}
-          <button type="button" onClick={proceed} className="flex min-h-12 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl bg-workflow px-3 py-2 text-sm font-semibold text-workflow-foreground active:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-workflow">
+          {previous && <button type="button" aria-label="Vorheriger Schritt" onClick={() => onSelect(previous)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-border bg-card"><ArrowLeft className="h-5 w-5" /></button>}
+          <button type="button" onClick={proceed} className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-lg bg-workflow px-3 py-2 text-sm font-semibold text-workflow-foreground active:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-workflow">
             <span>{action.label}</span><ArrowRight className="h-5 w-5 shrink-0" />
           </button>
         </div>
