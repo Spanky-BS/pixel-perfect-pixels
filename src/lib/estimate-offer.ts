@@ -29,7 +29,18 @@ export type EstimateMaterial = {
 };
 
 export type AiLabourSuggestion = { description: string; hours: number | null; note: string | null };
-export type AiMaterialSuggestion = { description: string; quantity: number; unit: string; note: string | null };
+export type AiMaterialSuggestion = {
+  description: string;
+  quantity: number;
+  unit: string;
+  note: string | null;
+  category?: string | null;
+  brand?: string | null;
+  dimensions?: string | null;
+  finish?: string | null;
+};
+export type StageDecision = "uebernommen" | "verworfen";
+export type ProposalStage = "grobkosten" | "offerte";
 
 export type ProposalKind = "labour" | "material" | "open";
 export type ProposalAction = "new" | "change" | "same";
@@ -47,6 +58,11 @@ export type PositionProposal = {
   currentHours: number | null;
   currentQuantity: number | null;
   note: string | null;
+  category: string | null;
+  brand: string | null;
+  dimensions: string | null;
+  finish: string | null;
+  suggestionIds: string[];
 };
 
 export const positionKey = (kind: string, description: string) =>
@@ -81,11 +97,74 @@ export function sourcesUnchanged(captures: SourceStamp[], storedFingerprint: str
   });
 }
 
-export function estimateRows<T extends { source?: string | null }>(rows: T[], historicalFallback: boolean): T[] {
+export function hasSeparatedEstimate(
+  labour: Array<{ source?: string | null }>,
+  material: Array<{ source?: string | null }>,
+): boolean {
+  return labour.some((row) => row.source === ESTIMATE_SOURCE) || material.some((row) => row.source === ESTIMATE_SOURCE);
+}
+
+/**
+ * Grobkosten rows. Once a project has any estimate row, later offer rows never flow back,
+ * even if the estimate contains only labour or only material. Historical projects without
+ * estimate rows keep using their existing non-execution rows.
+ */
+export function estimateRows<T extends { source?: string | null }>(rows: T[], historicalFallback: boolean, separated = false): T[] {
+  if (separated) return rows.filter((r) => r.source === ESTIMATE_SOURCE);
   const estimate = rows.filter((r) => r.source === ESTIMATE_SOURCE);
   if (estimate.length) return estimate;
   if (!historicalFallback) return [];
   return rows.filter((r) => r.source !== EXECUTION_SOURCE && r.source !== ESTIMATE_SOURCE);
+}
+
+export function decisionOf(payload: unknown, stage: ProposalStage): StageDecision | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const value = (payload as Record<string, unknown>)[stage === "grobkosten" ? "entscheid_grobkosten" : "entscheid_offerte"];
+  return value === "uebernommen" || value === "verworfen" ? value : null;
+}
+
+export function suggestionOpenFor(payload: unknown, stage: ProposalStage): boolean {
+  const decision = decisionOf(payload, stage);
+  return decision !== "uebernommen" && decision !== "verworfen";
+}
+
+export function metaRecord(payload: unknown): Record<string, unknown> {
+  return payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
+}
+
+/** Stage decisions survive a new analysis because they live on the job meta row. */
+export function stageDecisions(payload: unknown, stage: ProposalStage): Record<string, string> {
+  const map = metaRecord(payload)[stage];
+  if (!map || typeof map !== "object" || Array.isArray(map)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(map as Record<string, unknown>)) {
+    if (value === "uebernommen" || value === "verworfen") out[key] = value;
+  }
+  return out;
+}
+
+export function mergeMetaPayload(previous: unknown, patch: Record<string, unknown>): Record<string, unknown> {
+  return { ...metaRecord(previous), ...patch };
+}
+
+export function isOfferRevision(payload: unknown): boolean {
+  return metaRecord(payload)["ziel"] === "offerte";
+}
+
+export function proposalClosed(key: string, stage: ProposalStage, suggestionPayload: unknown, decisions: Record<string, string>): boolean {
+  if (!suggestionOpenFor(suggestionPayload, stage)) return true;
+  const decision = decisions[key];
+  return decision === "uebernommen" || decision === "verworfen";
+}
+
+/** A new analysis replaces its own pending rows, but keeps an open offer revision. */
+export function staleAnalysisIds(rows: Array<{ id: string; payload: unknown }>, insertedIds: string[]): string[] {
+  return rows.filter((row) => !insertedIds.includes(row.id) && !isOfferRevision(row.payload)).map((row) => row.id);
+}
+
+export function latestRevisionStand(payloads: unknown[]): string | null {
+  const stands = payloads.map((payload) => metaRecord(payload)["stand"]).filter((value): value is string => typeof value === "string" && value.length > 0);
+  return stands.sort().at(-1) ?? null;
 }
 
 function sameNumber(a: number | null | undefined, b: number | null | undefined) {
@@ -95,8 +174,8 @@ function sameNumber(a: number | null | undefined, b: number | null | undefined) 
 }
 
 export function buildProposals(input: {
-  labour: AiLabourSuggestion[];
-  material: AiMaterialSuggestion[];
+  labour: Array<AiLabourSuggestion & { suggestionIds?: string[] }>;
+  material: Array<AiMaterialSuggestion & { suggestionIds?: string[] }>;
   existingLabour: EstimateLabour[];
   existingMaterial: EstimateMaterial[];
 }): PositionProposal[] {
@@ -128,6 +207,11 @@ export function buildProposals(input: {
       currentHours: existing?.hours ?? null,
       currentQuantity: null,
       note: item.note,
+      category: null,
+      brand: null,
+      dimensions: null,
+      finish: null,
+      suggestionIds: item.suggestionIds ?? [],
     });
   }
 
@@ -159,6 +243,11 @@ export function buildProposals(input: {
       currentHours: null,
       currentQuantity: existing?.quantity ?? null,
       note: item.note,
+      category: item.category?.trim() || null,
+      brand: item.brand?.trim() || null,
+      dimensions: item.dimensions?.trim() || null,
+      finish: item.finish?.trim() || null,
+      suggestionIds: item.suggestionIds ?? [],
     });
   }
   return out;
@@ -168,7 +257,19 @@ export type AcceptChoice = { key: string; keep: boolean; hours?: number | null; 
 
 export type AcceptPlan = {
   labourInserts: Array<{ description: string; hours: number; rubric: string; notes: string | null }>;
-  materialInserts: Array<{ description: string; quantity: number; unit: string; rubric: string; notes: string | null }>;
+  materialInserts: Array<{
+    description: string;
+    quantity: number;
+    unit: string;
+    rubric: string;
+    notes: string | null;
+    category: string | null;
+    brand: string | null;
+    dimensions: string | null;
+    finish: string | null;
+  }>;
+  acceptedKeys: string[];
+  dismissedKeys: string[];
   labourUpdates: Array<{ id: string; hours: number }>;
   materialUpdates: Array<{ id: string; quantity: number; unit: string }>;
   error: string | null;
@@ -177,11 +278,14 @@ export type AcceptPlan = {
 /** Existing positions stay unless the user explicitly accepts a proposed change. Prices are never copied. */
 export function planAcceptance(proposals: PositionProposal[], choices: AcceptChoice[], target: "estimate" | "offer"): AcceptPlan {
   const chosen = new Map(choices.map((c) => [c.key, c]));
-  const plan: AcceptPlan = { labourInserts: [], materialInserts: [], labourUpdates: [], materialUpdates: [], error: null };
+  const plan: AcceptPlan = { labourInserts: [], materialInserts: [], labourUpdates: [], materialUpdates: [], acceptedKeys: [], dismissedKeys: [], error: null };
   for (const proposal of proposals) {
     const choice = chosen.get(proposal.key);
     const keep = choice?.keep ?? proposal.action === "new";
-    if (!keep) continue;
+    if (!keep) {
+      plan.dismissedKeys.push(proposal.key);
+      continue;
+    }
     if (proposal.kind === "labour") {
       const hours = choice?.hours !== undefined ? choice.hours : proposal.hours;
       if (hours == null || !Number.isFinite(hours) || hours <= 0) {
@@ -189,6 +293,7 @@ export function planAcceptance(proposals: PositionProposal[], choices: AcceptCho
       }
       if (proposal.action === "change" && proposal.existingId) plan.labourUpdates.push({ id: proposal.existingId, hours });
       else if (proposal.action === "new") plan.labourInserts.push({ description: proposal.description, hours, rubric: proposal.rubric, notes: proposal.note });
+      plan.acceptedKeys.push(proposal.key);
     } else {
       const quantity = choice?.quantity !== undefined ? choice.quantity : proposal.quantity;
       if (quantity == null || !Number.isFinite(quantity) || quantity <= 0) {
@@ -196,11 +301,53 @@ export function planAcceptance(proposals: PositionProposal[], choices: AcceptCho
       }
       const unit = proposal.unit || "Stk";
       if (proposal.action === "change" && proposal.existingId) plan.materialUpdates.push({ id: proposal.existingId, quantity, unit });
-      else if (proposal.action === "new") plan.materialInserts.push({ description: proposal.description, quantity, unit, rubric: proposal.rubric, notes: proposal.note });
+      else if (proposal.action === "new") {
+        plan.materialInserts.push({
+          description: proposal.description,
+          quantity,
+          unit,
+          rubric: proposal.rubric,
+          notes: proposal.note,
+          category: proposal.category,
+          brand: proposal.brand,
+          dimensions: proposal.dimensions,
+          finish: proposal.finish,
+        });
+      }
+      plan.acceptedKeys.push(proposal.key);
     }
   }
   void target;
   return plan;
+}
+
+/** Drop inserts that a previous partial save already stored. */
+export function withoutSavedInserts(
+  plan: AcceptPlan,
+  existingLabour: Array<{ description: string }>,
+  existingMaterial: Array<{ description: string }>,
+): AcceptPlan {
+  const labour = new Set(existingLabour.map((row) => positionKey("labour", row.description)));
+  const material = new Set(existingMaterial.map((row) => positionKey("material", row.description)));
+  return {
+    ...plan,
+    labourInserts: plan.labourInserts.filter((row) => !labour.has(positionKey("labour", row.description))),
+    materialInserts: plan.materialInserts.filter((row) => !material.has(positionKey("material", row.description))),
+  };
+}
+
+export type OfferProposalDraft = {
+  labour: AiLabourSuggestion[];
+  material: AiMaterialSuggestion[];
+};
+
+/** Apply a revised open proposal. Saved positions are not part of this draft. */
+export function revisedProposalOrKeep(current: OfferProposalDraft, revised: { unklar?: boolean; labour?: AiLabourSuggestion[]; material?: AiMaterialSuggestion[] }): { draft: OfferProposalDraft; changed: boolean; message: string | null } {
+  if (revised.unklar) return { draft: current, changed: false, message: "Die Anweisung ist unklar. Der Vorschlag bleibt unverändert." };
+  const labour = (revised.labour ?? []).filter((row) => row.description.trim());
+  const material = (revised.material ?? []).filter((row) => row.description.trim());
+  if (!labour.length && !material.length) return { draft: current, changed: false, message: "Keine klare Anpassung erkannt. Der Vorschlag bleibt unverändert." };
+  return { draft: { labour, material }, changed: true, message: null };
 }
 
 export function offerMayChange(input: { locked: boolean; quotationStatuses: string[] }): boolean {

@@ -9,7 +9,7 @@ import { ESTIMATE_DISCLAIMER, ESTIMATE_SECTIONS, formatCHF, roundTo } from "@/li
 import { breakdownFromGuide, estimateFromGuide, type GuideLine, type GuideMaterial, type GuideLabour } from "@/lib/price-guide";
 import { useAnalyzeAndApply } from "@/components/job/AiAnalysis";
 import { EstimateSuggestions } from "@/components/job/EstimateSuggestions";
-import { estimateRows } from "@/lib/estimate-offer";
+import { estimateRows, hasSeparatedEstimate } from "@/lib/estimate-offer";
 import { JobHints } from "@/components/job/JobHints";
 import { useLabour } from "@/components/job/LabourList";
 import { useMaterials } from "@/components/job/MaterialList";
@@ -31,8 +31,8 @@ function useEstimateSnapshot(jobId: string): HintSnapshot | null {
   return {
     stage: "grobkosten",
     hasCustomer: true,
-    labour: estimateRows(labour.data, true).map((l) => ({ description: l.description, hours: Number(l.hours), rate: Number(l.hourly_rate) })),
-    material: estimateRows(materials.data, true).map((m) => ({ description: m.description, quantity: Number(m.quantity), price: null })),
+    labour: estimateRows(labour.data, true, hasSeparatedEstimate(labour.data, materials.data)).map((l) => ({ description: l.description, hours: Number(l.hours), rate: Number(l.hourly_rate) })),
+    material: estimateRows(materials.data, true, hasSeparatedEstimate(labour.data, materials.data)).map((m) => ({ description: m.description, quantity: Number(m.quantity), price: null })),
     openQuestions: open.data ?? 0,
   };
 }
@@ -78,16 +78,20 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
         .insert({ job_id: jobId, version: 1, tolerance: Number(settings.data?.estimate_tolerance ?? 20), notes: note })
         .select("id").single();
       if (error) throw error;
-      await supabase.from("cost_estimate_items").insert(ESTIMATE_SECTIONS.map((section, i) => ({ estimate_id: data.id, section, description: section, amount: amounts[section] ?? 0, sort_order: i })));
+      const { error: itemsError } = await supabase.from("cost_estimate_items").insert(ESTIMATE_SECTIONS.map((section, i) => ({ estimate_id: data.id, section, description: section, amount: amounts[section] ?? 0, sort_order: i })));
+      if (itemsError) throw itemsError;
     } else {
       const existing = cur.cost_estimate_items;
-      await Promise.all(ESTIMATE_SECTIONS.map((section, i) => {
+      const results = await Promise.all(ESTIMATE_SECTIONS.map((section, i) => {
         const row = existing.find((it) => it.section === section && it.description === section);
         const amount = amounts[section] ?? 0;
         if (row) return supabase.from("cost_estimate_items").update({ amount }).eq("id", row.id);
         return supabase.from("cost_estimate_items").insert({ estimate_id: cur.id, section, description: section, amount, sort_order: i });
       }));
-      await supabase.from("cost_estimates").update({ notes: note }).eq("id", cur.id);
+      const itemError = results.find((result) => result.error)?.error;
+      if (itemError) throw itemError;
+      const { error: noteError } = await supabase.from("cost_estimates").update({ notes: note }).eq("id", cur.id);
+      if (noteError) throw noteError;
     }
     refresh();
   }
@@ -276,8 +280,8 @@ async function guideInput(jobId: string) {
   const nDocs = docsRes.count;
   if (!(nNotes || nPhotos || nDocs)) return [[] as GuideMaterial[], [] as GuideLabour[]] as const;
   return [
-    estimateRows(mat ?? [], true).map((m) => ({ description: m.description, quantity: Number(m.quantity), category: (m.material_categories as { name: string } | null)?.name })),
-    estimateRows(lab ?? [], true).map((l) => ({ description: l.description, hours: Number(l.hours), hourly_rate: Number(l.hourly_rate) })),
+    estimateRows(mat ?? [], true, hasSeparatedEstimate(lab ?? [], mat ?? [])).map((m) => ({ description: m.description, quantity: Number(m.quantity), category: (m.material_categories as { name: string } | null)?.name })),
+    estimateRows(lab ?? [], true, hasSeparatedEstimate(lab ?? [], mat ?? [])).map((l) => ({ description: l.description, hours: Number(l.hours), hourly_rate: Number(l.hourly_rate) })),
   ] as const;
 }
 

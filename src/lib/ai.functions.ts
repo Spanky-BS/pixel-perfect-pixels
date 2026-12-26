@@ -10,7 +10,8 @@ import { buildServiceNotes, mapExtraKind } from "@/lib/service-billing";
 import { experienceBlock, rankSimilar } from "@/lib/experience";
 import { loadPastJobs } from "@/lib/experience.server";
 import { bindAiLabourHours, captureEvidenceText } from "@/lib/voice-time";
-import { sourcesFingerprint, sourcesUnchanged } from "@/lib/estimate-offer";
+import { mergeMetaPayload, offerMayChange, sourcesFingerprint, sourcesUnchanged, staleAnalysisIds } from "@/lib/estimate-offer";
+import { isOfferLocked } from "@/lib/app";
 
 const SYSTEM = `Du bist ein erfahrener Sanitärinstallateur in der Schweiz (Haustechnik Nordwestschweiz).
 Du wertest eine Bestandesaufnahme (Fotos, Sprachnotizen, Textnotizen, Unterlagen) aus und erstellst strukturierte Anforderungen.
@@ -103,7 +104,7 @@ export const analyzeJob = createServerFn({ method: "POST" })
       captures,
     });
     const stored = metaRows?.[0]?.payload && typeof metaRows[0].payload === "object" && !Array.isArray(metaRows[0].payload)
-      ? String((metaRows[0].payload as { fingerprint?: unknown }).fingerprint ?? "")
+      ? String((metaRows[0].payload as { fingerprint?: unknown }).fingerprint ?? "") || null
       : null;
     if (sourcesUnchanged(captures, stored, fingerprint)) {
       return { count: 0, skippedDocuments: [] as string[], nothingNew: false, unchanged: true };
@@ -206,9 +207,9 @@ export const analyzeJob = createServerFn({ method: "POST" })
     const insertedIds = (inserted ?? []).map((row) => row.id);
     if (insertedIds.length !== rows.length) throw new Error("Vorschläge wurden nicht vollständig gespeichert");
     // Previous pending proposals are removed only after the new ones are stored.
-    const { data: pending, error: pendingError } = await sb.from("ai_suggestions").select("id").eq("job_id", data.jobId).eq("state", "pending");
+    const { data: pending, error: pendingError } = await sb.from("ai_suggestions").select("id, payload").eq("job_id", data.jobId).eq("state", "pending");
     if (pendingError) throw new Error(pendingError.message);
-    const staleIds = (pending ?? []).map((row) => row.id).filter((id) => !insertedIds.includes(id));
+    const staleIds = staleAnalysisIds(pending ?? [], insertedIds);
     if (staleIds.length) {
       const { error: staleError } = await sb.from("ai_suggestions").delete().in("id", staleIds);
       if (staleError) throw new Error(staleError.message);
@@ -216,7 +217,7 @@ export const analyzeJob = createServerFn({ method: "POST" })
     const { error: metaError } = await sb.from("ai_suggestions").insert({
       job_id: data.jobId,
       kind: "meta",
-      payload: { fingerprint } as never,
+      payload: mergeMetaPayload(metaRows?.[0]?.payload, { fingerprint }) as never,
       state: "accepted",
     });
     if (metaError) throw new Error(metaError.message);
@@ -567,6 +568,109 @@ export const extractProjectExecution = createServerFn({ method: "POST" })
       });
 
     return { labour, material };
+  });
+
+const REVISE_OFFER_SYSTEM = `Du passt einen noch nicht übernommenen Offertenvorschlag eines Schweizer Sanitärbetriebs an.
+Ändere NUR diesen Vorschlag. Erfinde keine Produkte, Preise, Stundenansätze oder Ist-Stunden.
+Wenn die Anweisung unklar ist oder mehrere Deutungen zulässt, setze unklar auf true und lass arbeit und material leer.
+Wenn die Anweisung klar ist, gib den vollständigen überarbeiteten Vorschlag zurück: behaltene, geänderte, ergänzte und entfernte Positionen.
+Bestehende gespeicherte Positionen sind nicht Teil dieses Vorschlags und dürfen nicht erwähnt werden als zu löschen.
+Schweizer Deutsch ohne ß.`;
+
+const reviseOfferTool = {
+  type: "function" as const,
+  function: {
+    name: "angepasster_offertvorschlag",
+    description: "Überarbeiteter, noch nicht übernommener Offertenvorschlag",
+    parameters: {
+      type: "object",
+      properties: {
+        unklar: { type: "boolean" },
+        arbeit: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { beschreibung: { type: "string" }, stunden: { type: "number" }, notiz: { type: "string" } },
+            required: ["beschreibung"],
+          },
+        },
+        material: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              beschreibung: { type: "string" }, menge: { type: "number" }, einheit: { type: "string" },
+              kategorie: { type: "string" }, marke: { type: "string" }, dimension: { type: "string" }, ausfuehrung: { type: "string" }, notiz: { type: "string" },
+            },
+            required: ["beschreibung"],
+          },
+        },
+      },
+      required: ["unklar", "arbeit", "material"],
+    },
+  },
+};
+
+export const reviseOfferProposal = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) => z.object({
+    jobId: z.string().uuid(),
+    instruction: z.string().trim().min(1).max(2000),
+    labour: z.array(z.object({ description: z.string(), hours: z.number().nullable(), note: z.string().nullable() })).max(80),
+    material: z.array(z.object({
+      description: z.string(), quantity: z.number(), unit: z.string(), note: z.string().nullable(),
+      category: z.string().nullable().optional(), brand: z.string().nullable().optional(),
+      dimensions: z.string().nullable().optional(), finish: z.string().nullable().optional(),
+    })).max(80),
+  }).parse(d))
+  .handler(async ({ data, context }) => {
+    const [{ data: job, error }, { data: quotes, error: quoteError }] = await Promise.all([
+      context.supabase.from("jobs").select("id, status").eq("id", data.jobId).maybeSingle(),
+      context.supabase.from("quotations").select("status").eq("job_id", data.jobId),
+    ]);
+    if (error) throw new Error(error.message);
+    if (quoteError) throw new Error(quoteError.message);
+    if (!job) throw new Error("Auftrag nicht gefunden");
+    if (!offerMayChange({ locked: isOfferLocked(job.status), quotationStatuses: (quotes ?? []).map((row) => row.status) })) {
+      throw new Error("Die Offerte ist versendet oder bestätigt und wird nicht verändert.");
+    }
+    const { toolArguments } = await completeChat({
+      system: REVISE_OFFER_SYSTEM,
+      userContent: [{
+        type: "text",
+        text: [
+          `Anweisung: ${data.instruction}`,
+          `Aktueller Vorschlag Arbeit:\n${data.labour.map((l) => `- ${l.description}: ${l.hours ?? "Stunden offen"}`).join("\n") || "(keine)"}`,
+          `Aktueller Vorschlag Material:\n${data.material.map((m) => `- ${m.description}: ${m.quantity} ${m.unit}${m.category ? `, ${m.category}` : ""}${m.brand ? `, ${m.brand}` : ""}${m.dimensions ? `, ${m.dimensions}` : ""}${m.finish ? `, ${m.finish}` : ""}${m.note ? `, ${m.note}` : ""}`).join("\n") || "(keines)"}`,
+        ].join("\n"),
+      }],
+      tools: [reviseOfferTool],
+      toolName: "angepasster_offertvorschlag",
+    });
+    if (!toolArguments) throw new Error("Keine Anpassung erhalten");
+    const out = JSON.parse(toolArguments) as {
+      unklar?: boolean;
+      arbeit?: Array<{ beschreibung?: string; stunden?: number; notiz?: string }>;
+      material?: Array<{ beschreibung?: string; menge?: number; einheit?: string; kategorie?: string; marke?: string; dimension?: string; ausfuehrung?: string; notiz?: string }>;
+    };
+    return {
+      unklar: out.unklar === true,
+      labour: (out.arbeit ?? []).map((row) => ({
+        description: String(row.beschreibung ?? "").trim(),
+        hours: typeof row.stunden === "number" && Number.isFinite(row.stunden) && row.stunden > 0 ? row.stunden : null,
+        note: row.notiz?.trim() || null,
+      })).filter((row) => row.description),
+      material: (out.material ?? []).map((row) => ({
+        description: String(row.beschreibung ?? "").trim(),
+        quantity: typeof row.menge === "number" && Number.isFinite(row.menge) && row.menge > 0 ? row.menge : 1,
+        unit: (row.einheit || "Stk").trim() || "Stk",
+        note: row.notiz?.trim() || null,
+        category: row.kategorie?.trim() || null,
+        brand: row.marke?.trim() || null,
+        dimensions: row.dimension?.trim() || null,
+        finish: row.ausfuehrung?.trim() || null,
+      })).filter((row) => row.description),
+    };
   });
 
 const RUBRIC_TEXT_SYSTEM = `Du bist ein Schweizer Sanitärinstallateur und schreibst den Leistungsbeschrieb einer Offerten-Rubrik für den Kunden.

@@ -139,12 +139,12 @@ export function OfferteWorkspace({
       )}
 
       {!locked && <JobHints jobId={jobId} stage="offerte" snapshot={snapshot} />}
-      {!locked && (
+      <EstimateSuggestions jobId={jobId} mode="offer" locked={locked} customerRequest={job.customer_request} />
+      {!locked && !labour.isLoading && !materials.isLoading && quoted.length === 0 && offerMaterials.length === 0 && (
         <button type="button" disabled={ai.busy} onClick={() => void ai.analyze()} className="h-11 w-full rounded-xl border border-border bg-card text-sm font-medium text-primary disabled:opacity-60">
-          {ai.busy ? "KI wertet Begehung aus…" : "Begehung für die Offerte auswerten"}
+          {ai.busy ? "Begehung wird ausgewertet…" : "Vorschlag aus der Begehung erstellen"}
         </button>
       )}
-      <EstimateSuggestions jobId={jobId} mode="offer" locked={locked} customerRequest={job.customer_request} />
 
       {!locked && !labour.isLoading && quoted.length === 0 && (
         <button type="button" onClick={() => void seedDefaults()} className="min-h-11 w-full rounded-xl border border-border bg-card px-3 text-sm font-medium text-foreground">Standard-Arbeiten hinzufügen</button>

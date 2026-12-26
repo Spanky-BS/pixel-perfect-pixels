@@ -1,27 +1,61 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { Mic, MicOff } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { ESTIMATE_SOURCE, isOfferMaterial } from "@/lib/app";
-import { quotationsQuery, settingsQuery } from "@/lib/queries";
+import { categoriesQuery, quotationsQuery, settingsQuery } from "@/lib/queries";
 import { settingsHourlyRate } from "@/lib/money";
 import { quotedLabour } from "@/lib/project-quote";
+import { reviseOfferProposal } from "@/lib/ai.functions";
+import { useDictation } from "@/components/job/useDictation";
 import { useLabour } from "@/components/job/LabourList";
 import { useMaterials } from "@/components/job/MaterialList";
 import {
   buildProposals,
   estimateRows,
+  hasSeparatedEstimate,
+  isOfferRevision,
+  latestRevisionStand,
+  mergeMetaPayload,
   offerMayChange,
   planAcceptance,
+  positionKey,
+  proposalClosed,
+  revisedProposalOrKeep,
+  stageDecisions,
+  withoutSavedInserts,
   type AcceptChoice,
+  type AiLabourSuggestion,
+  type AiMaterialSuggestion,
   type PositionProposal,
+  type ProposalStage,
 } from "@/lib/estimate-offer";
 import { rubricByCode } from "@/lib/rubrics";
+import type { Json } from "@/integrations/supabase/types";
+
+const json = (value: unknown) => value as Exclude<Json, null>;
 
 type Payload = Record<string, unknown>;
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+function materialFromPayload(payload: Payload, suggestionIds: string[]): AiMaterialSuggestion & { suggestionIds: string[] } {
+  return {
+    description: text(payload["beschreibung"]),
+    quantity: num(payload["menge"]) ?? 1,
+    unit: text(payload["einheit"]) || "Stk",
+    note: text(payload["notiz"]) || null,
+    category: text(payload["kategorie"]) || null,
+    brand: text(payload["marke"]) || null,
+    dimensions: text(payload["dimension"]) || null,
+    finish: text(payload["ausfuehrung"]) || null,
+    suggestionIds,
+  };
+}
 
 export function EstimateSuggestions({
   jobId,
@@ -36,14 +70,17 @@ export function EstimateSuggestions({
   customerRequest?: string | null;
   onApplied?: () => void;
 }) {
+  const stage: ProposalStage = mode === "estimate" ? "grobkosten" : "offerte";
   const qc = useQueryClient();
   const labour = useLabour(jobId);
   const materials = useMaterials(jobId);
   const settings = useQuery(settingsQuery());
+  const cats = useQuery(categoriesQuery());
+  const revise = useServerFn(reviseOfferProposal);
   const pending = useQuery({
     queryKey: ["ai", jobId],
     queryFn: async () => {
-      const { data, error } = await supabase.from("ai_suggestions").select("*").eq("job_id", jobId).in("state", ["pending", "accepted"]).neq("kind", "meta");
+      const { data, error } = await supabase.from("ai_suggestions").select("*").eq("job_id", jobId);
       if (error) throw error;
       return data ?? [];
     },
@@ -58,84 +95,139 @@ export function EstimateSuggestions({
     },
   });
 
-  const existingLabour = mode === "estimate"
-    ? estimateRows(labour.data ?? [], true)
-    : quotedLabour(labour.data);
-  const existingMaterial = mode === "estimate"
-    ? estimateRows(materials.data ?? [], true)
-    : (materials.data ?? []).filter(isOfferMaterial);
+  const separated = hasSeparatedEstimate(labour.data ?? [], materials.data ?? []);
+  const existingLabour = mode === "estimate" ? estimateRows(labour.data ?? [], true, separated) : quotedLabour(labour.data);
+  const existingMaterial = mode === "estimate" ? estimateRows(materials.data ?? [], true, separated) : (materials.data ?? []).filter(isOfferMaterial);
 
-  const proposals = useMemo(() => {
-    const latest = new Map<string, Payload>();
-    for (const row of pending.data ?? []) {
-      if (row.kind !== "labour" && row.kind !== "material") continue;
+  const latestMeta = useMemo(() => {
+    return (pending.data ?? []).filter((row) => row.kind === "meta").sort((a, b) => b.created_at.localeCompare(a.created_at))[0] ?? null;
+  }, [pending.data]);
+  const decisions = stageDecisions(latestMeta?.payload, stage);
+
+  const draft = useMemo(() => {
+    const rows = (pending.data ?? []).filter((row) => row.kind === "labour" || row.kind === "material");
+    const openRevisions = mode === "offer" ? rows.filter((row) => isOfferRevision(row.payload) && !proposalClosed(positionKey(row.kind, text((row.payload as Payload | null)?.["beschreibung"])), "offerte", row.payload, decisions)) : [];
+    const stand = latestRevisionStand(openRevisions.map((row) => row.payload));
+    const revised = stand ? openRevisions.filter((row) => text((row.payload as Payload | null)?.["stand"]) === stand) : openRevisions;
+    const sourceRows = revised.length ? revised : rows.filter((row) => !isOfferRevision(row.payload) && !proposalClosed(positionKey(row.kind, text((row.payload as Payload | null)?.["beschreibung"])), stage, row.payload, decisions));
+    const labourSuggestions: Array<AiLabourSuggestion & { suggestionIds: string[] }> = [];
+    const materialSuggestions: Array<AiMaterialSuggestion & { suggestionIds: string[] }> = [];
+    for (const row of sourceRows) {
       const payload = (row.payload ?? {}) as Payload;
       const description = text(payload["beschreibung"]);
       if (!description) continue;
-      latest.set(`${row.kind}:${description.toLowerCase()}`, payload);
+      if (row.kind === "labour") labourSuggestions.push({ description, hours: num(payload["stunden"]), note: text(payload["notiz"]) || null, suggestionIds: [row.id] });
+      else materialSuggestions.push(materialFromPayload(payload, [row.id]));
     }
-    const labourSuggestions = [...latest.entries()].filter(([key]) => key.startsWith("labour:")).map(([, p]) => ({
-      description: text(p["beschreibung"]),
-      hours: num(p["stunden"]),
-      note: text(p["notiz"]) || null,
-    }));
-    const materialSuggestions = [...latest.entries()].filter(([key]) => key.startsWith("material:")).map(([, p]) => ({
-      description: text(p["beschreibung"]),
-      quantity: num(p["menge"]) ?? 1,
-      unit: text(p["einheit"]) || "Stk",
-      note: text(p["notiz"]) || null,
-    }));
-    // Offer can also propose estimate rows that are not offer positions yet.
-    const fromEstimateLabour = mode === "offer"
-      ? (labour.data ?? []).filter((l) => l.source === ESTIMATE_SOURCE).map((l) => ({ description: l.description, hours: Number(l.hours), note: l.notes }))
-      : [];
-    const fromEstimateMaterial = mode === "offer"
-      ? (materials.data ?? []).filter((m) => m.source === ESTIMATE_SOURCE).map((m) => ({ description: m.description, quantity: Number(m.quantity), unit: m.unit, note: m.notes }))
-      : [];
-    return buildProposals({
-      labour: [...fromEstimateLabour, ...labourSuggestions],
-      material: [...fromEstimateMaterial, ...materialSuggestions],
-      existingLabour: existingLabour.map((l) => ({ id: l.id, description: l.description, hours: Number(l.hours), source: l.source })),
-      existingMaterial: existingMaterial.map((m) => ({ id: m.id, description: m.description, quantity: Number(m.quantity), unit: m.unit, source: m.source, productId: m.product_id })),
-    });
-  }, [pending.data, labour.data, materials.data, mode, existingLabour, existingMaterial]);
+    if (mode === "offer" && !revised.length) {
+      const categoryName = (id: string | null | undefined) => cats.data?.find((c) => c.id === id)?.name ?? null;
+      for (const row of labour.data ?? []) {
+        if (row.source !== ESTIMATE_SOURCE || proposalClosed(positionKey("labour", row.description), "offerte", null, decisions)) continue;
+        labourSuggestions.unshift({ description: row.description, hours: Number(row.hours), note: row.notes, suggestionIds: [] });
+      }
+      for (const row of materials.data ?? []) {
+        if (row.source !== ESTIMATE_SOURCE || proposalClosed(positionKey("material", row.description), "offerte", null, decisions)) continue;
+        const known = materialSuggestions.find((item) => positionKey("material", item.description) === positionKey("material", row.description));
+        materialSuggestions.unshift({
+          description: row.description, quantity: Number(row.quantity), unit: row.unit, note: row.notes,
+          category: categoryName(row.category_id) ?? known?.category ?? null,
+          brand: row.preferred_brand ?? known?.brand ?? null,
+          dimensions: row.dimensions ?? known?.dimensions ?? null,
+          finish: row.finish ?? known?.finish ?? null,
+          suggestionIds: known?.suggestionIds ?? [],
+        });
+      }
+    }
+    return { labour: labourSuggestions, material: materialSuggestions };
+  }, [pending.data, labour.data, materials.data, mode, stage, decisions, cats.data]);
+
+  const proposals = useMemo(() => buildProposals({
+    labour: draft.labour,
+    material: draft.material,
+    existingLabour: existingLabour.map((l) => ({ id: l.id, description: l.description, hours: Number(l.hours), source: l.source })),
+    existingMaterial: existingMaterial.map((m) => ({ id: m.id, description: m.description, quantity: Number(m.quantity), unit: m.unit, source: m.source, productId: m.product_id })),
+  }), [draft, existingLabour, existingMaterial]);
 
   const [choices, setChoices] = useState<Record<string, AcceptChoice>>({});
+  const [instruction, setInstruction] = useState("");
   const [busy, setBusy] = useState(false);
-  const mayChange = mode === "estimate" || offerMayChange({ locked, quotationStatuses: (quotes.data ?? []).map((q) => q.status) });
+  const dictation = useDictation((phrase) => setInstruction((cur) => (cur ? `${cur} ${phrase}` : phrase)));
+  const loading = labour.isLoading || materials.isLoading || pending.isLoading || pending.isError || labour.isError || materials.isError || settings.isLoading || cats.isLoading || (mode === "offer" && (quotes.isLoading || quotes.isError));
+  const statusKnown = mode === "estimate" || (!quotes.isLoading && !quotes.isError && quotes.data != null);
+  const mayChange = !loading && statusKnown && (mode === "estimate" || offerMayChange({ locked, quotationStatuses: (quotes.data ?? []).map((q) => q.status) }));
   const choiceOf = (p: PositionProposal): AcceptChoice => choices[p.key] ?? { key: p.key, keep: p.action === "new", hours: p.hours, quantity: p.quantity };
 
-  async function apply() {
-    if (!mayChange) return toast.error("Versendete oder bestätigte Offerte bleibt unverändert.");
-    const plan = planAcceptance(proposals, proposals.map(choiceOf), mode);
-    if (plan.error) return toast.error(plan.error);
-    if (!plan.labourInserts.length && !plan.materialInserts.length && !plan.labourUpdates.length && !plan.materialUpdates.length) {
-      return toast.message("Keine Vorschläge ausgewählt.");
+  async function markDecisions(keys: string[], decision: "uebernommen" | "verworfen", rowIds?: string[]) {
+    if (!keys.length && !rowIds?.length) return;
+    const field = stage === "grobkosten" ? "entscheid_grobkosten" : "entscheid_offerte";
+    const wanted = new Set(keys);
+    const ids = rowIds ? new Set(rowIds) : null;
+    for (const row of pending.data ?? []) {
+      const payload = (row.payload ?? {}) as Payload;
+      const description = text(payload["beschreibung"]);
+      if (!description || (row.kind !== "labour" && row.kind !== "material")) continue;
+      if (ids ? !ids.has(row.id) : !wanted.has(positionKey(row.kind, description))) continue;
+      const { error } = await supabase.from("ai_suggestions").update({ payload: json({ ...payload, [field]: decision }) }).eq("id", row.id);
+      if (error) throw new Error(error.message);
     }
+    if (!keys.length) return;
+    const { data: meta, error: metaError } = await supabase.from("ai_suggestions").select("id, payload").eq("job_id", jobId).eq("kind", "meta").order("created_at", { ascending: false }).limit(1);
+    if (metaError) throw new Error(metaError.message);
+    const current = mergeMetaPayload(meta?.[0]?.payload, {});
+    const next = { ...stageDecisions(current, stage) };
+    keys.forEach((key) => { next[key] = decision; });
+    const payload = json(mergeMetaPayload(current, { [stage]: next }));
+    if (meta?.[0]) {
+      const { error } = await supabase.from("ai_suggestions").update({ payload }).eq("id", meta[0].id);
+      if (error) throw new Error(error.message);
+    } else {
+      const { error } = await supabase.from("ai_suggestions").insert({ job_id: jobId, kind: "meta", state: "accepted", payload });
+      if (error) throw new Error(error.message);
+    }
+  }
+
+  async function apply() {
+    if (loading || !mayChange) return toast.error(mode === "offer" ? "Offertenstatus noch nicht sicher. Bitte kurz warten." : "Daten werden noch geladen.");
+    const plan = withoutSavedInserts(
+      planAcceptance(proposals, proposals.map(choiceOf), mode),
+      existingLabour,
+      existingMaterial,
+    );
+    if (plan.error) return toast.error(plan.error);
+    const wrote = plan.labourInserts.length + plan.materialInserts.length + plan.labourUpdates.length + plan.materialUpdates.length;
+    if (!wrote && !plan.acceptedKeys.length && !plan.dismissedKeys.length) return toast.message("Keine Positionen ausgewählt.");
     const rate = settingsHourlyRate(settings.data);
     if (plan.labourInserts.length && rate == null) return toast.error("Stundenansatz aus den Einstellungen prüfen");
     setBusy(true);
     try {
       const source = mode === "estimate" ? ESTIMATE_SOURCE : "ai";
-      const results = await Promise.all([
-        plan.labourInserts.length ? supabase.from("labour_items").insert(plan.labourInserts.map((row, i) => ({
+      const catId = (name: string | null) => cats.data?.find((c) => c.name.toLowerCase() === (name ?? "").toLowerCase())?.id ?? null;
+      if (plan.labourInserts.length) {
+        const { error } = await supabase.from("labour_items").insert(plan.labourInserts.map((row, i) => ({
           job_id: jobId, description: row.description, hours: row.hours, hourly_rate: rate!, notes: row.notes, rubric: row.rubric, source, sort_order: (Date.now() % 1e9) + i,
-        }))) : null,
-        plan.materialInserts.length ? supabase.from("material_requirements").insert(plan.materialInserts.map((row, i) => ({
-          job_id: jobId, description: row.description, quantity: row.quantity, unit: row.unit, notes: row.notes, rubric: row.rubric, status: "Offen", source, sort_order: (Date.now() % 1e9) + i,
-        }))) : null,
-        ...plan.labourUpdates.map((row) => supabase.from("labour_items").update({ hours: row.hours }).eq("id", row.id).eq("job_id", jobId)),
-        ...plan.materialUpdates.map((row) => supabase.from("material_requirements").update({ quantity: row.quantity, unit: row.unit }).eq("id", row.id).eq("job_id", jobId)),
-      ]);
-      const err = results.find((r) => r?.error)?.error;
-      if (err) throw new Error(err.message);
-      const ids = (pending.data ?? []).filter((r) => r.state === "pending").map((r) => r.id);
-      if (ids.length) {
-        const { error } = await supabase.from("ai_suggestions").update({ state: "accepted" }).in("id", ids);
+        })));
         if (error) throw new Error(error.message);
       }
-      ["labour", "materials", "ai", "estimates", "estimate-lines"].forEach((k) => qc.invalidateQueries({ queryKey: [k, jobId] }));
-      toast.success(mode === "estimate" ? "Grobkosten-Positionen übernommen" : "Offertpositionen übernommen");
+      if (plan.materialInserts.length) {
+        const { error } = await supabase.from("material_requirements").insert(plan.materialInserts.map((row, i) => ({
+          job_id: jobId, description: row.description, quantity: row.quantity, unit: row.unit, notes: row.notes, rubric: row.rubric,
+          category_id: catId(row.category), preferred_brand: row.brand, dimensions: row.dimensions, finish: row.finish,
+          status: "Offen", source, sort_order: (Date.now() % 1e9) + i,
+        })));
+        if (error) throw new Error(error.message);
+      }
+      for (const row of plan.labourUpdates) {
+        const { error } = await supabase.from("labour_items").update({ hours: row.hours }).eq("id", row.id).eq("job_id", jobId);
+        if (error) throw new Error(error.message);
+      }
+      for (const row of plan.materialUpdates) {
+        const { error } = await supabase.from("material_requirements").update({ quantity: row.quantity, unit: row.unit }).eq("id", row.id).eq("job_id", jobId);
+        if (error) throw new Error(error.message);
+      }
+      if (plan.acceptedKeys.length) await markDecisions(plan.acceptedKeys, "uebernommen");
+      if (plan.dismissedKeys.length) await markDecisions(plan.dismissedKeys, "verworfen");
+      await Promise.all(["labour", "materials", "ai", "estimates", "estimate-lines"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
+      toast.success(wrote ? (mode === "estimate" ? "Grobkosten übernommen" : "Offerte übernommen") : "Abgewählte Vorschläge bleiben aussen vor.");
       onApplied?.();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Übernahme fehlgeschlagen");
@@ -144,14 +236,64 @@ export function EstimateSuggestions({
     }
   }
 
+  async function discard() {
+    if (!mayChange) return;
+    setBusy(true);
+    try {
+      await markDecisions(proposals.map((p) => p.key), "verworfen");
+      await qc.invalidateQueries({ queryKey: ["ai", jobId] });
+      toast.message("Vorschlag verworfen. Die Offerte kann selbst erstellt werden.");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Verwerfen fehlgeschlagen");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function adjust() {
+    if (!mayChange || !instruction.trim()) return;
+    setBusy(true);
+    try {
+      const revised = await revise({ data: { jobId, instruction: instruction.trim(), labour: draft.labour, material: draft.material } });
+      const next = revisedProposalOrKeep({ labour: draft.labour, material: draft.material }, revised);
+      if (!next.changed) {
+        toast.message(next.message ?? "Der Vorschlag bleibt unverändert.");
+        return;
+      }
+      const previousIds = (pending.data ?? [])
+        .filter((row) => (row.kind === "labour" || row.kind === "material") && !proposalClosed(positionKey(row.kind, text((row.payload as Payload | null)?.["beschreibung"])), "offerte", row.payload, decisions))
+        .map((row) => row.id);
+      const previousKeys = [...draft.labour.map((row) => positionKey("labour", row.description)), ...draft.material.map((row) => positionKey("material", row.description))];
+      const nextKeys = new Set([...next.draft.labour.map((row) => positionKey("labour", row.description)), ...next.draft.material.map((row) => positionKey("material", row.description))]);
+      const stand = new Date().toISOString();
+      const inserts = [
+        ...next.draft.labour.map((row) => ({ job_id: jobId, kind: "labour", state: "pending", payload: json({ beschreibung: row.description, stunden: row.hours, notiz: row.note, ziel: "offerte", stand }) })),
+        ...next.draft.material.map((row) => ({ job_id: jobId, kind: "material", state: "pending", payload: json({ beschreibung: row.description, menge: row.quantity, einheit: row.unit, notiz: row.note, kategorie: row.category, marke: row.brand, dimension: row.dimensions, ausfuehrung: row.finish, ziel: "offerte", stand }) })),
+      ];
+      const { error } = await supabase.from("ai_suggestions").insert(inserts);
+      if (error) throw new Error(error.message);
+      await markDecisions(previousKeys.filter((key) => !nextKeys.has(key)), "verworfen", previousIds);
+      setInstruction("");
+      setChoices({});
+      await qc.invalidateQueries({ queryKey: ["ai", jobId] });
+      toast.success("Vorschlag angepasst. Bitte prüfen und übernehmen.");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Anpassung fehlgeschlagen");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const questions = open.data ?? [];
-  if (!proposals.length && !questions.length && !customerRequest?.trim()) return null;
+  const visible = proposals.filter((p) => decisions[p.key] !== "uebernommen" && decisions[p.key] !== "verworfen");
+
+  if (!visible.length && !questions.length && !customerRequest?.trim()) return null;
 
   return (
     <section className="surface space-y-3 p-4">
       <div>
-        <h2 className="text-[15px] font-semibold">{mode === "estimate" ? "Vorschläge für die Grobkosten" : "Vorschläge aus Begehung und Grobkosten"}</h2>
-        <p className="text-xs text-muted-foreground">Bestehende Positionen bleiben. Neue Punkte und Änderungen werden erst nach Übernahme gespeichert. Richtpreise sind keine Einkaufs- oder Verkaufspreise.</p>
+        <h2 className="text-[15px] font-semibold">{mode === "estimate" ? "Vorschlag für die Grobkosten" : "Vorschlag für die Offerte"}</h2>
+        <p className="text-xs text-muted-foreground">Aus Begehung und Schätzung. Übernehmen, anpassen oder selbst erfassen. Preise entstehen erst mit der Produktwahl.</p>
       </div>
       {customerRequest?.trim() && <p className="text-sm"><span className="font-medium">Kundenwunsch: </span>{customerRequest.trim()}</p>}
       {questions.length > 0 && (
@@ -159,44 +301,51 @@ export function EstimateSuggestions({
           {questions.map((q) => <li key={q.text}>{q.text}</li>)}
         </ul>
       )}
-      {proposals.map((p) => {
+      {visible.map((p) => {
         const choice = choiceOf(p);
         const rubric = rubricByCode(p.rubric);
         return (
           <label key={p.key} className="flex items-start gap-3 rounded-lg border border-border px-3 py-2">
-            <input
-              type="checkbox"
-              className="mt-1"
-              disabled={!mayChange}
-              checked={choice.keep}
-              onChange={(e) => setChoices((cur) => ({ ...cur, [p.key]: { ...choice, keep: e.target.checked } }))}
-            />
+            <input type="checkbox" className="mt-1" disabled={!mayChange} checked={choice.keep}
+              onChange={(e) => setChoices((cur) => ({ ...cur, [p.key]: { ...choice, keep: e.target.checked } }))} />
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-medium">{p.description}</span>
-              <span className="block text-xs text-muted-foreground">
-                {rubric ? `${rubric.code} ${rubric.title}` : p.rubric}
-                {p.action === "change" ? " · Änderung, bestehende Angabe bleibt ohne Haken" : " · neu"}
-                {p.action === "change" && p.kind === "labour" ? ` · bisher ${p.currentHours ?? "–"} h` : ""}
-                {p.action === "change" && p.kind === "material" ? ` · bisher ${p.currentQuantity ?? "–"}` : ""}
-              </span>
+              <span className="block text-xs text-muted-foreground">{rubric ? `${rubric.code} ${rubric.title}` : p.rubric}{p.action === "change" ? " · bestehende Angabe bleibt, wenn nicht angehakt" : ""}</span>
               {p.kind === "labour" ? (
                 <Input aria-label={`Stunden ${p.description}`} className="mt-2 h-10 w-28" inputMode="decimal" disabled={!mayChange || !choice.keep}
                   value={choice.hours ?? ""} onChange={(e) => setChoices((cur) => ({ ...cur, [p.key]: { ...choice, hours: e.target.value === "" ? null : Number(e.target.value.replace(",", ".")) } }))} />
               ) : (
-                <Input aria-label={`Menge ${p.description}`} className="mt-2 h-10 w-28" inputMode="decimal" disabled={!mayChange || !choice.keep}
-                  value={choice.quantity ?? ""} onChange={(e) => setChoices((cur) => ({ ...cur, [p.key]: { ...choice, quantity: e.target.value === "" ? null : Number(e.target.value.replace(",", ".")) } }))} />
+                <span className="mt-1 block text-xs text-muted-foreground">{[p.quantity, p.unit, p.brand, p.dimensions, p.finish].filter(Boolean).join(" · ")}</span>
               )}
-              <span className="mt-1 block text-xs text-muted-foreground">{p.kind === "labour" ? "Geschätzte Stunden, Kalkulationsvorschlag" : `${p.unit ?? "Stk"} · Preis erst mit Produktwahl`}</span>
             </span>
           </label>
         );
       })}
-      {proposals.length > 0 && mayChange && (
+      {mode === "offer" && visible.length > 0 && mayChange && (
+        <div className="space-y-2">
+          <Textarea value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={3} placeholder="Vorschlag anpassen, z.B. Das WC bleibt bestehen. Leitungen anpassen, 2 Stunden." />
+          <div className="grid grid-cols-[auto_1fr] gap-2">
+            {dictation.supported && (
+              <button type="button" onClick={dictation.toggle} aria-label={dictation.active ? "Aufnahme stoppen" : "Anweisung sprechen"} className="flex h-12 w-12 items-center justify-center rounded-xl border border-border">
+                {dictation.active ? <MicOff className="h-5 w-5 text-primary" /> : <Mic className="h-5 w-5 text-primary" />}
+              </button>
+            )}
+            <button type="button" disabled={busy || !instruction.trim()} onClick={() => void adjust()} className="h-12 rounded-xl border border-border text-sm font-semibold text-primary disabled:opacity-50">Vorschlag anpassen</button>
+          </div>
+        </div>
+      )}
+      {visible.length > 0 && mayChange && (
         <button type="button" disabled={busy} onClick={() => void apply()} className="flex h-12 w-full items-center justify-center rounded-xl bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-60">
-          {busy ? "Übernimmt…" : "Ausgewählte übernehmen"}
+          {busy ? "Speichert…" : "Vorschlag übernehmen"}
         </button>
       )}
-      {proposals.length > 0 && !mayChange && <p className="text-sm text-muted-foreground">Die Offerte ist versendet oder bestätigt und wird nicht verändert.</p>}
+      {mode === "offer" && visible.length > 0 && mayChange && (
+        <button type="button" disabled={busy} onClick={() => void discard()} className="flex h-12 w-full items-center justify-center rounded-xl border border-border text-sm font-medium">
+          Verwerfen und selbst offerieren
+        </button>
+      )}
+      {visible.length > 0 && !mayChange && !loading && <p className="text-sm text-muted-foreground">Die Offerte ist versendet oder bestätigt und wird nicht verändert.</p>}
+      {loading && <p className="text-sm text-muted-foreground">Angaben werden geladen…</p>}
     </section>
   );
 }

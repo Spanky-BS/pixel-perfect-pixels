@@ -6,10 +6,17 @@ import {
   analysisMayDeleteExisting,
   buildProposals,
   estimateRows,
+  mergeMetaPayload,
   offerMayChange,
   planAcceptance,
+  positionKey,
+  proposalClosed,
+  revisedProposalOrKeep,
   sourcesFingerprint,
   sourcesUnchanged,
+  staleAnalysisIds,
+  suggestionOpenFor,
+  withoutSavedInserts,
 } from "./estimate-offer";
 import type { Labour } from "./app";
 
@@ -118,7 +125,12 @@ describe("Übergang Grobkosten zur Offerte", () => {
     expect(quotedLabour(rows)).toHaveLength(1);
     expect(extraLabour(rows)).toHaveLength(0);
     expect(isQuotedLabour(rows[0]!)).toBe(false);
-    expect(estimateRows(rows, true).map((r) => r.source)).toEqual(["estimate"]);
+    expect(estimateRows(rows, true, true).map((r) => r.source)).toEqual(["estimate"]);
+    const labourOnly = [{ source: "estimate" }, { source: "ai" }];
+    const offerMaterial = [{ source: "manual", description: "Offert-WC" }];
+    expect(estimateRows(offerMaterial, true, true)).toEqual([]);
+    expect(estimateRows(labourOnly, true, true).map((r) => r.source)).toEqual(["estimate"]);
+    expect(estimateRows([{ source: "manual" }], true, false).map((r) => r.source)).toEqual(["manual"]);
     const quote = computeQuote(rows, [{ description: "WC", quantity: 1, source: "estimate", unit: "Stk" } as never], 8.1, 0);
     expect(quote.hours).toBe(2);
     expect(quote.materialTotal).toBe(0);
@@ -137,5 +149,75 @@ describe("Übergang Grobkosten zur Offerte", () => {
     });
     expect(invoice.lines.map((l) => l.description)).toEqual(["Montage"]);
     expect(invoice.hours).toBe(2);
+  });
+
+  it("übernimmt den ganzen Vorschlag, lässt Abgewähltes weg und behält Materialangaben", () => {
+    const proposals = buildProposals({
+      labour: [
+        { description: "Leitungen anpassen", hours: 2, note: null },
+        { description: "WC demontieren", hours: 0.75, note: null },
+      ],
+      material: [{ description: "Mapress 22 mm", quantity: 6, unit: "m", note: "Steigzone", category: "Installation", brand: "Geberit", dimensions: "22 mm", finish: "blank" }],
+      existingLabour: [],
+      existingMaterial: [],
+    });
+    const choices = proposals.map((p) => ({ key: p.key, keep: p.description !== "WC demontieren", hours: p.hours, quantity: p.quantity }));
+    const plan = planAcceptance(proposals, choices, "offer");
+    expect(plan.labourInserts.map((r) => r.description)).toEqual(["Leitungen anpassen"]);
+    expect(plan.dismissedKeys).toContain(positionKey("labour", "WC demontieren"));
+    expect(plan.materialInserts[0]).toMatchObject({ brand: "Geberit", dimensions: "22 mm", finish: "blank", category: "Installation", notes: "Steigzone", quantity: 6, unit: "m" });
+    expect(JSON.stringify(plan.materialInserts)).not.toMatch(/sales_price|purchase/);
+  });
+
+  it("eine Anweisung kann mehrere Positionen ersetzen, eine unklare Anweisung nicht", () => {
+    const current = {
+      labour: [{ description: "WC demontieren", hours: 0.75, note: null }, { description: "WC montieren", hours: 2, note: null }],
+      material: [{ description: "Wand-WC", quantity: 1, unit: "Stk", note: null }],
+    };
+    const unclear = revisedProposalOrKeep(current, { unklar: true, labour: [], material: [] });
+    expect(unclear.changed).toBe(false);
+    expect(unclear.draft).toBe(current);
+    const revised = revisedProposalOrKeep(current, {
+      labour: [{ description: "Leitungen anpassen", hours: 2, note: null }],
+      material: [],
+    });
+    expect(revised.draft.labour).toEqual([{ description: "Leitungen anpassen", hours: 2, note: null }]);
+    expect(revised.draft.material).toEqual([]);
+  });
+
+  it("wiederholte Übernahme legt bereits gespeicherte Positionen nicht nochmals an", () => {
+    const proposals = buildProposals({
+      labour: [{ description: "Leitungen anpassen", hours: 2, note: null }],
+      material: [],
+      existingLabour: [],
+      existingMaterial: [],
+    });
+    const plan = planAcceptance(proposals, [{ key: proposals[0]!.key, keep: true, hours: 2 }], "offer");
+    const retry = withoutSavedInserts(plan, [{ description: "Leitungen anpassen" }], []);
+    expect(retry.labourInserts).toEqual([]);
+  });
+
+  it("verwirft den offenen Vorschlag, ohne gespeicherte Positionen anzufassen", () => {
+    expect(suggestionOpenFor({ entscheid_offerte: "verworfen" }, "offerte")).toBe(false);
+    expect(suggestionOpenFor({ entscheid_grobkosten: "uebernommen" }, "offerte")).toBe(true);
+    expect(analysisMayDeleteExisting()).toBe(false);
+  });
+
+  it("hält verworfene Vorschläge nach einer neuen Analyse geschlossen und lässt die Offertanpassung stehen", () => {
+    const key = positionKey("labour", "WC demontieren");
+    const meta = mergeMetaPayload({ fingerprint: "alt", grobkosten: { [key]: "uebernommen" } }, { fingerprint: "neu", offerte: { [key]: "verworfen" } });
+    expect(meta["fingerprint"]).toBe("neu");
+    expect(proposalClosed(key, "offerte", { beschreibung: "WC demontieren" }, { [key]: "verworfen" })).toBe(true);
+    expect(proposalClosed(key, "grobkosten", { beschreibung: "WC demontieren" }, { [key]: "uebernommen" })).toBe(true);
+    expect(staleAnalysisIds([
+      { id: "old", payload: { beschreibung: "WC demontieren" } },
+      { id: "rev", payload: { beschreibung: "Leitungen anpassen", ziel: "offerte" } },
+      { id: "new", payload: { beschreibung: "Leitung prüfen" } },
+    ], ["new"])).toEqual(["old"]);
+  });
+
+  it("eine manuelle Offerte braucht keinen KI-Vorschlag", () => {
+    expect(buildProposals({ labour: [], material: [], existingLabour: [], existingMaterial: [] })).toEqual([]);
+    expect(planAcceptance([], [], "offer").labourInserts).toEqual([]);
   });
 });
