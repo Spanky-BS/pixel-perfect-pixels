@@ -18,22 +18,22 @@ export const answerPrefix = (question: string) => `Antwort zu «${question}»: `
  */
 export function useAnalyzeAndApply(jobId: string) {
   const qc = useQueryClient();
-  const run = useServerFn(analyzeJob);
+  const runAnalysis = useServerFn(analyzeJob);
   const [busy, setBusy] = useState(false);
 
-  /** true = proposals ready, false = nothing new, null = failed */
-  async function analyze(): Promise<boolean | null> {
+  /** "ready" = proposals stored, "unchanged" = same Begehung as last time, "empty" = no captures, null = failed */
+  async function run(opts?: { quiet?: boolean }): Promise<"ready" | "unchanged" | "empty" | null> {
     setBusy(true);
     try {
-      const r = await run({ data: { jobId } });
+      const r = await runAnalysis({ data: { jobId } });
       if (r.nothingNew) {
         toast.message("Keine Aufnahmen der Begehung. Bestehende Angaben bleiben unverändert.");
-        return false;
+        return "empty";
       }
       if (r.unchanged) {
-        toast.message("Begehung unverändert – keine neue KI-Auswertung.");
+        if (!opts?.quiet) toast.message("Begehung unverändert – keine neue KI-Auswertung.");
         qc.invalidateQueries({ queryKey: ["ai", jobId] });
-        return false;
+        return "unchanged";
       }
       const { data: rows, error } = await supabase.from("ai_suggestions").select("*").eq("job_id", jobId).eq("state", "pending");
       if (error) throw new Error(error.message);
@@ -48,8 +48,8 @@ export function useAnalyzeAndApply(jobId: string) {
       }
       if (r.skippedDocuments?.length) toast.message(`Nicht automatisch ausgewertet: ${r.skippedDocuments.join(", ")}`);
       ["open", "ai"].forEach((k) => qc.invalidateQueries({ queryKey: [k, jobId] }));
-      toast.success("Vorschläge bereit – bitte prüfen und übernehmen");
-      return true;
+      if (!opts?.quiet) toast.success("Vorschläge bereit – bitte prüfen und übernehmen");
+      return "ready";
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Auswertung fehlgeschlagen");
       return null;
@@ -57,7 +57,12 @@ export function useAnalyzeAndApply(jobId: string) {
       setBusy(false);
     }
   }
-  return { analyze, busy };
+  /** true = proposals ready, false = nothing new, null = failed */
+  async function analyze(): Promise<boolean | null> {
+    const result = await run();
+    return result === null ? null : result === "ready";
+  }
+  return { analyze, run, busy };
 }
 
 export function OpenQuestions({ jobId }: { jobId: string }) {

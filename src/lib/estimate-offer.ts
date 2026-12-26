@@ -460,3 +460,44 @@ export function offerMayChange(input: { locked: boolean; quotationStatuses: stri
 export function analysisMayDeleteExisting(): false {
   return false;
 }
+
+export type AutoEstimatePlan = AcceptPlan & { labourDeletes: string[]; materialDeletes: string[]; skipped: string[] };
+
+/**
+ * One-click Grobkosten: the latest analysis becomes the Grobkosten working rows without a review step.
+ * Only `source = estimate` rows are written, changed or replaced, so offer positions stay untouched.
+ * Positions the owner decided by hand keep their decision, and an analysis without positions removes nothing.
+ * Work without hours is left out instead of getting an invented duration.
+ */
+export function planAutoEstimate(input: {
+  labour: AiLabourSuggestion[];
+  material: AiMaterialSuggestion[];
+  existingLabour: EstimateLabour[];
+  existingMaterial: EstimateMaterial[];
+  decisions: Record<string, string>;
+}): AutoEstimatePlan {
+  const ownLabour = input.existingLabour.filter((row) => row.source === ESTIMATE_SOURCE);
+  const ownMaterial = input.existingMaterial.filter((row) => row.source === ESTIMATE_SOURCE);
+  const decided = (key: string) => input.decisions[key] === "uebernommen" || input.decisions[key] === "verworfen";
+  const proposals = buildProposals({ labour: input.labour, material: input.material, existingLabour: ownLabour, existingMaterial: ownMaterial })
+    .filter((proposal) => !decided(proposal.key));
+  const skipped = proposals.filter((p) => p.kind === "labour" && p.hours == null).map((p) => p.description);
+  const usable = proposals.filter((p) => p.kind !== "labour" || p.hours != null);
+  const plan = planAcceptance(usable, usable.map((p) => ({ key: p.key, keep: true })), "estimate");
+
+  const current = new Set([
+    ...input.labour.filter((row) => row.description.trim()).map((row) => positionKey("labour", row.description)),
+    ...input.material.filter((row) => row.description.trim()).map((row) => positionKey("material", row.description)),
+  ]);
+  const replace = current.size > 0;
+  const stale = (kind: "labour" | "material", row: { id?: string; description: string }) => {
+    const key = positionKey(kind, row.description);
+    return !!row.id && !current.has(key) && input.decisions[key] !== "uebernommen";
+  };
+  return {
+    ...plan,
+    skipped,
+    labourDeletes: replace ? ownLabour.filter((row) => stale("labour", row)).map((row) => row.id!) : [],
+    materialDeletes: replace ? ownMaterial.filter((row) => !row.productId && stale("material", row)).map((row) => row.id!) : [],
+  };
+}

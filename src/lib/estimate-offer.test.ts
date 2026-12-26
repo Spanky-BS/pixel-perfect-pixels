@@ -9,6 +9,7 @@ import {
   mergeMetaPayload,
   offerMayChange,
   planAcceptance,
+  planAutoEstimate,
   planEstimateWrite,
   positionKey,
   proposalClosed,
@@ -298,5 +299,79 @@ describe("Übergang Grobkosten zur Offerte", () => {
       { section: "Arbeitsaufwand", amount: 260, existingId: "item-1" },
       { section: "Sanitärapparate", amount: 400, existingId: null },
     ]);
+  });
+});
+
+describe("Grobkosten mit einem Klick", () => {
+  const analysis = {
+    labour: [{ description: "Demontage WC", hours: 0.75, note: null }, { description: "Montage WC", hours: 2, note: null }],
+    material: [{ description: "Wand-WC", quantity: 1, unit: "Stk", note: null }],
+  };
+
+  it("übernimmt die ganze Auswertung ohne Auswahl oder Bestätigung einzelner Positionen", () => {
+    const plan = planAutoEstimate({ ...analysis, existingLabour: [], existingMaterial: [], decisions: {} });
+    expect(plan.error).toBeNull();
+    expect(plan.labourInserts.map((row) => [row.description, row.hours])).toEqual([["Demontage WC", 0.75], ["Montage WC", 2]]);
+    expect(plan.materialInserts.map((row) => row.description)).toEqual(["Wand-WC"]);
+    expect(plan.labourDeletes).toEqual([]);
+  });
+
+  it("legt bei wiederholter Auswertung nichts doppelt an und ersetzt umformulierte Positionen", () => {
+    const plan = planAutoEstimate({
+      labour: [{ description: "Demontage WC", hours: 0.75, note: null }, { description: "WC montieren und anschliessen", hours: 2.5, note: null }],
+      material: analysis.material,
+      existingLabour: [
+        { id: "l1", description: "Demontage WC", hours: 0.75, source: "estimate" },
+        { id: "l2", description: "Montage WC", hours: 2, source: "estimate" },
+      ],
+      existingMaterial: [{ id: "m1", description: "Wand-WC", quantity: 1, unit: "Stk", source: "estimate" }],
+      decisions: {},
+    });
+    expect(plan.labourInserts.map((row) => row.description)).toEqual(["WC montieren und anschliessen"]);
+    expect(plan.materialInserts).toEqual([]);
+    expect(plan.labourDeletes).toEqual(["l2"]);
+    expect(plan.materialDeletes).toEqual([]);
+  });
+
+  it("überschreibt manuelle Korrekturen nicht und holt Verworfenes nicht zurück", () => {
+    const plan = planAutoEstimate({
+      ...analysis,
+      existingLabour: [{ id: "l1", description: "Demontage WC", hours: 3, source: "estimate" }, { id: "l9", description: "Eigene Zusatzarbeit", hours: 1, source: "estimate" }],
+      existingMaterial: [],
+      decisions: { [positionKey("labour", "Demontage WC")]: "uebernommen", [positionKey("labour", "Eigene Zusatzarbeit")]: "uebernommen", [positionKey("material", "Wand-WC")]: "verworfen" },
+    });
+    expect(plan.labourUpdates).toEqual([]);
+    expect(plan.labourDeletes).toEqual([]);
+    expect(plan.materialInserts).toEqual([]);
+    expect(plan.labourInserts.map((row) => row.description)).toEqual(["Montage WC"]);
+  });
+
+  it("legt keine Offertpositionen an und fasst bestehende nicht an", () => {
+    const plan = planAutoEstimate({
+      ...analysis,
+      existingLabour: [{ id: "o1", description: "Demontage WC", hours: 5, source: "manual" }, { id: "o2", description: "Alte Offertarbeit", hours: 4, source: "ai" }],
+      existingMaterial: [{ id: "o3", description: "Altes Offertmaterial", quantity: 2, unit: "Stk", source: "manual" }],
+      decisions: {},
+    });
+    expect(plan.labourUpdates).toEqual([]);
+    expect(plan.labourDeletes).toEqual([]);
+    expect(plan.materialDeletes).toEqual([]);
+    expect(plan.labourInserts.map((row) => row.description)).toEqual(["Demontage WC", "Montage WC"]);
+  });
+
+  it("löscht nichts, wenn die Auswertung keine Positionen liefert", () => {
+    const plan = planAutoEstimate({
+      labour: [], material: [],
+      existingLabour: [{ id: "l1", description: "Demontage WC", hours: 0.75, source: "estimate" }],
+      existingMaterial: [{ id: "m1", description: "Wand-WC", quantity: 1, unit: "Stk", source: "estimate" }],
+      decisions: {},
+    });
+    expect([plan.labourDeletes, plan.materialDeletes, plan.labourInserts, plan.materialInserts]).toEqual([[], [], [], []]);
+  });
+
+  it("erfindet keine Stunden: Arbeit ohne Stundenangabe wird nicht eingerechnet", () => {
+    const plan = planAutoEstimate({ labour: [{ description: "Leitung prüfen", hours: null, note: null }], material: [], existingLabour: [], existingMaterial: [], decisions: {} });
+    expect(plan.labourInserts).toEqual([]);
+    expect(plan.skipped).toEqual(["Leitung prüfen"]);
   });
 });

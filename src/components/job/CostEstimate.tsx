@@ -4,11 +4,12 @@ import { toast } from "sonner";
 import { ArrowRight, ChevronDown, Minus, Plus, RefreshCw, Sparkles, Trash2, FileCheck2, XCircle } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
-import { settingsQuery } from "@/lib/queries";
+import { categoriesQuery, settingsQuery } from "@/lib/queries";
+import { settingsHourlyRate } from "@/lib/money";
 import { ESTIMATE_DISCLAIMER, ESTIMATE_SECTIONS, formatCHF, roundTo } from "@/lib/app";
 import { breakdownFromGuide, estimateFromGuide, type GuideLine, type GuideMaterial, type GuideLabour } from "@/lib/price-guide";
 import { useAnalyzeAndApply } from "@/components/job/AiAnalysis";
-import { EstimateSuggestions } from "@/components/job/EstimateSuggestions";
+import { applyAnalysisToEstimate } from "@/lib/estimate-apply";
 import { estimateRows, hasSeparatedEstimate, planEstimateWrite } from "@/lib/estimate-offer";
 import { JobHints } from "@/components/job/JobHints";
 import { useLabour } from "@/components/job/LabourList";
@@ -46,6 +47,7 @@ async function hasCaptures(jobId: string) {
 export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, questions }: { jobId: string; onWantsOffer: () => void; onSkipEstimate: () => void; onDeclined: () => void; questions?: React.ReactNode }) {
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
+  const cats = useQuery(categoriesQuery());
   const ai = useAnalyzeAndApply(jobId);
   const snapshot = useEstimateSnapshot(jobId);
   const [reviewRun, setReviewRun] = useState(0);
@@ -98,14 +100,27 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
     refresh();
   }
 
+  /** One click: analyse in the background, take the result as Grobkosten and show the estimate. */
   async function analyzeAndCalc() {
-    const ok = await ai.analyze();
-    if (ok === null) return; // AI failed: keep the current estimate untouched
-    setReviewRun((n) => n + 1);
+    if (!settings.data || !cats.data) return void toast.message("Einstellungen werden noch geladen.");
+    const result = await ai.run({ quiet: true });
+    if (result === null || result === "empty") return; // failed or no captures: keep everything untouched
+    setApplying(true);
+    try {
+      const applied = await applyAnalysisToEstimate(jobId, { hourlyRate: settingsHourlyRate(settings.data), categories: cats.data });
+      await Promise.all(["labour", "materials", "ai"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
+      await writeEstimate();
+      toast.success("Grobkosten berechnet");
+      if (applied.skipped.length) toast.message(`Ohne Stundenangabe nicht eingerechnet: ${applied.skipped.join(", ")}`);
+      setReviewRun((n) => n + 1);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Fehler");
+    } finally {
+      setApplying(false);
+    }
   }
-  async function calcAfterAccept() {
-    try { await writeEstimate(); toast.success("Grobkosten berechnet"); setReviewRun((n) => n + 1); } catch (e) { toast.error(e instanceof Error ? e.message : "Fehler"); }
-  }
+  const [applying, setApplying] = useState(false);
+  const working = ai.busy || applying;
   const [updating, setUpdating] = useState(false);
   const [tolDraft, setTolDraft] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
@@ -121,6 +136,18 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
     } catch (e) { toast.error(e instanceof Error ? e.message : "Fehler"); } finally { setUpdating(false); }
   }
 
+  // Open questions stay compact and below the numbers; they never block the estimate.
+  const openCount = snapshot?.openQuestions ?? 0;
+  const questionBlock = openCount > 0 ? (
+    <details className="rounded-xl border border-border bg-card">
+      <summary className="flex min-h-12 cursor-pointer items-center justify-between gap-3 px-4 text-sm font-medium text-muted-foreground">
+        <span>{openCount} offene {openCount === 1 ? "Frage" : "Fragen"} · optional</span>
+        <span className="text-xs font-normal">Schätzung gilt auch ohne Antwort</span>
+      </summary>
+      <div className="p-2 pt-0">{questions}</div>
+    </details>
+  ) : questions;
+
   if (!cur) {
     return (
       <div className="space-y-4">
@@ -130,8 +157,8 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
             <h2 className="text-lg font-semibold">Grobkosten erstellen</h2>
             <p className="mt-1 text-sm text-muted-foreground">Die KI wertet Fotos, Sprach- und Textnotizen der Begehung aus und rechnet mit Schweizer Richtpreisen.</p>
           </div>
-          <button onClick={analyzeAndCalc} disabled={ai.busy} className="flex h-13 w-full items-center justify-center gap-2 rounded-xl bg-primary text-base font-semibold text-primary-foreground disabled:opacity-60" style={{ boxShadow: "var(--shadow-primary)" }}>
-            <Sparkles className="h-5 w-5" /> {ai.busy ? "KI wertet Begehung aus…" : "Mit KI analysieren"}
+          <button onClick={analyzeAndCalc} disabled={working} className="flex h-13 w-full items-center justify-center gap-2 rounded-xl bg-primary text-base font-semibold text-primary-foreground disabled:opacity-60" style={{ boxShadow: "var(--shadow-primary)" }}>
+            <Sparkles className="h-5 w-5" /> {working ? "KI wertet Begehung aus…" : "Mit KI analysieren"}
           </button>
           <div className="border-t border-border pt-3">
             <button type="button" onClick={onSkipEstimate} className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-border bg-card text-[15px] font-semibold text-primary active:bg-muted">
@@ -140,8 +167,7 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
             <p className="mt-2 text-xs text-muted-foreground">Direkt zur Offerte – ohne KI-Analyse und ohne Kundenbestätigung.</p>
           </div>
         </section>
-        <EstimateSuggestions jobId={jobId} mode="estimate" onApplied={() => void calcAfterAccept()} />
-        {questions}
+        {questionBlock}
       </div>
     );
   }
@@ -192,19 +218,15 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
       </section>
 
       <div className="grid grid-cols-2 gap-2">
-        <button onClick={update} disabled={updating || ai.busy} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
+        <button onClick={update} disabled={updating || working} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
           <RefreshCw className={`h-4 w-4 text-primary ${updating ? "animate-spin" : ""}`} /> Aktualisieren
         </button>
-        <button onClick={analyzeAndCalc} disabled={ai.busy || updating} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
-          <Sparkles className={`h-4 w-4 text-primary ${ai.busy ? "animate-pulse" : ""}`} /> {ai.busy ? "KI arbeitet…" : "Neu mit KI"}
+        <button onClick={analyzeAndCalc} disabled={working || updating} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
+          <Sparkles className={`h-4 w-4 text-primary ${working ? "animate-pulse" : ""}`} /> {working ? "KI arbeitet…" : "Neu mit KI"}
         </button>
       </div>
 
       <JobHints jobId={jobId} stage="grobkosten" snapshot={snapshot} runSignal={reviewRun} />
-
-      <EstimateSuggestions jobId={jobId} mode="estimate" onApplied={() => void calcAfterAccept()} />
-
-      {questions}
 
       <section className="space-y-2">
         <h2 className="section-title px-1">Rubriken · antippen für Details</h2>
@@ -229,6 +251,8 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
         </div>
         <p className="px-1 text-xs leading-relaxed text-muted-foreground">{ESTIMATE_DISCLAIMER}</p>
       </section>
+
+      {questionBlock}
 
       <section data-workflow-target="estimate-decision" tabIndex={-1} className="surface space-y-3 p-4">
         <div>

@@ -1,3 +1,9 @@
+# Grobkosten vereinfachen (Nachbesserung Auftrag 07)
+
+- [x] Ein Klick auf «Mit KI analysieren» erzeugt direkt die kompakte Grobkostenschätzung, ohne Prüfung einzelner Positionen
+- [x] Offene Fragen kompakt und nachrangig; Schutzmechanismen und Trennung zur Offerte bleiben
+- [x] Berechnung, Synchronisierung und Regressionstests prüfen
+
 # Optionale Grobkosten & Rubrikdarstellung
 
 - [x] Direkter Wechsel von Grobkosten zur Offerte ohne KI-Analyse oder Kundenbestätigung
