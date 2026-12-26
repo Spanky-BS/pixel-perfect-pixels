@@ -14,7 +14,7 @@ import { useLabour } from "@/components/job/LabourList";
 import { useMaterials } from "@/components/job/MaterialList";
 import { useTimeEntries } from "@/components/job/Ausfuehrung";
 import { offerNumber } from "@/components/job/Offerte";
-import { settingsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, invalidateJobDocuments, settingsQuery } from "@/lib/queries";
 import { COMPANY } from "@/lib/company";
 import { PROJECT_STEPS, address, customerName, defaultTechnician, formatCHF, normalizeStatus, type Customer, type Job } from "@/lib/app";
 import { computeQuote } from "@/lib/project-quote";
@@ -28,6 +28,7 @@ import {
   nextInvoiceNumber, qrBillData, round2, sumLines, todayISO, type InvoiceLine,
 } from "@/lib/customer-invoice";
 import { documentRateBlockReason, settingsHourlyRate } from "@/lib/money";
+import { customerAddressText, invoiceRecipientAddress } from "@/lib/job-party";
 import type { Database } from "@/integrations/supabase/types";
 
 type Invoice = Database["public"]["Tables"]["customer_invoices"]["Row"];
@@ -39,14 +40,7 @@ export function invoiceDraft(input: Pick<Invoice, "job_id" | "title" | "lines" |
 }
 
 export function useCustomerInvoices(jobId: string) {
-  return useQuery({
-    queryKey: ["customer_invoices", jobId],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("customer_invoices").select("*").eq("job_id", jobId).order("created_at");
-      if (error) throw error;
-      return data as Invoice[];
-    },
-  });
+  return useQuery(customerInvoicesQuery(jobId));
 }
 
 async function newNumber() {
@@ -88,8 +82,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const offerNet = round2(quote.subtotal);
   const changes = round2(preview.net - offerNet - actual.extraNet);
   const refresh = () => {
-    qc.invalidateQueries({ queryKey: ["customer_invoices", jobId] });
-    qc.invalidateQueries({ queryKey: ["job", jobId] });
+    void invalidateJobDocuments(qc, jobId);
   };
 
   async function moveToRechnung() {
@@ -130,6 +123,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         kind: "schluss",
         number: await newNumber(),
         ...cond,
+        billing_address: cond.billing_address || customerAddressText(job.customers) || null,
         title: job.title,
         rubric_texts: amounts.rubric_texts,
         lines: actual.lines,
@@ -259,11 +253,6 @@ function SumRow({ label, hint, value }: { label: string; hint?: string | undefin
 
 type Conditions = { invoice_date: string; due_date: string; billing_address: string | null; terms_text: string | null };
 
-function customerAddressText(c: Partial<Customer> | null | undefined) {
-  if (!c) return "";
-  return [c.company_name, [c.first_name, c.last_name].filter(Boolean).join(" "), c.street, [c.zip, c.city].filter(Boolean).join(" ")].filter(Boolean).join("\n");
-}
-
 function daysBetween(a: string, b: string) {
   return Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
 }
@@ -283,8 +272,10 @@ function ConditionsSheet({ open, onClose, job, invoice, defaultDays, busy, onSav
     if (open) {
       setDate(invoice?.invoice_date ?? todayISO());
       setDays(String(invoice ? daysBetween(invoice.invoice_date, invoice.due_date) : defaultDays));
-      setOther(!!invoice?.billing_address);
-      setAddr(invoice?.billing_address ?? customerAddressText(job.customers));
+      const recipient = customerAddressText(job.customers);
+      const stored = invoice?.billing_address?.trim() ?? "";
+      setOther(!!stored && stored !== recipient);
+      setAddr(stored || recipient);
       setTerms(invoice?.terms_text ?? "");
     }
   }
@@ -322,10 +313,10 @@ function ConditionsSheet({ open, onClose, job, invoice, defaultDays, busy, onSav
           <Field label="Bemerkung / Konditionen (optional)">
             <Textarea className="min-h-20 text-base" value={terms} onChange={(e) => setTerms(e.target.value)} placeholder="z.B. Zahlbar netto ohne Abzug. Bei Zahlung innert 10 Tagen 2% Skonto." />
           </Field>
-          {date && <InvoiceRow inv={{ ...(invoice ?? draft), invoice_date: date, due_date: addDays(date, d), billing_address: other && addr.trim() ? addr.trim() : null, terms_text: terms.trim() || null }} job={job} onChange={() => {}} draft />}
+          {date && <InvoiceRow inv={{ ...(invoice ?? draft), invoice_date: date, due_date: addDays(date, d), billing_address: other && addr.trim() ? addr.trim() : invoiceRecipientAddress(invoice?.billing_address, job.customers) || null, terms_text: terms.trim() || null }} job={job} onChange={() => {}} draft />}
           <button
             disabled={busy || !date}
-            onClick={() => onSave({ invoice_date: date, due_date: addDays(date, d), billing_address: other && addr.trim() ? addr.trim() : null, terms_text: terms.trim() || null })}
+            onClick={() => onSave({ invoice_date: date, due_date: addDays(date, d), billing_address: other && addr.trim() ? addr.trim() : (invoice?.billing_address?.trim() || customerAddressText(job.customers) || null), terms_text: terms.trim() || null })}
             className="flex h-12 w-full items-center justify-center rounded-xl bg-primary text-[15px] font-semibold text-primary-foreground disabled:opacity-50"
           >
             {invoice ? "Speichern" : "Schlussrechnung erstellen"}
@@ -360,6 +351,7 @@ function AkontoSheet({ open, onClose, job, count, onCreated }: { open: boolean; 
       const { error } = await supabase.from("customer_invoices").insert({
         job_id: job.id, kind: "akonto", number: await newNumber(), invoice_date: date, due_date: addDays(date, days),
         title: `Akontozahlung ${nr} – ${job.title}`, lines: [line], net: t.net, vat_rate: vatRate, vat: t.vat, total: t.total, amount_due: t.total,
+        billing_address: customerAddressText(job.customers) || null,
       });
       if (error) return toast.error(error.message);
       toast.success("Akontorechnung erstellt");
@@ -464,7 +456,8 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
   const akontoLines = lines.filter((l) => l.kind === "akonto");
   const rabatt = sumLines(lines.filter((l) => l.kind === "rabatt"));
   const texts = (inv.rubric_texts ?? {}) as Record<string, string>;
-  const custLines = inv.billing_address ? inv.billing_address.split("\n") : c ? [c.company_name, [c.first_name, c.last_name].filter(Boolean).join(" "), c.street, [c.zip, c.city].filter(Boolean).join(" ")].filter(Boolean) : ["–"];
+  const recipient = invoiceRecipientAddress(inv.billing_address, c);
+  const custLines = recipient ? recipient.split("\n") : ["–"];
   const payDaysInv = daysBetween(inv.invoice_date, inv.due_date);
   const label = INVOICE_KIND_LABEL[inv.kind as "akonto" | "schluss"];
 

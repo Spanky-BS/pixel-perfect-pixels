@@ -19,7 +19,11 @@ vi.mock("@tanstack/react-query", () => ({
   ),
   useQueryClient: () => ({ invalidateQueries: db.invalidate }),
 }));
-vi.mock("@/lib/queries", () => ({ settingsQuery: () => ({ queryKey: ["settings"] }) }));
+vi.mock("@/lib/queries", () => ({
+  settingsQuery: () => ({ queryKey: ["settings"] }),
+  quotationsQuery: (jobId: string) => ({ queryKey: ["quotations", jobId] }),
+  invalidateJobDocuments: vi.fn(),
+}));
 vi.mock("@/components/job/LabourList", () => ({ useLabour: () => ({ data: [], isLoading: false }) }));
 vi.mock("@/components/job/MaterialList", () => ({ useMaterials: () => ({ data: [] }) }));
 vi.mock("@/components/job/OfferRubrics", () => ({ OfferRubrics: () => null, ExclusionsSection: () => null }));

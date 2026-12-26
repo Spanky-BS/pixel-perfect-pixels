@@ -8,11 +8,12 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Field } from "@/components/CustomerForm";
+import { CustomerPicker, Field } from "@/components/CustomerForm";
+import { nextSiteOnCustomerChange, partyChangeBlockReason, siteFromCustomer, siteFromParts } from "@/lib/job-party";
 import { DocumentList, NotesList, PhotoAssignSheet, PhotoGallery, SourceFilesSheet, classifyUpload, useCaptureSheets, useDocumentUpload, useFileInputs, usePhotoUpload } from "@/components/job/CaptureSection";
 import { MaterialEditor, MaterialList, useMaterials } from "@/components/job/MaterialList";
 import { LabourEditor, LabourList, useLabour } from "@/components/job/LabourList";
-import { settingsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, customersQuery, invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
 import { StatusStepper } from "@/components/job/StatusStepper";
 import { ProjectWorkflowGuide } from "@/components/job/ProjectWorkflowGuide";
 import { OpenQuestions } from "@/components/job/AiAnalysis";
@@ -257,6 +258,7 @@ function JobPage() {
               total: totals.total,
             });
             if (qErr) { toast.error(qErr.message); return; }
+            await invalidateJobDocuments(qc, id);
             await setStatus("Ausführung");
             setSelectedWorkflowStep("Ausführung");
             toast.success("Offerte bestätigt – Ausführung");
@@ -283,6 +285,10 @@ function JobPage() {
           onDeclined={() => { setCancelReason("Kunde hat nach Grobkosten abgesagt"); setCancelOpen(true); }}
           onDeclinedOffer={() => { setCancelReason("Offerte abgelehnt"); setCancelOpen(true); }}
         />
+      )}
+
+      {!service && (
+        <JobDetails job={j} onDeleted={() => navigate({ to: "/baustellen" })} />
       )}
 
       {service && (
@@ -438,7 +444,6 @@ function ProjectStepContent({
             {job.cancelled_at && <Row label="Abgesagt" value={formatDate(job.cancelled_at, true)} />}
           </section>
           {isActiveJob(job) && <CompletionChecklist jobId={jobId} onComplete={onComplete} />}
-          <JobDetails job={job} onDeleted={onDeleted} />
         </div>
       );
     default:
@@ -527,15 +532,38 @@ function CaptureSummary({ jobId }: { jobId: string }) {
   return <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">Noch nichts erfasst. Starte mit Sprache, Foto oder Text.</p>;
 }
 
-function JobDetails({ job, onDeleted }: { job: { id: string; title: string; street: string | null; zip: string | null; city: string | null; notes: string | null; internal_notes: string | null }; onDeleted: () => void }) {
+export function JobDetails({ job, onDeleted }: { job: { id: string; title: string; street: string | null; zip: string | null; city: string | null; notes: string | null; internal_notes: string | null; customer_id: string | null; status: string; job_type: string; report_number?: string | null }; onDeleted: () => void }) {
   const qc = useQueryClient();
+  const customers = useQuery(customersQuery());
+  const invoices = useQuery(customerInvoicesQuery(job.id));
+  const quotations = useQuery(quotationsQuery(job.id));
+  const lockReason = partyChangeBlockReason({ jobType: job.job_type, status: job.status, reportNumber: job.report_number ?? null, invoices: invoices.data, quotations: quotations.data });
+  const [customerId, setCustomerId] = useState(job.customer_id ?? "");
   const [d, setD] = useState({ title: job.title, street: job.street ?? "", zip: job.zip ?? "", city: job.city ?? "", notes: job.notes ?? "", internal_notes: job.internal_notes ?? "" });
+  function pickCustomer(id: string) {
+    if (lockReason) return toast.error(lockReason);
+    const previous = customers.data?.find((c) => c.id === customerId) ?? null;
+    const next = customers.data?.find((c) => c.id === id) ?? null;
+    const site = siteFromParts(d);
+    const decision = nextSiteOnCustomerChange({ site, previousCustomer: previous, nextCustomer: next });
+    if (decision.needsConfirm && !confirm("Der Einsatzort weicht von der Kundenadresse ab. Durch die Adresse des neuen Kunden ersetzen?")) {
+      setCustomerId(id);
+      return;
+    }
+    setCustomerId(id);
+    const adopted = decision.needsConfirm ? siteFromCustomer(next) : decision.site;
+    setD({ ...d, street: adopted.street, zip: adopted.zip, city: adopted.city });
+  }
   async function save() {
-    const { error } = await supabase.from("jobs").update(d).eq("id", job.id);
+    const siteChanged = d.street !== (job.street ?? "") || d.zip !== (job.zip ?? "") || d.city !== (job.city ?? "");
+    const customerChanged = (customerId || null) !== job.customer_id;
+    if ((siteChanged || customerChanged) && (invoices.isLoading || quotations.isLoading)) return toast.error("Belegstatus wird noch geladen. Bitte danach speichern.");
+    if ((siteChanged || customerChanged) && (invoices.isError || quotations.isError)) return toast.error("Belegstatus konnte nicht geprüft werden.");
+    if ((siteChanged || customerChanged) && lockReason) return toast.error(lockReason);
+    const { error } = await supabase.from("jobs").update({ ...d, customer_id: customerId || null }).eq("id", job.id);
     if (error) return toast.error(error.message);
     toast.success("Gespeichert");
-    qc.invalidateQueries({ queryKey: ["job", job.id] });
-    qc.invalidateQueries({ queryKey: ["jobs"] });
+    await invalidateJobDocuments(qc, job.id);
   }
   async function remove() {
     if (!confirm("Auftrag inkl. aller Fotos, Notizen und Positionen löschen?")) return;
@@ -546,10 +574,14 @@ function JobDetails({ job, onDeleted }: { job: { id: string; title: string; stre
   return (
     <div className="space-y-3 rounded-xl border bg-card p-4">
       <Field label="Projekttitel"><Input className="h-12 text-base" value={d.title} onChange={(e) => setD({ ...d, title: e.target.value })} /></Field>
-      <Field label="Strasse"><Input className="h-12 text-base" value={d.street} onChange={(e) => setD({ ...d, street: e.target.value })} /></Field>
+      <Field label="Kunde">
+        <CustomerPicker customers={customers.data ?? []} value={customerId} onChange={pickCustomer} emptyLabel="Ohne Kunde" disabled={!!lockReason} />
+      </Field>
+      {lockReason && <p className="text-sm text-muted-foreground">{lockReason}</p>}
+      <Field label="Strasse (Einsatzort)"><Input className="h-12 text-base" value={d.street} disabled={!!lockReason} onChange={(e) => setD({ ...d, street: e.target.value })} /></Field>
       <div className="grid grid-cols-[6rem_1fr] gap-3">
-        <Field label="PLZ"><Input className="h-12 text-base" value={d.zip} onChange={(e) => setD({ ...d, zip: e.target.value })} /></Field>
-        <Field label="Ort"><Input className="h-12 text-base" value={d.city} onChange={(e) => setD({ ...d, city: e.target.value })} /></Field>
+        <Field label="PLZ"><Input className="h-12 text-base" value={d.zip} disabled={!!lockReason} onChange={(e) => setD({ ...d, zip: e.target.value })} /></Field>
+        <Field label="Ort"><Input className="h-12 text-base" value={d.city} disabled={!!lockReason} onChange={(e) => setD({ ...d, city: e.target.value })} /></Field>
       </div>
       <Field label="Notizen"><Textarea className="min-h-24 text-base" value={d.notes} onChange={(e) => setD({ ...d, notes: e.target.value })} /></Field>
       <Field label="Interne Notizen"><Textarea className="min-h-20 text-base" value={d.internal_notes} onChange={(e) => setD({ ...d, internal_notes: e.target.value })} /></Field>

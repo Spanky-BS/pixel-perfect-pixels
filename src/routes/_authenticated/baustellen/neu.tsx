@@ -1,16 +1,16 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { HardHat, Wrench } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { PageHeader } from "@/components/Brand";
-import { CustomerFields, Field, useCustomerDraft } from "@/components/CustomerForm";
-import { customersQuery } from "@/lib/queries";
-import { customerName } from "@/lib/app";
+import { CustomerFields, CustomerPicker, Field, useCustomerDraft } from "@/components/CustomerForm";
+import { customersQuery, invalidateJobDocuments } from "@/lib/queries";
+import { nextSiteOnCustomerChange, siteForSave, siteFromCustomer, siteFromParts } from "@/lib/job-party";
 
 export const Route = createFileRoute("/_authenticated/baustellen/neu")({
   validateSearch: (s: Record<string, unknown>): { kunde?: string; typ?: "project" | "service" } => ({
@@ -42,16 +42,37 @@ function NewJob() {
   const [city, setCity] = useState("");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
+  const prefilledFromCustomer = useRef(false);
+  const site = siteFromParts({ street, zip, city });
+
+  function applySite(next: { street: string; zip: string; city: string }) {
+    setStreet(next.street);
+    setZip(next.zip);
+    setCity(next.city);
+  }
 
   function pickCustomer(id: string) {
-    setCustomerId(id);
-    const c = customers.data?.find((x) => x.id === id);
-    if (c && !street && !city) {
-      setStreet(c.street ?? "");
-      setZip(c.zip ?? "");
-      setCity(c.city ?? "");
+    const previous = customers.data?.find((x) => x.id === customerId) ?? null;
+    const next = customers.data?.find((x) => x.id === id) ?? null;
+    const decision = nextSiteOnCustomerChange({ site, previousCustomer: previous, nextCustomer: next });
+    if (decision.needsConfirm && !confirm("Der Einsatzort weicht von der Kundenadresse ab. Durch die Adresse des neuen Kunden ersetzen?")) {
+      setCustomerId(id);
+      return;
     }
+    setCustomerId(id);
+    applySite(decision.needsConfirm ? siteFromCustomer(next) : decision.site);
   }
+
+  useEffect(() => {
+    if (prefilledFromCustomer.current || !kunde || !customers.data) return;
+    const selected = customers.data.find((c) => c.id === kunde);
+    if (!selected) return;
+    prefilledFromCustomer.current = true;
+    setCustomerId(kunde);
+    setStreet((current) => current || selected.street || "");
+    setZip((current) => current || selected.zip || "");
+    setCity((current) => current || selected.city || "");
+  }, [kunde, customers.data]);
 
   if (!typ) return <TypeChooser kunde={kunde} />;
   const service = typ === "service";
@@ -62,19 +83,22 @@ function NewJob() {
     setBusy(true);
     try {
       let cid: string | null = mode === "existing" ? customerId || null : null;
+      let customerAddress: { street?: string | null; zip?: string | null; city?: string | null } | null = customers.data?.find((c) => c.id === cid) ?? null;
       if (mode === "new") {
         const { data, error } = await supabase.from("customers").insert(draft).select("id").single();
         if (error) throw error;
         cid = data.id;
+        customerAddress = draft;
       }
+      const savedSite = siteForSave(site, mode === "none" ? null : customerAddress);
       const { data, error } = await supabase
         .from("jobs")
         .insert({
           title: title.trim(),
           customer_id: cid,
-          street: street || (mode === "new" ? draft.street : null),
-          zip: zip || (mode === "new" ? draft.zip : null),
-          city: city || (mode === "new" ? draft.city : null),
+          street: savedSite.street || null,
+          zip: savedSite.zip || null,
+          city: savedSite.city || null,
           job_type: service ? "service" : "project",
           ...(service ? { problem_description: notes } : { notes }),
           status: service ? "Offen" : "Begehung",
@@ -82,7 +106,7 @@ function NewJob() {
         .select("id")
         .single();
       if (error) throw error;
-      qc.invalidateQueries({ queryKey: ["jobs"] });
+      await invalidateJobDocuments(qc, data.id);
       qc.invalidateQueries({ queryKey: ["customers"] });
       navigate({ to: "/baustellen/$id", params: { id: data.id }, replace: true });
     } catch (e) {
@@ -107,16 +131,7 @@ function NewJob() {
         {mode === "none" ? (
           <p className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">Auftrag wird ohne Kunde angelegt. Kunde kann später zugeordnet werden.</p>
         ) : mode === "existing" ? (
-          <select
-            value={customerId}
-            onChange={(e) => pickCustomer(e.target.value)}
-            className="h-12 w-full rounded-md border border-input bg-card px-3 text-base"
-          >
-            <option value="">Kunde wählen…</option>
-            {customers.data?.map((c) => (
-              <option key={c.id} value={c.id}>{customerName(c)}{c.city ? ` – ${c.city}` : ""}</option>
-            ))}
-          </select>
+          <CustomerPicker customers={customers.data ?? []} value={customerId} onChange={pickCustomer} />
         ) : (
           <CustomerFields value={draft} onChange={setDraft} />
         )}
