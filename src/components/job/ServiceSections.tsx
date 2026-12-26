@@ -12,7 +12,7 @@ import { settingsQuery, productsQuery } from "@/lib/queries";
 import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, UNITS, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
 import { cropCanvasInk } from "@/lib/signature";
 import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, missingServiceExtras, serviceExtraLabel } from "@/lib/service-billing";
-import { classifyHourlyRate, hoursError, hourlyRateError, isBillableQuantity, lineAmount, quantityError, settingsHourlyRate, sumAmounts } from "@/lib/money";
+import { classifyHourlyRate, hoursError, hourlyRateError, isBillablePrice, isBillableQuantity, lineAmount, priceError, quantityError, settingsHourlyRate, sumAmounts } from "@/lib/money";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { Row } from "./Kalkulation";
 import { SupplierSearch } from "./SupplierSearch";
@@ -52,8 +52,8 @@ export function useServiceTotals(jobId: string) {
     const rate = classifyHourlyRate(r["hourly_rate"]);
     return rate.rate == null ? [] : [lineAmount(Number(r["hours"]) || 0, rate.rate)];
   }));
-  const material = sumAmounts((mat.data ?? []).flatMap((r) => isBillableQuantity(r["quantity"] ?? 0) ? [lineAmount(Number(r["quantity"]) || 0, Number(r["sales_price"]) || 0)] : []));
-  const extras = sumAmounts((ext.data ?? []).filter((r) => !isVehicleExtra(r)).flatMap((r) => isBillableQuantity(r["quantity"] ?? 0) ? [lineAmount(Number(r["quantity"]) || 0, Number(r["price"]) || 0)] : []));
+  const material = sumAmounts((mat.data ?? []).flatMap((r) => isBillableQuantity(r["quantity"] ?? 0) && isBillablePrice(r["sales_price"] ?? 0) ? [lineAmount(Number(r["quantity"]) || 0, Number(r["sales_price"]) || 0)] : []));
+  const extras = sumAmounts((ext.data ?? []).filter((r) => !isVehicleExtra(r)).flatMap((r) => isBillableQuantity(r["quantity"] ?? 0) && isBillablePrice(r["price"] ?? 0) ? [lineAmount(Number(r["quantity"]) || 0, Number(r["price"]) || 0)] : []));
   const hours = billedLab.reduce((s, r) => s + (isBillableQuantity(r["hours"] ?? 0) ? Number(r["hours"]) : 0), 0);
   return { labour, material, extras, hours, lab, mat, ext };
 }
@@ -214,6 +214,8 @@ export function ServiceMaterial({
       <EditSheet title="Material" row={d} onClose={() => setD(null)} onSave={async () => {
         const qtyErr = quantityError(d?.["quantity"] ?? 1);
         if (qtyErr) throw new Error(qtyErr);
+        const priceErr = priceError(d?.["sales_price"] ?? 0);
+        if (priceErr) throw new Error(priceErr);
         await saveRow("service_material_entries", { ...d!, sales_price: Number(d!["sales_price"] ?? 0), quantity: Number(d!["quantity"] ?? 1) });
         refresh();
         setD(null);
@@ -440,6 +442,8 @@ export function ServiceExtras({
       <EditSheet title="Zusatzkosten" row={d} onClose={() => setD(null)} onSave={async () => {
         const qtyErr = quantityError(d?.["quantity"] ?? 1);
         if (qtyErr) throw new Error(qtyErr);
+        const priceErr = priceError(d?.["price"] ?? 0);
+        if (priceErr) throw new Error(priceErr);
         await saveRow("service_additional_costs", d!);
         refresh();
         setD(null);

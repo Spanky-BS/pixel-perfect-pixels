@@ -1,7 +1,7 @@
 import { address, customerName, defaultTechnician, formatDate, type Customer, type Job } from "@/lib/app";
 import { COMPANY } from "@/lib/company";
 import { billedVehicleExtras, isTravelLabour, isVehicleExtra, serviceBill, serviceExtraLabel, type ServiceBill } from "@/lib/service-billing";
-import { classifyHourlyRate, isBillableQuantity, lineAmount } from "@/lib/money";
+import { classifyHourlyRate, isBillablePrice, isBillableQuantity, lineAmount } from "@/lib/money";
 
 export type ServiceReportLabour = { description: string; technician: string; hours: number; rate: number | null; amount: number };
 export type ServiceReportMaterial = { name: string; qty: number; unit: string; price: number; amount: number };
@@ -99,7 +99,7 @@ export function buildServiceReport(input: {
   const material: ServiceReportMaterial[] = input.material.map((r) => {
     const qty = Number(r["quantity"] ?? 0);
     const price = Number(r["sales_price"] ?? 0);
-    const billable = isBillableQuantity(r["quantity"] ?? 0) && qty > 0;
+    const billable = isBillableQuantity(r["quantity"] ?? 0) && isBillablePrice(r["sales_price"] ?? 0) && qty > 0;
     return {
       name: String(r["description"] || "–"),
       qty,
@@ -113,7 +113,7 @@ export function buildServiceReport(input: {
     ...input.extras.filter((r) => !isVehicleExtra(r)),
   ].map((r) => ({
     name: serviceExtraLabel(r),
-    amount: isBillableQuantity(r["quantity"] ?? 0) ? lineAmount(Number(r["quantity"] ?? 0), Number(r["price"] ?? 0)) : 0,
+    amount: isBillableQuantity(r["quantity"] ?? 0) && isBillablePrice(r["price"] ?? 0) ? lineAmount(Number(r["quantity"] ?? 0), Number(r["price"] ?? 0)) : 0,
   }));
 
   const technician =

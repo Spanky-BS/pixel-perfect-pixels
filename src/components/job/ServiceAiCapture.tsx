@@ -15,7 +15,7 @@ import { extractServiceCapture } from "@/lib/ai.functions";
 import { settingsQuery } from "@/lib/queries";
 import { VEHICLE_KIND, defaultTechnician, formatCHF } from "@/lib/app";
 import { pickVehicleExtra } from "@/lib/service-billing";
-import { hoursError, quantityError, settingsHourlyRate } from "@/lib/money";
+import { hoursError, priceError, quantityError, settingsHourlyRate } from "@/lib/money";
 
 type LabourDraft = { keep: boolean; description: string; hours: number };
 type MatDraft = { keep: boolean; description: string; quantity: number; unit: string; productId: string | null; productName: string | null; salesPrice: number };
@@ -109,18 +109,24 @@ export function ServiceAiCapture({
       for (const row of material.filter((r) => r.keep)) {
         const qtyErr = quantityError(row.quantity);
         if (qtyErr) throw new Error(qtyErr);
+        const priceErr = priceError(row.salesPrice);
+        if (priceErr) throw new Error(priceErr);
         const { error } = await supabase.from("service_material_entries").insert({
           job_id: jobId, description: row.description, quantity: row.quantity, unit: row.unit, sales_price: row.salesPrice,
         });
         if (error) throw error;
       }
       for (const row of extras.filter((r) => r.keep)) {
+        const priceErr = priceError(row.amount);
+        if (priceErr) throw new Error(priceErr);
         const { error } = await supabase.from("service_additional_costs").insert({
           job_id: jobId, kind: row.kind, description: row.description, quantity: 1, price: row.amount,
         });
         if (error) throw error;
       }
       if (vehicle?.keep) {
+        const priceErr = priceError(vehicle.amount);
+        if (priceErr) throw new Error(priceErr);
         const { data: existing } = await supabase.from("service_additional_costs").select("*").eq("job_id", jobId);
         const row = pickVehicleExtra((existing ?? []) as Record<string, unknown>[]);
         const id = row?.["id"];

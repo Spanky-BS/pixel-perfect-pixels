@@ -137,7 +137,7 @@ export function OfferteWorkspace({
         <p className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">{totals.unresolvedRates} Arbeitsposition{totals.unresolvedRates === 1 ? "" : "en"} ohne gültigen Stundenansatz. Bitte vor dem Versand oder der Bestätigung klären.</p>
       )}
       {!locked && totals.invalidQuantities > 0 && (
-        <p className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">{totals.invalidQuantities} Position{totals.invalidQuantities === 1 ? "" : "en"} mit negativen Stunden oder Mengen. Bitte vor dem Versand oder der Bestätigung korrigieren.</p>
+        <p className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">{totals.invalidQuantities} Position{totals.invalidQuantities === 1 ? "" : "en"} mit negativen Stunden, Mengen oder Beträgen. Bitte vor dem Versand oder der Bestätigung korrigieren.</p>
       )}
 
       {!locked && <JobHints jobId={jobId} stage="offerte" snapshot={snapshot} />}

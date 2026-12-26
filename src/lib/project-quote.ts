@@ -1,6 +1,6 @@
 import { isQuotedLabour, type Labour, type Material } from "@/lib/app";
 import { discountPercent, discountedAmount } from "@/lib/discount";
-import { classifyHourlyRate, discountAmount, documentTotals, isBillableQuantity, lineAmount, sumAmounts } from "@/lib/money";
+import { classifyHourlyRate, discountAmount, documentTotals, isBillablePrice, isBillableQuantity, lineAmount, sumAmounts } from "@/lib/money";
 import { unitSalesPrice, type Product } from "@/lib/products";
 
 export function linkedProduct(row: { products?: Product | Product[] | null }): Product | null {
@@ -74,7 +74,8 @@ export function computeQuote(
     const p = linkedProduct(m);
     const qty = Number(m.quantity);
     const vk = p ? unitSalesPrice(p, fallbackMarkup) : null;
-    if (vk != null) materialAmounts.push(lineAmount(qty, vk));
+    if (vk != null && !isBillablePrice(vk)) invalidQuantities += 1;
+    else if (vk != null) materialAmounts.push(lineAmount(qty, vk));
     else unpriced += 1;
   });
   const materialTotal = sumAmounts(materialAmounts);

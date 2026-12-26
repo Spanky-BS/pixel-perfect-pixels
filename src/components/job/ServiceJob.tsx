@@ -341,7 +341,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
         {totals.roundingDiff !== 0 && <Row label="Rundungsdifferenz" value={formatCHF(totals.roundingDiff)} />}
         <Row label="Total CHF" value={formatCHF(totals.total)} bold />
       {b.unresolvedRates > 0 && <p className="text-xs text-muted-foreground">{b.unresolvedRates} Arbeitsposition ohne gültigen Stundenansatz – vor der Rechnung klären.</p>}
-      {b.invalidQuantities > 0 && <p className="text-xs text-muted-foreground">{b.invalidQuantities} Position mit negativen Stunden oder Mengen – vor der Rechnung korrigieren.</p>}
+      {b.invalidQuantities > 0 && <p className="text-xs text-muted-foreground">{b.invalidQuantities} Position mit negativen Stunden, Mengen oder Beträgen – vor der Rechnung korrigieren.</p>}
       </div>
       {iban !== "ok" && (
         <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
@@ -387,7 +387,7 @@ function ServiceRapport({ job }: { job: ServiceJob }) {
   const warnings = [
     !work.length ? "Keine Arbeitszeit erfasst" : null,
     b.unresolvedRates > 0 ? "Stundenansatz fehlt oder ist ungültig" : null,
-    b.invalidQuantities > 0 ? "Negative Stunden oder Mengen sind ungültig" : null,
+    b.invalidQuantities > 0 ? "Negative Stunden, Mengen oder Beträge sind ungültig" : null,
   ].filter(Boolean) as string[];
 
   async function patch(v: TablesUpdate<"jobs">) {

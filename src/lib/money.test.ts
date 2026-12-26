@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PROFESSIONAL_HOURLY_RATE, classifyHourlyRate, discountAmount, documentRateBlockReason, documentTotals, hoursError, lineAmount, quantityError, round2, settingsHourlyRate, sumAmounts } from "./money";
+import { PROFESSIONAL_HOURLY_RATE, classifyHourlyRate, discountAmount, documentRateBlockReason, documentTotals, hoursError, lineAmount, priceError, quantityError, round2, settingsHourlyRate, settingsRatesToSave, sumAmounts } from "./money";
 
 describe("gemeinsame Betragsrechnung", () => {
   it("rundet Positionen auf Rappen und addiert die gerundeten Beträge", () => {
@@ -45,6 +45,10 @@ describe("gemeinsame Betragsrechnung", () => {
     expect(settingsHourlyRate({ default_hourly_rate: 130, service_hourly_rate: 0 }, "service")).toBe(0);
     expect(settingsHourlyRate({ default_hourly_rate: 130, service_hourly_rate: 140 }, "service")).toBe(140);
     expect(settingsHourlyRate({ default_hourly_rate: 130 }, "service")).toBe(130);
+    expect(settingsRatesToSave(130, 140)).toEqual({ default_hourly_rate: 130, service_hourly_rate: 140 });
+    expect(settingsRatesToSave(145, 0)).toEqual({ default_hourly_rate: 145, service_hourly_rate: 0 });
+    expect(settingsRatesToSave(130, Number.NaN)).toEqual({ default_hourly_rate: 130, service_hourly_rate: 130 });
+    expect(settingsRatesToSave(Number.NaN, 140)).toBeNull();
   });
 
   it("lehnt negative Stunden und Mengen ab", () => {
@@ -53,6 +57,8 @@ describe("gemeinsame Betragsrechnung", () => {
     expect(hoursError(1.5)).toBeNull();
     expect(quantityError(-0.5)).toMatch(/Negative Mengen/);
     expect(quantityError(0)).toBeNull();
+    expect(priceError(-10)).toMatch(/Negative Beträge/);
+    expect(priceError(0)).toBeNull();
     expect(documentRateBlockReason(1)).toMatch(/Stundenansätze/);
     expect(documentRateBlockReason(0, 1)).toMatch(/Negative Stunden/);
     expect(documentRateBlockReason(0, 0)).toBeNull();

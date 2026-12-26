@@ -186,7 +186,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
             {iban === "invalid" && <p>Die IBAN in den Einstellungen ist ungültig. <Link to="/einstellungen" className="font-medium text-primary">Prüfen</Link></p>}
             {actual.unpriced > 0 && <p>{actual.unpriced} Material ohne Preis – wird nicht verrechnet.</p>}
             {actual.unresolvedRates > 0 && <p>{actual.unresolvedRates} Arbeitsposition ohne gültigen Stundenansatz – vor der Rechnung klären.</p>}
-            {actual.invalidQuantities > 0 && <p>{actual.invalidQuantities} Position mit negativen Stunden oder Mengen – vor der Rechnung korrigieren.</p>}
+            {actual.invalidQuantities > 0 && <p>{actual.invalidQuantities} Position mit negativen Stunden, Mengen oder Beträgen – vor der Rechnung korrigieren.</p>}
           </div>
         </div>
       )}
@@ -349,6 +349,8 @@ function AkontoSheet({ open, onClose, job, count, onCreated }: { open: boolean; 
   const t = invoiceTotals(net, vatRate);
 
   async function create() {
+    const blocked = documentRateBlockReason(offer.unresolvedRates, offer.invalidQuantities);
+    if (blocked) return toast.error(blocked);
     if (!(net > 0)) return toast.error("Betrag eingeben");
     setBusy(true);
     try {

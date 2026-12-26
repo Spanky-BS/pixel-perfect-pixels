@@ -3,7 +3,7 @@ import type { Data as QrBillData } from "swissqrbill/types";
 import { COMPANY } from "@/lib/company";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { rubricOf } from "@/lib/rubrics";
-import { classifyHourlyRate, discountAmount, documentTotals, isBillableQuantity, lineAmount, round2, round5, sumAmounts } from "@/lib/money";
+import { classifyHourlyRate, discountAmount, documentTotals, isBillablePrice, isBillableQuantity, lineAmount, round2, round5, sumAmounts } from "@/lib/money";
 
 export { round2, round5 };
 
@@ -64,6 +64,7 @@ export function invoiceLinesFromActuals(input: {
     const raw = m.products;
     const p = Array.isArray(raw) ? raw[0] ?? null : raw ?? null;
     const vk = p ? unitSalesPrice(p, input.markup) : null;
+    if (vk != null && !isBillablePrice(vk)) { invalidQuantities += 1; continue; }
     if (vk == null) { unpriced += 1; continue; }
     const extra = m.source === "execution";
     lines.push({ kind: "material", rubric: rubricOf(m), description: p?.name || m.description || "Material", qty, unit: m.unit || "Stk", price: round2(vk), amount: lineAmount(qty, vk), ...(extra ? { extra } : {}) });

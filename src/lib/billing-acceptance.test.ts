@@ -199,4 +199,31 @@ describe("Abnahme Betragsrechnung und Kulanz", () => {
     expect(report.invalidQuantities).toBe(3);
     expect(serviceInvoiceLines([{ description: "Service", hours: -1, hourly_rate: 130 }], [{ quantity: -2, sales_price: 20 }], [{ kind: "Entsorgung", quantity: -1, price: 10 }])).toEqual([]);
   });
+
+  it("verrechnet negative Preise in Offerte, Rapport und Rechnung nicht still", () => {
+    const quote = computeQuote(
+      [{ hours: 1, hourly_rate: 130, source: "manual" } as Labour],
+      [{ quantity: 1, products: { sales_price: -40, purchase_price: null, markup: null } } as never],
+      8.1,
+      0,
+    );
+    expect(quote.materialTotal).toBe(0);
+    expect(quote.invalidQuantities).toBe(1);
+
+    const invoice = invoiceLinesFromActuals({
+      labour: [],
+      times: [],
+      materials: [{ description: "Rohr", unit: "m", quantity: 1, products: { sales_price: -10, purchase_price: null, markup: null } as never }],
+      defaultRate: 130,
+      markup: 0,
+    });
+    expect(invoice.lines).toEqual([]);
+    expect(invoice.invalidQuantities).toBe(1);
+
+    const report = serviceBill([], [{ quantity: 1, sales_price: -20 }], [{ kind: "Entsorgung", quantity: 1, price: -10 }], 8.1);
+    expect(report.materialCHF).toBe(0);
+    expect(report.extrasCHF).toBe(0);
+    expect(report.invalidQuantities).toBe(2);
+    expect(serviceInvoiceLines([], [{ quantity: 1, sales_price: -20 }], [{ kind: "Entsorgung", quantity: 1, price: -10 }])).toEqual([]);
+  });
 });

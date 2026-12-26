@@ -1,6 +1,6 @@
 import type { InvoiceLine } from "./customer-invoice";
 import { EXTRA_COST_KINDS, VEHICLE_KIND } from "./app";
-import { classifyHourlyRate, documentTotals, isBillableQuantity, lineAmount, round2, sumAmounts } from "./money";
+import { classifyHourlyRate, documentTotals, isBillablePrice, isBillableQuantity, lineAmount, round2, sumAmounts } from "./money";
 
 export const SERVICE_EXTRA_DEFAULTS: Record<string, number> = { Kleinmaterial: 10, Entsorgung: 10 };
 
@@ -95,21 +95,21 @@ export function serviceBill(
   });
   const workCHF = sumAmounts(workAmounts);
   const billedMaterial = mat.flatMap((r) => {
-    if (!isBillableQuantity(r["quantity"] ?? 0)) {
+    if (!isBillableQuantity(r["quantity"] ?? 0) || !isBillablePrice(r["sales_price"] ?? 0)) {
       invalidQuantities += 1;
       return [];
     }
     return [lineAmount(Number(r["quantity"]) || 0, Number(r["sales_price"]) || 0)];
   });
   const billedVehicle = vehicleRows(ext).flatMap((r) => {
-    if (!isBillableQuantity(r["quantity"] ?? 0)) {
+    if (!isBillableQuantity(r["quantity"] ?? 0) || !isBillablePrice(r["price"] ?? 0)) {
       invalidQuantities += 1;
       return [];
     }
     return [lineAmount(Number(r["quantity"]) || 0, Number(r["price"]) || 0)];
   });
   const billedExtras = ext.filter((r) => !isVehicleExtra(r)).flatMap((r) => {
-    if (!isBillableQuantity(r["quantity"] ?? 0)) {
+    if (!isBillableQuantity(r["quantity"] ?? 0) || !isBillablePrice(r["price"] ?? 0)) {
       invalidQuantities += 1;
       return [];
     }
@@ -150,14 +150,14 @@ export function serviceInvoiceLines(
     lines.push({ kind: "arbeit", description: String(r["description"] || "Arbeit"), qty: round2(h), unit: "h", price: rate.rate, amount: lineAmount(h, rate.rate) });
   }
   for (const r of mat) {
-    if (!isBillableQuantity(r["quantity"] ?? 0)) continue;
+    if (!isBillableQuantity(r["quantity"] ?? 0) || !isBillablePrice(r["sales_price"] ?? 0)) continue;
     const q = Number(r["quantity"]) || 0;
     if (q <= 0) continue;
     const p = Number(r["sales_price"]) || 0;
     lines.push({ kind: "material", description: String(r["description"] || "Material"), qty: q, unit: String(r["unit"] || "Stk"), price: p, amount: lineAmount(q, p) });
   }
   for (const r of [...vehicleRows(ext), ...ext.filter((x) => !isVehicleExtra(x))]) {
-    if (!isBillableQuantity(r["quantity"] ?? 0)) continue;
+    if (!isBillableQuantity(r["quantity"] ?? 0) || !isBillablePrice(r["price"] ?? 0)) continue;
     const q = Number(r["quantity"]) || 0;
     const p = Number(r["price"]) || 0;
     if (q * p === 0) continue;

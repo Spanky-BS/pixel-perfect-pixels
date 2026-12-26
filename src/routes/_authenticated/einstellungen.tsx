@@ -11,7 +11,7 @@ import { PageHeader } from "@/components/Brand";
 import { IconBtn } from "@/components/job/MaterialList";
 import { categoriesQuery, productsQuery, settingsQuery } from "@/lib/queries";
 import { ibanStatus, normalizeIBAN } from "@/lib/customer-invoice";
-import { classifyHourlyRate, hourlyRateError } from "@/lib/money";
+import { hourlyRateError, settingsRatesToSave } from "@/lib/money";
 import { DEFAULT_EXCLUSIONS, asStringList } from "@/lib/rubrics";
 import { formatCHF, requireUserId, signedUrls, uploadProfileMedia, BUCKET } from "@/lib/app";
 import { matchesProduct, type Product } from "@/lib/products";
@@ -224,8 +224,8 @@ function EmployeeProfile({
     const user_id = await requireUserId();
     const rateError = hourlyRateError(s.default_hourly_rate);
     if (rateError) return toast.error(rateError);
-    const n = classifyHourlyRate(s.default_hourly_rate).rate;
-    if (n == null) return;
+    const rates = settingsRatesToSave(s.default_hourly_rate, s.service_hourly_rate);
+    if (!rates) return;
     const { error } = await supabase.from("settings").upsert({
       user_id,
       default_technician: s.default_technician.trim() || "Timo Simonato",
@@ -235,8 +235,8 @@ function EmployeeProfile({
       technician_street: blank(s.technician_street),
       technician_zip: blank(s.technician_zip),
       technician_city: blank(s.technician_city),
-      default_hourly_rate: n,
-      service_hourly_rate: n,
+      default_hourly_rate: rates.default_hourly_rate,
+      service_hourly_rate: rates.service_hourly_rate,
       vehicle_fee: Number(s.vehicle_fee),
       small_material_allowance: Number(s.small_material_allowance),
       currency: "CHF",

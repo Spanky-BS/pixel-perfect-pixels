@@ -114,6 +114,30 @@ export function isBillableQuantity(value: unknown) {
   return n != null && n >= 0;
 }
 
+/** Preise und Pauschalen dürfen 0 sein. Negative Beträge sind keine unterstützten Korrekturen; dafür gilt der Rabatt. */
+export function priceError(value: unknown): string | null {
+  const n = parseAmountInput(value);
+  if (n == null) return "Betrag ungültig. Bitte 0 oder einen positiven Betrag eingeben.";
+  if (n < 0) return "Negative Beträge werden nicht unterstützt. Bitte 0 oder einen positiven Betrag eingeben.";
+  return null;
+}
+
+export function isBillablePrice(value: unknown) {
+  const n = parseAmountInput(value);
+  return n != null && n >= 0;
+}
+
+/**
+ * Speichert den Projektansatz und behält einen bereits gesetzten Regieansatz.
+ * Fehlt der Regieansatz, übernimmt er den Projektansatz. Ungültige Eingaben werden nicht gespeichert.
+ */
+export function settingsRatesToSave(defaultRate: unknown, serviceRate: unknown): { default_hourly_rate: number; service_hourly_rate: number } | null {
+  const project = classifyHourlyRate(defaultRate);
+  if (project.rate == null) return null;
+  const service = classifyHourlyRate(serviceRate);
+  return { default_hourly_rate: project.rate, service_hourly_rate: service.rate ?? project.rate };
+}
+
 export type SettingsRateSource = {
   default_hourly_rate?: unknown;
   service_hourly_rate?: unknown;
@@ -135,7 +159,7 @@ export function settingsHourlyRate(settings: SettingsRateSource, kind: "project"
 
 export function documentRateBlockReason(unresolvedRates: number, invalidQuantities = 0): string | null {
   if (unresolvedRates > 0) return "Stundenansätze fehlen oder sind ungültig. Bitte vor der Freigabe klären.";
-  if (invalidQuantities > 0) return "Negative Stunden oder Mengen sind ungültig. Bitte vor der Freigabe korrigieren.";
+  if (invalidQuantities > 0) return "Negative Stunden, Mengen oder Beträge sind ungültig. Bitte vor der Freigabe korrigieren.";
   return null;
 }
 
