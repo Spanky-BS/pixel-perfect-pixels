@@ -24,6 +24,7 @@ import {
   type Material,
 } from "@/lib/app";
 import { extraLabour, quotedLabour } from "@/lib/project-quote";
+import { classifyHourlyRate } from "@/lib/money";
 import { SupplierSearch } from "@/components/job/SupplierSearch";
 import { addCatalogHitAsExtraMaterial } from "@/lib/suppliers/add-to-offer";
 import { parseVoiceTime } from "@/lib/voice-time";
@@ -299,6 +300,7 @@ function TimeEntrySheet({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
+  const settings = useQuery(settingsQuery());
   const [description, setDescription] = useState("");
   const [hours, setHours] = useState(initial?.hours ?? (extra ? "1" : "8"));
   const [note, setNote] = useState(initial?.note ?? "");
@@ -315,11 +317,13 @@ function TimeEntrySheet({
       let labourId: string | null = null;
       if (extra) {
         if (!description.trim()) return toast.error("Beschreibung angeben");
+        const defaultRate = classifyHourlyRate(settings.data?.default_hourly_rate);
+        if (defaultRate.rate == null) return toast.error("Standard-Stundensatz in den Einstellungen prüfen");
         const { data, error } = await supabase.from("labour_items").insert({
           job_id: jobId,
           description: description.trim(),
           hours: 0,
-          hourly_rate: 0,
+          hourly_rate: defaultRate.rate,
           notes: note.trim() || null,
           source: EXECUTION_SOURCE,
           sort_order: Date.now() % 1e9,
@@ -424,11 +428,13 @@ export function ProjectExecutionCapture({
       for (const row of labour.filter((r) => r.keep)) {
         let labourId = row.labourItemId;
         if (row.extra || !labourId) {
+          const defaultRate = classifyHourlyRate(settings.data?.default_hourly_rate);
+          if (defaultRate.rate == null) throw new Error("Standard-Stundensatz in den Einstellungen prüfen");
           const { data, error } = await supabase.from("labour_items").insert({
             job_id: jobId,
             description: row.description,
             hours: 0,
-            hourly_rate: 0,
+            hourly_rate: defaultRate.rate,
             notes: row.note || null,
             source: EXECUTION_SOURCE,
             sort_order: Date.now() % 1e9,

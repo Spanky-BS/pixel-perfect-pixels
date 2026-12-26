@@ -1,5 +1,6 @@
 import type { InvoiceLine } from "./customer-invoice";
 import { EXTRA_COST_KINDS, VEHICLE_KIND } from "./app";
+import { classifyHourlyRate, documentTotals, lineAmount, round2, sumAmounts } from "./money";
 
 export const SERVICE_EXTRA_DEFAULTS: Record<string, number> = { Kleinmaterial: 10, Entsorgung: 10 };
 
@@ -62,7 +63,10 @@ export type ServiceBill = {
   extrasCHF: number;
   subtotal: number;
   vat: number;
+  gross: number;
+  roundingDiff: number;
   total: number;
+  unresolvedRates: number;
 };
 
 export function serviceBill(
@@ -73,13 +77,22 @@ export function serviceBill(
 ): ServiceBill {
   const work = lab.filter((r) => !isTravelLabour(r));
   const workHours = work.reduce((s, r) => s + Number(r["hours"]), 0);
-  const workCHF = work.reduce((s, r) => s + Number(r["hours"]) * Number(r["hourly_rate"]), 0);
-  const materialCHF = mat.reduce((s, r) => s + Number(r["quantity"]) * Number(r["sales_price"]), 0);
-  const vehicleCHF = vehicleRows(ext).reduce((s, r) => s + Number(r["quantity"]) * Number(r["price"]), 0);
-  const extrasCHF = ext.filter((r) => !isVehicleExtra(r)).reduce((s, r) => s + Number(r["quantity"]) * Number(r["price"]), 0);
-  const subtotal = workCHF + materialCHF + vehicleCHF + extrasCHF;
-  const vat = Math.round(subtotal * vatRate) / 100;
-  return { workHours, workCHF, materialCHF, vehicleCHF, extrasCHF, subtotal, vat, total: subtotal + vat };
+  let unresolvedRates = 0;
+  const workAmounts: number[] = [];
+  work.forEach((r) => {
+    const hours = Number(r["hours"]) || 0;
+    if (hours <= 0) return;
+    const rate = classifyHourlyRate(r["hourly_rate"]);
+    if (rate.rate == null) unresolvedRates += 1;
+    else workAmounts.push(lineAmount(hours, rate.rate));
+  });
+  const workCHF = sumAmounts(workAmounts);
+  const materialCHF = sumAmounts(mat.map((r) => lineAmount(Number(r["quantity"]) || 0, Number(r["sales_price"]) || 0)));
+  const vehicleCHF = sumAmounts(vehicleRows(ext).map((r) => lineAmount(Number(r["quantity"]) || 0, Number(r["price"]) || 0)));
+  const extrasCHF = sumAmounts(ext.filter((r) => !isVehicleExtra(r)).map((r) => lineAmount(Number(r["quantity"]) || 0, Number(r["price"]) || 0)));
+  const subtotal = sumAmounts([workCHF, materialCHF, vehicleCHF, extrasCHF]);
+  const totals = documentTotals(subtotal, vatRate);
+  return { workHours, workCHF, materialCHF, vehicleCHF, extrasCHF, subtotal, vat: totals.vat, gross: totals.gross, roundingDiff: totals.roundingDiff, total: totals.total, unresolvedRates };
 }
 
 export function mapExtraKind(art: string | null | undefined): string {
@@ -93,8 +106,6 @@ export function mapExtraKind(art: string | null | undefined): string {
   return "Sonstiges";
 }
 
-const r2 = (n: number) => Math.round(n * 100) / 100;
-
 /** Invoice snapshot lines for a service job: work (without travel), material, vehicle, extras. */
 export function serviceInvoiceLines(
   lab: Record<string, unknown>[],
@@ -105,21 +116,22 @@ export function serviceInvoiceLines(
   for (const r of lab.filter((x) => !isTravelLabour(x))) {
     const h = Number(r["hours"]) || 0;
     if (h <= 0) continue;
-    const rate = Number(r["hourly_rate"]) || 0;
-    lines.push({ kind: "arbeit", description: String(r["description"] || "Arbeit"), qty: r2(h), unit: "h", price: rate, amount: r2(h * rate) });
+    const rate = classifyHourlyRate(r["hourly_rate"]);
+    if (rate.rate == null) continue;
+    lines.push({ kind: "arbeit", description: String(r["description"] || "Arbeit"), qty: round2(h), unit: "h", price: rate.rate, amount: lineAmount(h, rate.rate) });
   }
   for (const r of mat) {
     const q = Number(r["quantity"]) || 0;
     if (q <= 0) continue;
     const p = Number(r["sales_price"]) || 0;
-    lines.push({ kind: "material", description: String(r["description"] || "Material"), qty: q, unit: String(r["unit"] || "Stk"), price: p, amount: r2(q * p) });
+    lines.push({ kind: "material", description: String(r["description"] || "Material"), qty: q, unit: String(r["unit"] || "Stk"), price: p, amount: lineAmount(q, p) });
   }
   for (const r of [...vehicleRows(ext), ...ext.filter((x) => !isVehicleExtra(x))]) {
     const q = Number(r["quantity"]) || 0;
     const p = Number(r["price"]) || 0;
     if (q * p === 0) continue;
     const label = serviceExtraLabel(r);
-    lines.push({ kind: "material", extra: true, description: label, qty: q, unit: "Pausch.", price: p, amount: r2(q * p) });
+    lines.push({ kind: "material", extra: true, description: label, qty: q, unit: "Pausch.", price: p, amount: lineAmount(q, p) });
   }
   return lines;
 }

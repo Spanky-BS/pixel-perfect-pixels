@@ -1,5 +1,6 @@
 import type { Labour, Material } from "@/lib/app";
 import { labourQuoteAmount, linkedProduct } from "@/lib/project-quote";
+import { lineAmount } from "@/lib/money";
 import { unitSalesPrice } from "@/lib/products";
 import { rubricOf } from "@/lib/rubrics";
 
@@ -51,7 +52,7 @@ export function offerRows(labour: Labour[], materials: Material[], markup: numbe
         description: p?.name || m.description,
         rubric: rubricOf(m),
         sort_order: m.sort_order,
-        amount: vk != null ? vk * Number(m.quantity) : null,
+        amount: vk != null ? lineAmount(Number(m.quantity), vk) : null,
         row: m,
       };
     }),

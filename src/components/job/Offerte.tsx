@@ -123,13 +123,17 @@ export function OfferteWorkspace({
             <span className="text-[11px] font-medium opacity-70 tabular">{offerNumber(job)}</span>
           </div>
           <div className="mt-1 text-[34px] font-semibold leading-none tracking-tight tabular">{formatCHF(round5(totals.total))}</div>
-          <div className="mt-2 text-sm opacity-80 tabular">Netto {formatCHF(totals.subtotal)} · MWST {vatRate}% {formatCHF(totals.vat)}</div>
+          <div className="mt-2 text-sm opacity-80 tabular">Netto {formatCHF(totals.subtotal)} · MWST {vatRate}% {formatCHF(totals.vat)}{totals.roundingDiff !== 0 ? ` · Rundung ${formatCHF(totals.roundingDiff)}` : ""}</div>
         </div>
         <div className="flex items-center justify-between border-t border-primary-foreground/15 px-5 py-2.5 text-sm">
           <span className="opacity-80">{locked ? "Vom Kunden bestätigt" : `Gültig ${validDays} Tage`}</span>
           <span className="opacity-80">{lastSent ? `Versendet ${formatDate(lastSent.created_at)}` : "Noch nicht versendet"}</span>
         </div>
       </section>
+
+      {!locked && totals.unresolvedRates > 0 && (
+        <p className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">{totals.unresolvedRates} Arbeitsposition{totals.unresolvedRates === 1 ? "" : "en"} ohne gültigen Stundenansatz. Bitte vor dem Versand oder der Bestätigung klären.</p>
+      )}
 
       {!locked && <JobHints jobId={jobId} stage="offerte" snapshot={snapshot} />}
 
@@ -202,7 +206,10 @@ export function OfferteWorkspace({
           </div>
           <div className="grid grid-cols-[1fr_auto] gap-2">
             <button
-              onClick={() => { if (confirm("Offerte vom Kunden bestätigt? Das Projekt wechselt in die Ausführung.")) onConfirmed(); }}
+              onClick={() => {
+                if (totals.unresolvedRates > 0) return toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor der Bestätigung klären.");
+                if (confirm("Offerte vom Kunden bestätigt? Das Projekt wechselt in die Ausführung.")) onConfirmed();
+              }}
               className="flex h-12 items-center justify-center gap-2 rounded-xl bg-workflow text-[15px] font-semibold text-workflow-foreground"
             ><CheckCircle2 className="h-5 w-5" /> Kunde hat bestätigt</button>
             <button onClick={onDeclined} className="flex h-12 items-center justify-center gap-1.5 rounded-xl border border-border px-4 text-sm font-medium text-destructive">
@@ -310,7 +317,7 @@ function OffertePdfActions({
   const filename = `Offerte_${nr}_${(job.title || "Projekt").replace(/[^\w\-äöüÄÖÜ]+/g, "_")}`;
   const contact = c ? [c.first_name, c.last_name].filter(Boolean).join(" ") : "";
   const custLines = c ? [c.company_name, contact, c.street, [c.zip, c.city].filter(Boolean).join(" ")].filter(Boolean) : ["–"];
-  const groups = groupByRubric(rows.filter((r) => r.kind === "text" || r.kind === "heading" || r.kind === "material" || (r.amount ?? 0) > 0), (r) => r.amount ?? 0);
+  const groups = groupByRubric(rows.filter((r) => r.kind === "text" || r.kind === "heading" || r.kind === "material" || (r.kind === "arbeit" && (Number(r.row.hours) > 0 || r.amount == null))), (r) => r.amount ?? 0);
 
   async function makePdf() {
     if (!ref.current) throw new Error("Offerte nicht bereit");
@@ -319,6 +326,10 @@ function OffertePdfActions({
 
   async function run(mode: "download" | "mail", previewFile?: File) {
     if (!ref.current) return;
+    if (mode === "mail" && totals.unresolvedRates > 0) {
+      toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor dem Versand klären.");
+      return;
+    }
     setBusy(true);
     const t = toast.loading("PDF wird erstellt…");
     try {
@@ -354,6 +365,7 @@ function OffertePdfActions({
         </button>
       </div>
       {totals.unpriced > 0 && <p className="px-1 text-xs text-muted-foreground">Material ohne Preis erscheint im PDF mit «–».</p>}
+      {totals.unresolvedRates > 0 && <p className="px-1 text-xs text-muted-foreground">Positionen ohne gültigen Stundenansatz erscheinen im PDF mit «–».</p>}
       <div aria-hidden style={{ position: "fixed", left: "-10000px", top: 0, width: "190mm" }}>
         <style>{SERVICE_REPORT_CSS}</style>
         <div ref={ref} className="sr-page" style={{ background: "#fff", padding: "0" }}>
@@ -425,7 +437,9 @@ function OffertePdfActions({
               {totals.discountTotal > 0 && <tr><td>Rabatt ({discountPercent.toLocaleString("de-CH")} %):</td><td className="num">−{formatCHF(totals.discountTotal)}</td></tr>}
               <tr><td>Zwischensumme netto:</td><td className="num">{formatCHF(totals.subtotal)}</td></tr>
               <tr><td>MWST {vatRate}%:</td><td className="num">{formatCHF(totals.vat)}</td></tr>
-              <tr className="grand"><td>Totalbetrag inkl. MWST:</td><td className="num">{formatCHF(round5(totals.total))}</td></tr>
+              {totals.roundingDiff !== 0 && <tr><td>Zwischentotal inkl. MWST:</td><td className="num">{formatCHF(totals.gross)}</td></tr>}
+              {totals.roundingDiff !== 0 && <tr><td>Rundungsdifferenz:</td><td className="num">{formatCHF(totals.roundingDiff)}</td></tr>}
+              <tr className="grand"><td>Totalbetrag inkl. MWST:</td><td className="num">{formatCHF(totals.total)}</td></tr>
             </tbody></table>
           </div>
           <p style={{ marginTop: 14 }}>Wir danken für Ihre Anfrage und freuen uns auf Ihren Auftrag. Preise in CHF. Verrechnet wird nach effektivem Aufwand. Die Offerte ist {validDays} Tage gültig.</p>
@@ -453,7 +467,9 @@ export function QuoteTotalsCard({ jobId, offerDiscount = 0 }: { jobId: string; o
       <Row label="Material" value={formatCHF(totals.materialTotal)} />
       {totals.discountTotal > 0 && <Row label={`Rabatt ${offerDiscount.toLocaleString("de-CH")} %`} value={`−${formatCHF(totals.discountTotal)}`} />}
       <Row label={`MWST ${vatRate}%`} value={formatCHF(totals.vat)} />
+      {totals.roundingDiff !== 0 && <Row label="Rundungsdifferenz" value={formatCHF(totals.roundingDiff)} />}
       <Row label="Total CHF" value={formatCHF(totals.total)} bold />
+      {totals.unresolvedRates > 0 && <p className="mt-2 text-xs text-muted-foreground">{totals.unresolvedRates} Position ohne gültigen Stundenansatz.</p>}
     </section>
   );
 }

@@ -62,7 +62,10 @@ describe("project quote helpers", () => {
     expect(t.discountTotal).toBe(40);
     expect(t.subtotal).toBe(360);
     expect(t.vat).toBe(29.16);
-    expect(t.total).toBe(389.16);
+    expect(t.vat).toBe(29.16);
+    expect(t.gross).toBe(389.16);
+    expect(t.roundingDiff).toBe(-0.01);
+    expect(t.total).toBe(389.15);
   });
 
   it("computes quote totals from quoted labour only", () => {

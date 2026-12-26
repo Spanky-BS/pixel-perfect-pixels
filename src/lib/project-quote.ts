@@ -1,5 +1,6 @@
 import { isQuotedLabour, type Labour, type Material } from "@/lib/app";
 import { discountPercent, discountedAmount } from "@/lib/discount";
+import { classifyHourlyRate, discountAmount, documentTotals, lineAmount, sumAmounts } from "@/lib/money";
 import { unitSalesPrice, type Product } from "@/lib/products";
 
 export function linkedProduct(row: { products?: Product | Product[] | null }): Product | null {
@@ -9,7 +10,9 @@ export function linkedProduct(row: { products?: Product | Product[] | null }): P
 }
 
 export function labourQuoteAmount(l: Pick<Labour, "hours" | "hourly_rate">) {
-  return Number(l.hours) * Number(l.hourly_rate);
+  const rate = classifyHourlyRate(l.hourly_rate);
+  if (rate.rate == null) return null;
+  return lineAmount(Number(l.hours), rate.rate);
 }
 
 export function quotedLabour(list: Labour[] | null | undefined) {
@@ -29,7 +32,10 @@ export type QuoteTotals = {
   discountTotal: number;
   subtotal: number;
   vat: number;
+  gross: number;
+  roundingDiff: number;
   total: number;
+  unresolvedRates: number;
   incomplete: boolean;
 };
 
@@ -42,20 +48,28 @@ export function computeQuote(
 ): QuoteTotals {
   const lab = quotedLabour(labour);
   const hours = lab.reduce((s, l) => s + Number(l.hours), 0);
-  const labourTotal = lab.reduce((s, l) => s + labourQuoteAmount(l), 0);
-  let materialTotal = 0;
+  let unresolvedRates = 0;
+  const labourAmounts: number[] = [];
+  lab.forEach((l) => {
+    const amount = labourQuoteAmount(l);
+    if (amount == null) unresolvedRates += 1;
+    else labourAmounts.push(amount);
+  });
+  const labourTotal = sumAmounts(labourAmounts);
+  const materialAmounts: number[] = [];
   let unpriced = 0;
   (materials ?? []).forEach((m) => {
     const p = linkedProduct(m);
     const qty = Number(m.quantity);
     const vk = p ? unitSalesPrice(p, fallbackMarkup) : null;
-    if (vk != null) materialTotal += vk * qty;
+    if (vk != null) materialAmounts.push(lineAmount(qty, vk));
     else unpriced += 1;
   });
-  const subtotalBeforeDiscount = labourTotal + materialTotal;
+  const materialTotal = sumAmounts(materialAmounts);
+  const subtotalBeforeDiscount = sumAmounts([labourTotal, materialTotal]);
+  const discountTotal = discountAmount(subtotalBeforeDiscount, discountPercent(offerDiscount));
   const subtotal = discountedAmount(subtotalBeforeDiscount, offerDiscount);
-  const discountTotal = subtotalBeforeDiscount - subtotal;
-  const vat = Math.round(subtotal * vatRate) / 100;
+  const totals = documentTotals(subtotal, vatRate);
   return {
     hours,
     labourTotal,
@@ -64,9 +78,12 @@ export function computeQuote(
     subtotalBeforeDiscount,
     discountTotal,
     subtotal,
-    vat,
-    total: subtotal + vat,
-    incomplete: unpriced > 0,
+    vat: totals.vat,
+    gross: totals.gross,
+    roundingDiff: totals.roundingDiff,
+    total: totals.total,
+    unresolvedRates,
+    incomplete: unpriced > 0 || unresolvedRates > 0,
   };
 }
 

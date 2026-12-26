@@ -294,6 +294,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   const amounts = { lines: lines as never, net: totals.net, vat_rate: vatRate, vat: totals.vat, total: totals.total, akonto_deducted: 0, amount_due: totals.amountDue };
 
   async function create() {
+    if (b.unresolvedRates > 0) return toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor der Rechnung klären.");
     if (!lines.length) return toast.error("Noch keine Arbeit oder kein Material erfasst");
     setBusy(true);
     try {
@@ -314,7 +315,9 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
     } finally { setBusy(false); }
   }
   async function recalc() {
-    if (!inv || !confirm("Rechnung mit den aktuellen Positionen neu berechnen?")) return;
+    if (!inv) return;
+    if (b.unresolvedRates > 0) return toast.error("Stundenansätze fehlen oder sind ungültig. Bitte vor der Neuberechnung klären.");
+    if (!confirm("Rechnung mit den aktuellen Positionen neu berechnen?")) return;
     const { error } = await supabase.from("customer_invoices").update(amounts).eq("id", inv.id);
     if (error) return toast.error(error.message);
     toast.success("Rechnung aktualisiert");
@@ -332,7 +335,9 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
       <div className="border-t pt-2">
         <Row label="Zwischensumme" value={formatCHF(totals.net)} />
         <Row label={`MWST ${vatRate}%`} value={formatCHF(totals.vat)} />
+        {totals.roundingDiff !== 0 && <Row label="Rundungsdifferenz" value={formatCHF(totals.roundingDiff)} />}
         <Row label="Total CHF" value={formatCHF(totals.total)} bold />
+      {b.unresolvedRates > 0 && <p className="text-xs text-muted-foreground">{b.unresolvedRates} Arbeitsposition ohne gültigen Stundenansatz – vor der Rechnung klären.</p>}
       </div>
       {iban !== "ok" && (
         <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
@@ -377,6 +382,7 @@ function ServiceRapport({ job }: { job: ServiceJob }) {
   const work = (t.lab.data ?? []).filter((r) => !isTravelLabour(r));
   const warnings = [
     !work.length ? "Keine Arbeitszeit erfasst" : null,
+    b.unresolvedRates > 0 ? "Stundenansatz fehlt oder ist ungültig" : null,
   ].filter(Boolean) as string[];
 
   async function patch(v: TablesUpdate<"jobs">) {

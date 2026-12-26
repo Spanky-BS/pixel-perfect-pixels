@@ -22,7 +22,9 @@ describe("service billing", () => {
     expect(b.extrasCHF).toBe(20);
     expect(b.subtotal).toBe(355);
     expect(b.vat).toBe(28.76);
-    expect(b.total).toBe(383.76);
+    expect(b.gross).toBe(383.76);
+    expect(b.roundingDiff).toBe(-0.01);
+    expect(b.total).toBe(383.75);
   });
 
   it("prefers Fahrzeugpauschale over legacy Anfahrt", () => {

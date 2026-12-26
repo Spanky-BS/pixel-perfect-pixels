@@ -28,7 +28,7 @@ export function Nachkalkulation({ jobId }: { jobId: string }) {
   const fallbackMarkup = Number(settings.data?.default_material_markup ?? 0);
   const defaultRate = Number(settings.data?.default_hourly_rate ?? 120);
   const quoted = quotedLabour(labour.data);
-  const plannedLabour = quoted.reduce((s, l) => s + labourQuoteAmount(l), 0);
+  const plannedLabour = quoted.reduce((s, l) => s + (labourQuoteAmount(l) ?? 0), 0);
   const plannedHours = quoted.reduce((s, l) => s + Number(l.hours), 0);
   const rateById = new Map(quoted.map((l) => [l.id, Number(l.hourly_rate)]));
   const istHours = (times.data ?? []).reduce((s, e) => s + Number(e.hours), 0);

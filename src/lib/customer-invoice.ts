@@ -3,13 +3,12 @@ import type { Data as QrBillData } from "swissqrbill/types";
 import { COMPANY } from "@/lib/company";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { rubricOf } from "@/lib/rubrics";
+import { classifyHourlyRate, discountAmount, documentTotals, lineAmount, round2, round5, sumAmounts } from "@/lib/money";
+
+export { round2, round5 };
 
 /** One invoice row. Lines are stored as a snapshot on the invoice so the PDF never changes afterwards. */
 export type InvoiceLine = { kind: "arbeit" | "material" | "akonto" | "rabatt"; extra?: boolean; rubric?: string; description: string; qty: number; unit: string; price: number; amount: number };
-
-export const round2 = (n: number) => Math.round(n * 100) / 100;
-/** Swiss cash rounding to 5 Rappen. */
-export const round5 = (n: number) => Math.round(n * 20) / 20;
 
 type LabourIn = { id: string; description: string; rubric?: string | null; hourly_rate: number | string | null; hours?: number | string | null; source?: string | null };
 type TimeIn = { labour_item_id: string | null; hours: number | string };
@@ -24,6 +23,7 @@ export function invoiceLinesFromActuals(input: {
   labour: LabourIn[];
   times: TimeIn[];
   materials: MaterialIn[];
+  /** Bleibt für bestehende Aufrufer erhalten. Ein fehlender Ansatz wird nicht mehr still durch diesen Tarif ersetzt. */
   defaultRate: number;
   markup: number;
   /** Offer-wide discount in %; applies to offered positions only, never to Nachverrechnung. */
@@ -31,15 +31,20 @@ export function invoiceLinesFromActuals(input: {
 }) {
   const lines: InvoiceLine[] = [];
   let hours = 0;
+  let unresolvedRates = 0;
   for (const l of input.labour) {
     const h = l.source === "execution"
       ? input.times.filter((t) => t.labour_item_id === l.id).reduce((s, t) => s + Number(t.hours), 0)
       : Number(l.hours ?? 0);
     if (h <= 0) continue;
-    const rate = Number(l.hourly_rate) || input.defaultRate;
     hours += h;
+    const classified = classifyHourlyRate(l.hourly_rate);
+    if (classified.rate == null) {
+      unresolvedRates += 1;
+      continue;
+    }
     const extra = l.source === "execution";
-    lines.push({ kind: "arbeit", rubric: rubricOf(l), description: l.description || "Arbeit", qty: round2(h), unit: "h", price: rate, amount: round2(h * rate), ...(extra ? { extra } : {}) });
+    lines.push({ kind: "arbeit", rubric: rubricOf(l), description: l.description || "Arbeit", qty: round2(h), unit: "h", price: classified.rate, amount: lineAmount(h, classified.rate), ...(extra ? { extra } : {}) });
   }
   let unpriced = 0;
   for (const m of input.materials) {
@@ -50,29 +55,25 @@ export function invoiceLinesFromActuals(input: {
     const vk = p ? unitSalesPrice(p, input.markup) : null;
     if (vk == null) { unpriced += 1; continue; }
     const extra = m.source === "execution";
-    lines.push({ kind: "material", rubric: rubricOf(m), description: p?.name || m.description || "Material", qty, unit: m.unit || "Stk", price: round2(vk), amount: round2(vk * qty), ...(extra ? { extra } : {}) });
+    lines.push({ kind: "material", rubric: rubricOf(m), description: p?.name || m.description || "Material", qty, unit: m.unit || "Stk", price: round2(vk), amount: lineAmount(qty, vk), ...(extra ? { extra } : {}) });
   }
-  const offerGross = round2(lines.filter((l) => !l.extra).reduce((s, l) => s + l.amount, 0));
-  const extraNet = round2(lines.filter((l) => l.extra).reduce((s, l) => s + l.amount, 0));
+  const offerGross = sumAmounts(lines.filter((l) => !l.extra).map((l) => l.amount));
+  const extraNet = sumAmounts(lines.filter((l) => l.extra).map((l) => l.amount));
   const pct = Math.min(100, Math.max(0, Number(input.discountPercent) || 0));
-  const discount = round2((offerGross * pct) / 100);
+  const discount = discountAmount(offerGross, pct);
   if (discount > 0) {
     lines.push({ kind: "rabatt", description: `Rabatt ${pct.toLocaleString("de-CH")} % auf Offerte`, qty: 1, unit: "", price: -discount, amount: -discount });
   }
-  return { lines, hours: round2(hours), unpriced, offerGross, offerNet: round2(offerGross - discount), discount, extraNet };
+  return { lines, hours: round2(hours), unpriced, unresolvedRates, offerGross, offerNet: round2(offerGross - discount), discount, extraNet };
 }
 
 /** Net → VAT → total (5 Rappen) → minus already invoiced Akonto (incl. VAT) → amount due. */
 export function invoiceTotals(net: number, vatRate: number, akontoDeducted = 0) {
-  const n = round2(net);
-  const vat = round2((n * vatRate) / 100);
-  const total = round5(n + vat);
-  const amountDue = round5(Math.max(0, total - akontoDeducted));
-  return { net: n, vat, total, akontoDeducted: round2(akontoDeducted), amountDue };
+  return documentTotals(net, vatRate, akontoDeducted);
 }
 
 export function sumLines(lines: InvoiceLine[]) {
-  return round2(lines.reduce((s, l) => s + l.amount, 0));
+  return sumAmounts(lines.map((l) => l.amount));
 }
 
 /** RE-2026-001, counting up within the year across all of the user's invoices. */
