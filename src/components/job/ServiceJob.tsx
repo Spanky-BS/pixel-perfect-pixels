@@ -10,6 +10,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Field } from "@/components/CustomerForm";
 import { DocumentList, NotesList, PhotoGallery } from "@/components/job/CaptureSection";
 import { ServiceAiCapture } from "@/components/job/ServiceAiCapture";
+import { VoiceRecorder } from "@/components/job/VoiceRecorder";
+import { VoiceTimeReview } from "@/components/job/VoiceTimeReview";
 import { JobHints } from "@/components/job/JobHints";
 import type { HintSnapshot } from "@/lib/job-hints";
 import {
@@ -23,9 +25,9 @@ import {
 } from "@/components/job/ServiceSections";
 import { Row } from "@/components/job/Kalkulation";
 import { ServiceReportAction } from "@/components/job/ServiceReport";
-import { address, customerName, displayServiceStatus, formatCHF, formatDate, signedUrls, uploadMedia, type Customer, type Job } from "@/lib/app";
+import { address, customerName, defaultTechnician, displayServiceStatus, formatCHF, formatDate, signedUrls, uploadMedia, type Customer, type Job } from "@/lib/app";
 import { isTravelLabour, serviceBill, serviceInvoiceLines, serviceInvoiceLabelsChanged } from "@/lib/service-billing";
-import { documentRateBlockReason } from "@/lib/money";
+import { documentRateBlockReason, hoursError, settingsHourlyRate } from "@/lib/money";
 import { customerAddressText } from "@/lib/job-party";
 import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/Rechnung";
 import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
@@ -62,7 +64,11 @@ export function ServiceJobView({
   onDeleted: () => void;
 }) {
   const [section, setSection] = useState<Section>("auftrag");
+  const qc = useQueryClient();
+  const settings = useQuery(settingsQuery());
   const [labourStart, setLabourStart] = useState<"work" | null>(null);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceReview, setVoiceReview] = useState<string | null>(null);
   const [matStart, setMatStart] = useState(false);
   const [extraStart, setExtraStart] = useState<string | null>(null);
   const [vehicleStart, setVehicleStart] = useState(false);
@@ -97,9 +103,14 @@ export function ServiceJobView({
           <section className="space-y-1">
             <div className="flex items-start justify-between gap-3">
               <h2 className="min-w-0 flex-1 text-base font-semibold leading-snug">Ausgeführte Arbeiten & Arbeitszeit</h2>
-              <button type="button" className="inline-flex h-10 shrink-0 items-center text-sm font-medium text-primary" onClick={() => setLabourStart("work")}>
-                + Hinzufügen
-              </button>
+              <div className="flex shrink-0 items-center gap-3">
+                <button type="button" className="inline-flex h-10 items-center text-sm font-medium text-primary" onClick={() => setVoiceOpen(true)}>
+                  Per Sprache
+                </button>
+                <button type="button" className="inline-flex h-10 items-center text-sm font-medium text-primary" onClick={() => setLabourStart("work")}>
+                  + Hinzufügen
+                </button>
+              </div>
             </div>
             <div className="rounded-lg border border-border/80 bg-card px-3">
               <ServiceLabour jobId={job.id} hideQuickActions startWith={labourStart} onStarted={() => setLabourStart(null)} />
@@ -160,6 +171,58 @@ export function ServiceJobView({
       )}
       {section === "abrechnung" && <ServiceBilling job={job} />}
       {st !== "Abgesagt" && <WorkflowGuide step={section} action={serviceGuidance(section, (invoices.data ?? []).some((invoice) => invoice.kind === "schluss" && invoice.status !== "storniert"))} {...(previous ? { previous } : {})} onSelect={(key) => setSection(key as Section)} />}
+      <Sheet open={voiceOpen} onOpenChange={setVoiceOpen}>
+        <SheetContent side="bottom" className="rounded-t-2xl">
+          <SheetHeader><SheetTitle>Arbeitszeit per Sprache</SheetTitle></SheetHeader>
+          <div className="p-4 pt-0">
+            <p className="mb-2 text-sm text-muted-foreground">Z. B. «eineinhalb Stunden, Siphon ersetzt» oder «45 Minuten Dichtung gewechselt»</p>
+            {voiceOpen && (
+              <VoiceRecorder
+                onCancel={() => setVoiceOpen(false)}
+                onSave={async (_audio, transcript) => {
+                  setVoiceOpen(false);
+                  setVoiceReview(transcript);
+                }}
+              />
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+      <Sheet open={voiceReview != null} onOpenChange={(open) => !open && setVoiceReview(null)}>
+        <SheetContent side="bottom" className="max-h-[92vh] overflow-y-auto rounded-t-2xl">
+          <SheetHeader><SheetTitle>Erkannte Arbeitszeit prüfen</SheetTitle></SheetHeader>
+          <div className="p-4 pt-0">
+            {voiceReview != null && (
+              <VoiceTimeReview
+                transcript={voiceReview}
+                technician={defaultTechnician(settings.data)}
+                showDate={false}
+                onCancel={() => setVoiceReview(null)}
+                onConfirm={async (rows, meta) => {
+                  const rate = settingsHourlyRate(settings.data, "service");
+                  if (rate == null) throw new Error("Stundenansatz aus den Einstellungen prüfen");
+                  for (const row of rows) {
+                    const hoursErr = hoursError(row.hours, { requirePositive: true });
+                    if (hoursErr) throw new Error(hoursErr);
+                    const { error } = await supabase.from("service_labour_entries").insert({
+                      job_id: job.id,
+                      description: row.activity || "Service Sanitär",
+                      hours: row.hours,
+                      hourly_rate: rate,
+                      technician: meta.technician,
+                      start_at: new Date().toISOString(),
+                    });
+                    if (error) throw new Error(error.message);
+                  }
+                  qc.invalidateQueries({ queryKey: ["service_labour_entries", job.id] });
+                  toast.success(rows.length === 1 ? "Arbeitszeit erfasst" : `${rows.length} Arbeitszeiten erfasst`);
+                  setVoiceReview(null);
+                }}
+              />
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
     </>
   );
 }

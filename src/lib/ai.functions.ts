@@ -189,7 +189,7 @@ Fahrzeugpauschale nur, wenn der Techniker sie erwähnt oder klar eine Anfahrt/Fa
 MATERIAL: Erfasse jedes Bauteil, das ersetzt, getauscht, montiert oder benötigt wird – auch wenn es angekündigt ist ("muss ersetzen", "wird getauscht", "braucht neue …", "ersetze noch"). Je Bauteil eine eigene Position mit Menge (Standard 1) und Einheit (Stk, m, Pauschal). Dimensionen, Marken oder Modelle nur, wenn genannt.
 BEFUND: Fasse Schadensbild und vermutete Ursache sachlich zusammen (z.B. Feuchtigkeit, betroffene Bauteile/Böden, undichte Stelle). Nur was beschrieben wurde.
 EMPFEHLUNGEN: Liste empfohlene Folgemassnahmen oder Dritte auf (z.B. Trocknungsfirma aufbieten, Feuchtigkeitsmessung, Versicherung informieren, Folgeauftrag), je als kurzer Satz. Keine erfinden.
-Arbeitsstunden nur übernehmen, wenn genannt; sonst stunden weglassen.
+Arbeitsstunden nur übernehmen, wenn genannt; sonst stunden weglassen. Keine Stunden erfinden und nicht auf Viertelstunden runden.
 Antworte auf Deutsch (Schweiz, ohne ß).`;
 
 const serviceCaptureTool = {
@@ -252,7 +252,7 @@ const serviceCaptureTool = {
 };
 
 export type ServiceCaptureProposal = {
-  labour: Array<{ description: string; hours: number }>;
+  labour: Array<{ description: string; hours: number | null }>;
   material: Array<{
     description: string;
     quantity: number;
@@ -327,7 +327,7 @@ export const extractServiceCapture = createServerFn({ method: "POST" })
       .filter((a) => (a.beschreibung ?? "").trim())
       .map((a) => ({
         description: String(a.beschreibung).trim(),
-        hours: typeof a.stunden === "number" && Number.isFinite(a.stunden) ? a.stunden : 1,
+        hours: typeof a.stunden === "number" && Number.isFinite(a.stunden) && a.stunden > 0 ? a.stunden : null,
       }));
 
     const material = (out.material ?? [])
@@ -376,6 +376,7 @@ const PROJECT_EXEC_SYSTEM = `Du erfasst die Ausführung eines Sanitär-Projekts 
 Der Techniker beschreibt die erledigte Arbeit frei (Sprache oder Text). Du ordnest IST-Stunden den bestehenden Offertpositionen zu.
 Erfinde KEINE Offertpositionen. Wenn etwas nicht zur Offerte passt, ist es Zusatzarbeit.
 Material nur, wenn ausdrücklich erwähnt. Keine Preise erfinden.
+Arbeitsstunden nur übernehmen, wenn genannt; sonst stunden weglassen. Keine Stunden erfinden und nicht auf Viertelstunden runden.
 Antworte auf Deutsch (Schweiz, ohne ß).`;
 
 const projectExecTool = {
@@ -396,7 +397,7 @@ const projectExecTool = {
               notiz: { type: "string" },
               zusatz: { type: "boolean" },
             },
-            required: ["position", "stunden"],
+            required: ["position"],
           },
         },
         material: {
@@ -418,7 +419,7 @@ const projectExecTool = {
 };
 
 export type ProjectExecutionProposal = {
-  labour: Array<{ labourItemId: string | null; description: string; hours: number; note: string; extra: boolean }>;
+  labour: Array<{ labourItemId: string | null; description: string; hours: number | null; note: string; extra: boolean }>;
   material: Array<{ materialId: string | null; description: string; quantity: number; unit: string }>;
 };
 
@@ -487,7 +488,7 @@ export const extractProjectExecution = createServerFn({ method: "POST" })
         return {
           labourItemId: hit?.id ?? null,
           description: hit?.description ?? description,
-          hours: typeof a.stunden === "number" && Number.isFinite(a.stunden) ? a.stunden : 1,
+          hours: typeof a.stunden === "number" && Number.isFinite(a.stunden) && a.stunden > 0 ? a.stunden : null,
           note: String(a.notiz ?? "").trim(),
           extra: extra || !hit,
         };
