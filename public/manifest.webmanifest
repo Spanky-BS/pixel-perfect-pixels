@@ -1,12 +1,13 @@
 {
   "name": "Haustechnik Nordwestschweiz",
-  "short_name": "HT NWS",
+  "short_name": "Haustechnik Nordwestschweiz",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f7f8fa",
   "theme_color": "#1d3a6b",
   "lang": "de-CH",
   "icons": [
-    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    { "src": "/app-icon-firma-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/app-icon-firma-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
   ]
 }
