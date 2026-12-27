@@ -6,7 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 type SR = {
   lang: string; continuous: boolean; interimResults: boolean;
   onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-  onend: (() => void) | null; start: () => void; stop: () => void;
+  onend: (() => void) | null; onerror?: ((e: { error?: string }) => void) | null; start: () => void; stop: () => void;
 };
 
 function getSR(): SR | null {
@@ -30,6 +30,10 @@ export function VoiceRecorder({ onSave, onCancel }: { onSave: (audio: Blob | nul
   const timer = useRef<number | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const active = useRef(false);
+  const pending = useRef("");
+  const carried = useRef("");
+  const saving = useRef(false);
+  const [noSpeech, setNoSpeech] = useState(false);
 
   useEffect(() => () => cleanup(), []);
 
@@ -56,6 +60,9 @@ export function VoiceRecorder({ onSave, onCancel }: { onSave: (audio: Blob | nul
       setSeconds(0);
       timer.current = window.setInterval(() => setSeconds((x) => x + 1), 1000);
       const recog = getSR();
+      setNoSpeech(!recog);
+      pending.current = "";
+      carried.current = "";
       if (recog) {
         recog.lang = "de-CH";
         recog.continuous = true;
@@ -68,11 +75,31 @@ export function VoiceRecorder({ onSave, onCancel }: { onSave: (audio: Blob | nul
             if (res.isFinal) fin += res[0].transcript + " ";
             else tmp += res[0].transcript;
           }
-          if (fin) setTranscript((t) => (t + " " + fin).trim());
+          if (fin) {
+            const late = carried.current;
+            carried.current = "";
+            setTranscript((t) => {
+              const base = late && t.endsWith(late) ? t.slice(0, t.length - late.length) : t;
+              return (base + " " + fin).trim();
+            });
+          }
+          if (!active.current) return;
+          pending.current = tmp.trim();
           setInterim(tmp);
         };
-        recog.onend = () => { if (active.current) try { recog.start(); } catch { /* ignore */ } };
-        try { recog.start(); } catch { /* ignore */ }
+        recog.onerror = (e) => {
+          if (e.error === "not-allowed" || e.error === "service-not-allowed" || e.error === "network" || e.error === "audio-capture") {
+            recog.onend = null;
+            setNoSpeech(true);
+          }
+        };
+        recog.onend = () => {
+          if (!active.current) return;
+          keepPending();
+          carried.current = "";
+          try { recog.start(); } catch { /* ignore */ }
+        };
+        try { recog.start(); } catch { setNoSpeech(true); }
         sr.current = recog;
       }
       setRecording(true);
@@ -81,16 +108,28 @@ export function VoiceRecorder({ onSave, onCancel }: { onSave: (audio: Blob | nul
     }
   }
 
+  /** Words still being recognised when recording ends are kept. */
+  function keepPending() {
+    const rest = pending.current;
+    pending.current = "";
+    setInterim("");
+    if (!rest) return;
+    carried.current = rest;
+    setTranscript((t) => (t + " " + rest).trim());
+  }
+
   function stop() {
+    keepPending();
     rec.current?.stop();
     cleanup();
-    setInterim("");
     setRecording(false);
   }
 
   async function save() {
+    if (saving.current) return;
+    saving.current = true;
     setBusy(true);
-    try { await onSave(audio, transcript.trim(), seconds); } finally { setBusy(false); }
+    try { await onSave(audio, transcript.trim(), seconds); } finally { saving.current = false; setBusy(false); }
   }
 
   const mm = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -112,12 +151,17 @@ export function VoiceRecorder({ onSave, onCancel }: { onSave: (audio: Blob | nul
           {recording ? "Aufnahme läuft – tippen zum Stoppen" : audio ? "Aufnahme gespeichert" : "Tippen zum Aufnehmen"}
         </div>
         {error && <p className="text-sm text-destructive">{error}</p>}
+        {!error && (recording ? noSpeech : !!audio && !transcript.trim()) && (
+          <p className="text-center text-sm text-muted-foreground" role="status">
+            {recording ? "Spracherkennung nicht verfügbar – Text bitte unten ergänzen." : "Kein Transkript erkannt. Bitte Text unten ergänzen, sonst wird die Aufnahme nicht ausgewertet."}
+          </p>
+        )}
       </div>
       <div>
         <label className="field-label">Transkript (bearbeitbar)</label>
         <Textarea
           value={transcript + (interim ? " " + interim : "")}
-          onChange={(e) => setTranscript(e.target.value)}
+          onChange={(e) => { carried.current = ""; setTranscript(e.target.value); }}
           className="min-h-32 text-base"
           placeholder="Text erscheint hier während der Aufnahme oder kann manuell ergänzt werden."
         />

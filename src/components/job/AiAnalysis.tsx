@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
@@ -16,22 +16,38 @@ export const answerPrefix = (question: string) => `Antwort zu «${question}»: `
  * Runs the AI on the Begehung and stores proposals.
  * Existing positions, answered questions and rubric texts stay unchanged.
  */
+/** Short notice about sources the AI could not use. */
+function sourceNotice(sources: string[] | undefined) {
+  if (!sources?.length) return null;
+  const shown = sources.slice(0, 2).join(", ");
+  return `Nicht ausgewertet: ${shown}${sources.length > 2 ? ` und ${sources.length - 2} weitere` : ""}`;
+}
+
 export function useAnalyzeAndApply(jobId: string) {
   const qc = useQueryClient();
   const runAnalysis = useServerFn(analyzeJob);
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);
 
   /** "ready" = proposals stored, "unchanged" = same Begehung as last time, "empty" = no captures, null = failed */
-  async function run(opts?: { quiet?: boolean }): Promise<"ready" | "unchanged" | "empty" | null> {
+  async function run(opts?: { quiet?: boolean; force?: boolean; onForce?: () => void }): Promise<"ready" | "unchanged" | "empty" | null> {
+    if (running.current) return null;
+    running.current = true;
     setBusy(true);
     try {
-      const r = await runAnalysis({ data: { jobId } });
+      const r = await runAnalysis({ data: { jobId, ...(opts?.force ? { force: true } : {}) } });
+      const notice = sourceNotice(r.skippedSources ?? r.skippedDocuments);
       if (r.nothingNew) {
-        toast.message("Keine Aufnahmen der Begehung. Bestehende Angaben bleiben unverändert.");
+        toast.message(notice ?? "Keine Aufnahmen der Begehung. Bestehende Angaben bleiben unverändert.");
         return "empty";
       }
       if (r.unchanged) {
-        if (!opts?.quiet) toast.message("Begehung unverändert – keine neue KI-Auswertung.");
+        const onForce = opts?.onForce ?? (() => void run({ force: true }));
+        toast.message("Begehung unverändert – bisherige Auswertung übernommen.", {
+          ...(notice ? { description: notice } : {}),
+          duration: 8000,
+          action: { label: "Trotzdem neu", onClick: onForce },
+        });
         qc.invalidateQueries({ queryKey: ["ai", jobId] });
         return "unchanged";
       }
@@ -46,14 +62,15 @@ export function useAnalyzeAndApply(jobId: string) {
         const { error: insertError } = await supabase.from("open_questions").insert(opens);
         if (insertError) throw new Error(insertError.message);
       }
-      if (r.skippedDocuments?.length) toast.message(`Nicht automatisch ausgewertet: ${r.skippedDocuments.join(", ")}`);
-      ["open", "ai"].forEach((k) => qc.invalidateQueries({ queryKey: [k, jobId] }));
+      if (notice) toast.warning(notice, { duration: 8000 });
+      ["open", "ai", "notes", "photos", "documents"].forEach((k) => qc.invalidateQueries({ queryKey: [k, jobId] }));
       if (!opts?.quiet) toast.success("Vorschläge bereit – bitte prüfen und übernehmen");
       return "ready";
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Auswertung fehlgeschlagen");
       return null;
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
