@@ -324,11 +324,13 @@ function EstimateRow({ item, lines, onChange }: { item: { id: string; descriptio
   const amount = Number(item.amount);
   return (
     <div>
-      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-h-12 w-full items-center gap-2 px-4 py-2.5 text-left active:bg-muted/60">
-        <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${open ? "" : "-rotate-90"}`} />
-        <span className={`min-w-0 flex-1 truncate text-[15px] ${amount ? "" : "text-muted-foreground"}`}>{item.description}</span>
-        {lines.length > 0 && <span className="shrink-0 rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground tabular">{lines.length}</span>}
-        <span className={`w-24 shrink-0 text-right text-[15px] font-medium tabular ${amount ? "" : "text-muted-foreground"}`}>{formatCHF(roundTo(amount))}</span>
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-h-12 w-full flex-col gap-1 px-4 py-2.5 text-left active:bg-muted/60">
+        <span className={`w-full text-right text-[15px] font-medium tabular ${amount ? "" : "text-muted-foreground"}`}>{formatCHF(roundTo(amount))}</span>
+        <span className="flex w-full items-center gap-2">
+          <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${open ? "" : "-rotate-90"}`} />
+          <span className={`min-w-0 flex-1 text-[15px] ${amount ? "" : "text-muted-foreground"}`}>{item.description}</span>
+          {lines.length > 0 && <span className="shrink-0 rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground tabular">{lines.length}</span>}
+        </span>
       </button>
       {open && (
         <div className="space-y-3 bg-muted/40 px-4 pb-3 pt-1">
