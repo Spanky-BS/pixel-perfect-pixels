@@ -1,3 +1,4 @@
+import { canonicalUnit } from "@/lib/product-match";
 /**
  * Shared supplier catalogue model + pure parsers (no network).
  * Prices here are the shops' PUBLIC prices; customer net prices come later per company login.
@@ -44,6 +45,10 @@ export type SupplierResult = {
   total: number | null;
   partial: boolean;
   error: string | null;
+  /** Term that produced these hits when the original term found nothing. */
+  query?: string;
+  /** Hits were found, but their prices could not be loaded. */
+  priceError?: boolean;
 };
 
 /** Price for exactly one unit, or null. Never treats a "per 10" price as a piece price. */
@@ -54,10 +59,16 @@ export function unitPrice(h: Pick<CatalogHit, "publicGrossPrice" | "customerNetP
   return Math.round((p / q) * 10000) / 10000;
 }
 
-const UNIT: Record<string, string> = { STK: "Stk", SK: "Stk", ST: "Stk", M: "m", MTR: "m", PAA: "Paar", SET: "Set", PAK: "Pak", KG: "kg", L: "l" };
 export function normUnit(u: unknown) {
   if (typeof u !== "string" || !u.trim()) return null;
-  return UNIT[u.trim().toUpperCase()] ?? u.trim();
+  return canonicalUnit(u);
+}
+
+/** "100 Stück" is a price for 100 pieces. */
+function splitPriceUnit(u: string | null | undefined) {
+  const m = u?.trim().match(/^(\d+(?:[.,]\d+)?)\s*(.+)$/);
+  const n = m ? Number(m[1]!.replace(",", ".")) : 1;
+  return m && n > 0 ? { priceUnit: normUnit(m[2]), priceUnitQuantity: n } : { priceUnit: normUnit(u), priceUnitQuantity: 1 };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -67,7 +78,8 @@ const now = () => new Date().toISOString();
 /* ---------- Richner ---------- */
 export function mapRichnerProducts(json: unknown): { hits: CatalogHit[]; total: number | null } {
   const d = (json ?? {}) as R;
-  const list: R[] = Array.isArray(d.products) ? d.products : [];
+  if (!Array.isArray(d.products)) throw new Error("Richner-Format geändert");
+  const list: R[] = d.products;
   const hits = list.map((p): CatalogHit => {
     const id = String(p.productIdentification?.suppliersProductIdentification?.suppliersProductId ?? "");
     const desc = p.productDescriptions ?? {};
@@ -124,7 +136,9 @@ const decode = (s: string) =>
   s.replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
 
 export function parseEngelSearch(json: unknown): { hits: CatalogHit[]; total: number | null } {
-  const html = String(((json ?? {}) as R).vLeft ?? "");
+  const left = ((json ?? {}) as R).vLeft;
+  if (typeof left !== "string") throw new Error("ENGEL-Format geändert");
+  const html = left;
   const totalM = html.match(/data-treffer="(\d+)"/);
   const hits: CatalogHit[] = [];
   const re = /<a[^>]*href="([^"]*artid=(\d+)[^"]*)"[^>]*>([\s\S]*?)<\/a>/g;
@@ -143,8 +157,9 @@ export function parseEngelSearch(json: unknown): { hits: CatalogHit[]; total: nu
       hasVariants: true, lastUpdated: now(), source: "public",
     });
   }
-  if (html.trim() && !hits.length && totalM && Number(totalM[1]) > 0) throw new Error("ENGEL-Format geändert");
-  return { hits, total: totalM ? Number(totalM[1]) : hits.length };
+  if (!hits.length && (!totalM || Number(totalM[1]) > 0)) throw new Error("ENGEL-Format geändert");
+  // data-treffer also counts variants; only the listed articles can be loaded.
+  return { hits, total: hits.length };
 }
 
 /** Variant rows (gt-row-body) with prices in #groessePreis_{id}. Rows without a clean price are dropped. */
@@ -166,7 +181,7 @@ export function parseEngelVariants(html: string, base: CatalogHit): CatalogHit[]
     const orig = decode(row.match(/data-title="Orig\. Nr\.[^"]*"><span>([^<]*)</)?.[1] ?? "") || null;
     out.push({
       ...base, productName: text || name, variantId: id, supplierArticleNumber: nr, manufacturerArticleNumber: orig,
-      priceUnit: normUnit(unit), priceUnitQuantity: 1, publicGrossPrice: price,
+      ...splitPriceUnit(unit), publicGrossPrice: price,
       vatIncluded: /exkl/i.test(title) ? false : null, hasVariants: false, lastUpdated: now(),
     });
   }
@@ -180,7 +195,7 @@ export function parseEngelVariants(html: string, base: CatalogHit): CatalogHit[]
       const price = Number(one[2]);
       if (Number.isFinite(price)) out.push({
         ...base, productName: name, variantId: one[1]!, supplierArticleNumber: sku ?? base.supplierArticleNumber,
-        priceUnit: normUnit(unitTitle?.[2]?.trim()), priceUnitQuantity: 1, publicGrossPrice: price,
+        ...splitPriceUnit(unitTitle?.[2]), publicGrossPrice: price,
         vatIncluded: unitTitle ? unitTitle[1] === "inkl" : null, hasVariants: false, lastUpdated: now(),
       });
     }
@@ -217,6 +232,7 @@ export function createArrayScanner() {
   const items: unknown[] = [];
   return {
     items,
+    get started() { return started; },
     push(chunk: string) {
       const offset = buf.length;
       buf += chunk;

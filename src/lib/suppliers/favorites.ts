@@ -1,3 +1,4 @@
+import { sameUnit } from "@/lib/product-match";
 import type { CatalogHit, CatalogSupplier } from "./catalog";
 
 /** A product row previously snapshotted from a supplier catalogue. */
@@ -45,7 +46,7 @@ export function rankFavorites(rows: PickedProduct[], query: string, limit = 8): 
 /** Swap a favourite's stored snapshot for today's live hit (same supplier + article number). */
 export function withLivePrice(fav: Favorite, liveHits: CatalogHit[]): { hit: CatalogHit; fresh: boolean } {
   const art = fav.hit.supplierArticleNumber;
-  const live = art ? liveHits.find((h) => h.supplierId === fav.hit.supplierId && h.supplierArticleNumber === art && !h.hasVariants && unitPriceOf(h) != null) : undefined;
+  const live = art ? liveHits.find((h) => h.supplierId === fav.hit.supplierId && h.supplierArticleNumber === art && !h.hasVariants && unitPriceOf(h) != null && (!h.priceUnit || sameUnit(h.priceUnit, fav.hit.priceUnit))) : undefined;
   return live ? { hit: live, fresh: true } : { hit: fav.hit, fresh: false };
 }
 const unitPriceOf = (h: CatalogHit) => h.customerNetPrice ?? h.publicGrossPrice;

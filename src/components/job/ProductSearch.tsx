@@ -10,6 +10,11 @@ import { Input } from "@/components/ui/input";
 import { ProductEditor, type ProductDraft } from "./ProductEditor";
 import { SupplierSearch } from "./SupplierSearch";
 import { assignCatalogHit } from "@/lib/suppliers/add-to-offer";
+import { positionQuery } from "@/lib/suppliers/search-query";
+import { sameUnit } from "@/lib/product-match";
+import { unitPrice } from "@/lib/suppliers/catalog";
+
+type Position = { unit?: string | null; quantity?: number | null; preferred_brand?: string | null; dimensions?: string | null; finish?: string | null; source?: string | null };
 
 /**
  * Manual product picker. Live supplier hits can later be merged into the same list
@@ -19,19 +24,24 @@ export function ProductSearch({
   materialId,
   jobId,
   hint,
+  position,
   open,
   onClose,
 }: {
   materialId: string;
   jobId: string;
   hint?: string;
+  position?: Position;
   open: boolean;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
   const cats = useQuery(categoriesQuery());
   const products = useQuery(productsQuery());
-  const [q, setQ] = useState(hint ?? "");
+  const initial = positionQuery({ description: hint ?? "", brand: position?.preferred_brand, dimensions: position?.dimensions, finish: position?.finish });
+  const context = [hint, position?.preferred_brand, position?.dimensions, position?.finish].filter((v) => v?.trim()).join(" ");
+  const unit = position?.unit?.trim() || undefined;
+  const [q, setQ] = useState(initial);
   const [categoryId, setCategoryId] = useState("");
   const [draft, setDraft] = useState<ProductDraft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -42,13 +52,23 @@ export function ProductSearch({
     const rows = products.data ?? [];
     const library = rows.filter((p) => {
       if (categoryId && p.category_id !== categoryId) return false;
-      return matchesProduct(p, q, catName(p.category_id));
+      const cat = catName(p.category_id);
+      return matchesProduct(p, q, cat) || q.trim().split(/\s+/).every((w) => matchesProduct(p, w, cat));
     });
     // Live supplier hits can be concatenated here later (source: "live").
     return library.map((product) => ({ source: "library" as const, product }));
   }, [products.data, q, categoryId, cats.data]);
 
+  /** A different unit is only taken over when the owner agrees; quantities are never converted. */
+  function unitAgreed(next: string | null | undefined) {
+    const target = next?.trim() || "Stk";
+    if (!unit || sameUnit(unit, target)) return true;
+    const qty = position?.quantity != null ? `${Number(position.quantity)} ` : "";
+    return confirm(`Die Position ist in ${unit} erfasst, der Artikel wird pro ${target} verrechnet.\nDie Menge bleibt ${qty}${target}. Trotzdem übernehmen?`);
+  }
+
   async function pick(p: Product) {
+    if (!unitAgreed(p.unit)) return;
     setBusy(true);
     try {
       await assignLibraryProduct(materialId, p);
@@ -67,11 +87,14 @@ export function ProductSearch({
       <SupplierSearch
         open={open}
         title={hint ? `Produkt für «${hint}»` : "Produkt auswählen"}
-        initialQuery={hint}
+        initialQuery={initial}
+        context={context}
+        unit={unit}
         onClose={onClose}
         onPick={async (hit) => {
+          if (unitPrice(hit) != null && !unitAgreed(hit.priceUnit)) return;
           try {
-            await assignCatalogHit(materialId, hit);
+            await assignCatalogHit(materialId, hit, position);
             toast.success("Produkt mit Preis übernommen");
             qc.invalidateQueries({ queryKey: ["materials", jobId] });
             qc.invalidateQueries({ queryKey: ["products"] });
@@ -109,7 +132,7 @@ export function ProductSearch({
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </select>
-            <Button className="h-12 w-full font-semibold" onClick={() => setDraft({ name: q, category_id: categoryId || null, unit: "Stk" })}>
+            <Button className="h-12 w-full font-semibold" onClick={() => setDraft({ name: hint?.trim() || q, category_id: categoryId || null, unit: unit ?? "Stk" })}>
               + Neues Produkt
             </Button>
             {products.isLoading && <p className="text-sm text-muted-foreground">Laden…</p>}
@@ -139,6 +162,8 @@ export function ProductSearch({
                 <div className="mt-1 font-mono text-sm">
                   EK {p.purchase_price != null ? formatCHF(Number(p.purchase_price)) : "–"} · VK{" "}
                   {p.sales_price != null ? formatCHF(Number(p.sales_price)) : p.markup != null ? `Zuschlag ${p.markup}%` : "–"}
+                  {` · pro ${p.unit || "Stk"}`}
+                  {p.sales_price == null && p.purchase_price == null ? " · Preis fehlt" : ""}
                 </div>
               </button>
               );

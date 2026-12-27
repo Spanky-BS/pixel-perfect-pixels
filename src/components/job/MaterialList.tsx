@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Field } from "@/components/CustomerForm";
 import { StatusBadge } from "@/components/Brand";
 import { categoriesQuery } from "@/lib/queries";
-import { MATERIAL_STATUSES, UNITS, displayMaterialStatus, type Material } from "@/lib/app";
+import { MATERIAL_STATUSES, unitOptions, displayMaterialStatus, type Material } from "@/lib/app";
 import { quantityError } from "@/lib/money";
 import { ProductSearch } from "./ProductSearch";
 
@@ -71,7 +71,7 @@ export function MaterialEditor({ draft, onClose }: { draft: Draft | null; onClos
               <Field label="Menge"><Input className="h-12 text-base" inputMode="decimal" type="number" step="any" value={cur.quantity ?? 1} onChange={(e) => set("quantity", Number(e.target.value))} /></Field>
               <Field label="Einheit">
                 <select value={cur.unit ?? "Stk"} onChange={(e) => set("unit", e.target.value)} className="h-12 w-full rounded-md border border-input bg-card px-3 text-base">
-                  {UNITS.map((u) => <option key={u}>{u}</option>)}
+                  {unitOptions(cur.unit).map((u) => <option key={u}>{u}</option>)}
                 </select>
               </Field>
             </div>
@@ -179,6 +179,7 @@ export function MaterialList({ jobId, onEdit, readOnly }: { jobId: string; onEdi
           materialId={searchFor.id}
           jobId={jobId}
           hint={searchFor.description}
+          position={searchFor}
           onClose={() => setSearchFor(null)}
         />
       )}

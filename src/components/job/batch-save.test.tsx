@@ -86,6 +86,24 @@ async function analyseService() {
 const applyService = () => fireEvent.click(screen.getByRole("button", { name: "Vorschläge übernehmen" }));
 
 describe("Regie: KI-Übernahme", () => {
+  it("verlangt einen fehlenden Materialpreis und lässt bewusst CHF 0 zu", async () => {
+    const proposal = serviceProposal();
+    h.run.mockResolvedValue({ ...proposal, material: [{ ...proposal.material[0], salesPrice: null }] });
+    mount(<ServiceAiCapture jobId={job} onPhotoFiles={() => {}} />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Text" }));
+    fireEvent.change(screen.getByPlaceholderText(/Siphon ersetzt/), { target: { value: "Siphon ersetzt" } });
+    await analyseService();
+    applyService();
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(expect.stringContaining("Preis fehlt")));
+    expect(db().rows("service_material_entries")).toHaveLength(0);
+    fireEvent.change(screen.getByPlaceholderText("Preis fehlt"), { target: { value: "0" } });
+    applyService();
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalled());
+    expect(db().rows("service_material_entries")).toHaveLength(1);
+    expect(Number(db().rows("service_material_entries")[0]!.sales_price)).toBe(0);
+  });
+
   it("speichert bei einem Fehler mittendrin nichts und übernimmt beim zweiten Versuch vollständig", async () => {
     await openService();
     db().faults.push({ table: "service_material_entries", op: "insert" });

@@ -17,6 +17,11 @@ export function displayMaterialStatus(status: string) {
   return status === "Produkt suchen" ? "Offen" : status;
 }
 export const UNITS = ["Stk", "m", "m²", "Set", "Pkg", "l", "kg"];
+/** Keeps a stored unit selectable even when it is not one of the usual ones. */
+export function unitOptions(current: unknown) {
+  const u = typeof current === "string" ? current.trim() : "";
+  return u && !UNITS.includes(u) ? [...UNITS, u] : UNITS;
+}
 export const PHOTO_CATEGORIES = ["Vorher", "Nachher", "Bestand", "Schaden", "Anschluss", "Masse", "Typenschild", "Sonstiges"];
 export const SERVICE_PHOTO_CATEGORIES = ["Vorher", "Während Arbeit", "Nachher", "Allgemein"] as const;
 export type ServicePhotoCategory = (typeof SERVICE_PHOTO_CATEGORIES)[number];

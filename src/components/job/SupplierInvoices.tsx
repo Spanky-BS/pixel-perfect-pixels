@@ -16,6 +16,7 @@ import { effectiveUnitEk, extractionLabel, fetchJobInvoices, findCostDuplicate, 
 import { ALREADY_SAVED, SAVE_FAILED, applySupplierInvoiceMatch, newOperationId, saveError, saveSupplierInvoiceReview } from "@/lib/batch-save";
 import { useSaveOperation } from "@/components/job/useSaveOperation";
 import { matchInvoiceLine } from "@/lib/invoice-match";
+import { sameUnit } from "@/lib/product-match";
 import { INVOICE_ALREADY_CONFIRMED } from "@/lib/invoice-cost";
 import { productsQuery } from "@/lib/queries";
 import type { Product } from "@/lib/products";
@@ -350,6 +351,7 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
           <SheetHeader><SheetTitle>Produktabgleich {queue ? `${qi + 1} / ${queue.length}` : ""}</SheetTitle></SheetHeader>
           {curQ && queueInv && (
             <MatchCard
+              key={curQ.id}
               item={curQ}
               product={matched}
               products={products.data ?? []}
@@ -407,8 +409,9 @@ function MatchCard({
       const ek = effectiveUnitEk(item);
       if (prod) {
         payload.price_product_id = prod.id;
-        payload.price = ek;
-        payload.price_mode = ek == null ? "date" : patch.price_decision === "project_only" ? "history" : applyMaster ? "apply_master" : "observe";
+        const comparable = !item.unit?.trim() || sameUnit(item.unit, prod.unit);
+        payload.price = comparable ? ek : null;
+        payload.price_mode = ek == null || !comparable ? "date" : patch.price_decision === "project_only" ? "history" : applyMaster ? "apply_master" : "observe";
       }
     }
     await store(payload, later ? "Zurückgestellt" : "Übernommen");
@@ -431,6 +434,7 @@ function MatchCard({
       supplier_article_no: item.supplier_article_no,
       supplier_name: invoice.supplier_name,
       unit_price: newP,
+      unit: item.unit,
     },
     products,
   ).reasons;

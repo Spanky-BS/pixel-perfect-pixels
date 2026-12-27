@@ -23,7 +23,8 @@ import {
   type Labour,
   type Material,
 } from "@/lib/app";
-import { extraLabour, quotedLabour } from "@/lib/project-quote";
+import { extraLabour, linkedProduct, quotedLabour } from "@/lib/project-quote";
+import { unitSalesPrice } from "@/lib/products";
 import { hoursError, quantityError, settingsHourlyRate } from "@/lib/money";
 import { SupplierSearch } from "@/components/job/SupplierSearch";
 import { addCatalogHitAsExtraMaterial } from "@/lib/suppliers/add-to-offer";
@@ -118,6 +119,10 @@ export function AusfuehrungWorkspace({
     qc.invalidateQueries({ queryKey: ["materials", jobId] });
   }
 
+  const missingPrice = (m: Material) => {
+    const p = linkedProduct(m as Parameters<typeof linkedProduct>[0]);
+    return !p || unitSalesPrice(p) == null;
+  };
   const qtyEditor = (m: Material) => (
     <div className="flex items-center gap-2">
       <Input
@@ -202,7 +207,7 @@ export function AusfuehrungWorkspace({
           <ul className="divide-y rounded-lg border">
             {extraMaterials.map((m) => (
               <li key={m.id} className="flex items-center gap-2 px-3 py-2">
-                <span className="min-w-0 flex-1 text-sm font-medium">{m.description || "–"}</span>
+                <span className="min-w-0 flex-1 text-sm font-medium">{m.description || "–"}{missingPrice(m) && <span className="block text-xs font-normal text-muted-foreground">Preis fehlt</span>}</span>
                 {qtyEditor(m)}
                 <button type="button" aria-label="Entfernen" className="flex h-10 w-8 items-center justify-center text-destructive" onClick={() => void removeMaterial(m.id)}><Trash2 className="h-4 w-4" /></button>
               </li>
@@ -559,7 +564,7 @@ export function ProjectExecutionCapture({
                 <p className="font-medium">{row.materialId ? "Material IST" : "Zusatzmaterial"}: {row.description}</p>
                 <div className="grid grid-cols-2 gap-2">
                   <Field label="Menge"><Input className="h-11 text-base" type="number" inputMode="decimal" value={row.quantity} onChange={(e) => setMaterial(material.map((r, j) => j === i ? { ...r, quantity: Number(e.target.value) } : r))} /></Field>
-                  <Field label="Einheit"><Input className="h-11 text-base" value={row.unit} onChange={(e) => setMaterial(material.map((r, j) => j === i ? { ...r, unit: e.target.value } : r))} /></Field>
+                  <Field label="Einheit"><Input className="h-11 text-base" value={row.unit} readOnly={!!row.materialId} onChange={(e) => setMaterial(material.map((r, j) => j === i ? { ...r, unit: e.target.value } : r))} /></Field>
                 </div>
               </div>
             </label>

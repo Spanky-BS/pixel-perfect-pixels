@@ -4,6 +4,7 @@
  */
 import { ESTIMATE_SOURCE, EXECUTION_SOURCE } from "@/lib/app";
 import { guessRubric } from "@/lib/rubrics";
+import { sameUnit } from "@/lib/product-match";
 
 export type SourceStamp = {
   id: string;
@@ -223,10 +224,14 @@ export function buildProposals(input: {
     seen.add(key);
     const existing = materialByKey.get(key);
     const quantity = Number.isFinite(item.quantity) && item.quantity > 0 ? item.quantity : 1;
-    const unit = item.unit.trim() || "Stk";
+    const proposed = item.unit.trim() || "Stk";
+    const current = existing ? existing.unit || "Stk" : null;
+    // A position with an assigned product keeps that product's unit; quantities are not converted.
+    if (existing?.productId && current && !sameUnit(current, proposed)) continue;
+    const unit = existing?.productId && current ? current : proposed;
     const action: ProposalAction = !existing
       ? "new"
-      : sameNumber(existing.quantity, quantity) && (existing.unit || "Stk") === unit
+      : sameNumber(existing.quantity, quantity) && current === unit
         ? "same"
         : "change";
     if (action === "same") continue;

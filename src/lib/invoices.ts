@@ -79,6 +79,8 @@ export function planInvoiceMatches(invoice: SupplierInvoice, items: SupplierInvo
   const remaining: SupplierInvoiceItem[] = [];
   const matches: InvoiceMatchSave[] = [];
   for (const item of items) {
+    // An assignment that is already stored stays as it is.
+    if (item.product_id || item.review_status === "erledigt") continue;
     const ek = effectiveUnitEk(item);
     const m = matchInvoiceLine(
       {
@@ -88,6 +90,7 @@ export function planInvoiceMatches(invoice: SupplierInvoice, items: SupplierInvo
         supplier_article_no: item.supplier_article_no,
         supplier_name: invoice.supplier_name,
         unit_price: ek,
+        unit: item.unit,
       },
       products,
     );

@@ -122,6 +122,14 @@ export function priceError(value: unknown): string | null {
   return null;
 }
 
+/** A missing material price is never stored as CHF 0; an explicit 0 stays valid. */
+export function materialPriceError(value: unknown, label?: string): string | null {
+  if (value == null || (typeof value === "string" && !value.trim())) {
+    return `Preis fehlt${label ? ` für «${label}»` : ""}. Bitte Preis eintragen – CHF 0 nur bei kostenlosem Material.`;
+  }
+  return priceError(value);
+}
+
 export function isBillablePrice(value: unknown) {
   const n = parseAmountInput(value);
   return n != null && n >= 0;

@@ -124,6 +124,7 @@ export function OfferteWorkspace({
           </div>
           <div className="mt-1 text-[34px] font-semibold leading-none tracking-tight tabular">{formatCHF(round5(totals.total))}</div>
           <div className="mt-2 text-sm opacity-80 tabular">Netto {formatCHF(totals.subtotal)} · MWST {vatRate}% {formatCHF(totals.vat)}{totals.roundingDiff !== 0 ? ` · Rundung ${formatCHF(totals.roundingDiff)}` : ""}</div>
+          {totals.unpriced > 0 && <div className="mt-1 text-sm font-medium">{totals.unpriced} Materialposition{totals.unpriced === 1 ? "" : "en"} ohne Preis – Total unvollständig</div>}
         </div>
         <div className="flex items-center justify-between border-t border-primary-foreground/15 px-5 py-2.5 text-sm">
           <span className="opacity-80">{locked ? "Vom Kunden bestätigt" : `Gültig ${validDays} Tage`}</span>
@@ -230,7 +231,7 @@ export function OfferteWorkspace({
       )}
 
       {productFor && (
-        <ProductSearch open materialId={productFor.id} jobId={jobId} hint={productFor.description} onClose={() => setProductFor(null)} />
+        <ProductSearch open materialId={productFor.id} jobId={jobId} hint={productFor.description} position={productFor} onClose={() => setProductFor(null)} />
       )}
     </div>
   );
@@ -375,7 +376,7 @@ function OffertePdfActions({
           <Mail className="h-4 w-4 text-primary" /> Per E-Mail senden
         </button>
       </div>
-      {totals.unpriced > 0 && <p className="px-1 text-xs text-muted-foreground">Material ohne Preis erscheint im PDF mit «–».</p>}
+      {totals.unpriced > 0 && <p className="px-1 text-xs text-muted-foreground">{itemized ? "Material ohne Preis erscheint im PDF mit «–»." : "Material ohne Preis fehlt im Rubriktotal des PDF."}</p>}
       {totals.unresolvedRates > 0 && <p className="px-1 text-xs text-muted-foreground">Positionen ohne gültigen Stundenansatz erscheinen im PDF mit «–».</p>}
       <div aria-hidden style={{ position: "fixed", left: "-10000px", top: 0, width: "190mm" }}>
         <style>{SERVICE_REPORT_CSS}</style>
@@ -481,6 +482,7 @@ export function QuoteTotalsCard({ jobId, offerDiscount = 0 }: { jobId: string; o
       {totals.roundingDiff !== 0 && <Row label="Rundungsdifferenz" value={formatCHF(totals.roundingDiff)} />}
       <Row label="Total CHF" value={formatCHF(totals.total)} bold />
       {totals.unresolvedRates > 0 && <p className="mt-2 text-xs text-muted-foreground">{totals.unresolvedRates} Position ohne gültigen Stundenansatz.</p>}
+      {totals.unpriced > 0 && <p className="mt-2 text-xs text-muted-foreground">{totals.unpriced} Materialposition{totals.unpriced === 1 ? "" : "en"} ohne Preis.</p>}
     </section>
   );
 }

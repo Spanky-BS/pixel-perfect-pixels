@@ -10,11 +10,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { CustomerPicker, Field } from "@/components/CustomerForm";
 import { customerInvoicesQuery, customersQuery, invalidateJobDocuments, settingsQuery, productsQuery } from "@/lib/queries";
 import { nextSiteOnCustomerChange, partyChangeBlockReason, siteFromCustomer, siteFromParts } from "@/lib/job-party";
-import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, UNITS, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
+import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, unitOptions, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
 import { cropCanvasInk } from "@/lib/signature";
 import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, missingServiceExtras, serviceExtraLabel } from "@/lib/service-billing";
-import { classifyHourlyRate, hoursError, hourlyRateError, isBillablePrice, isBillableQuantity, lineAmount, priceError, quantityError, settingsHourlyRate, sumAmounts } from "@/lib/money";
-import { unitSalesPrice, type Product } from "@/lib/products";
+import { classifyHourlyRate, hoursError, hourlyRateError, isBillablePrice, isBillableQuantity, lineAmount, materialPriceError, priceError, quantityError, settingsHourlyRate, sumAmounts } from "@/lib/money";
+import type { Product } from "@/lib/products";
+import { librarySalesPrice } from "@/lib/material-capture";
 import { Row } from "./Kalkulation";
 import { SupplierSearch } from "./SupplierSearch";
 import { addCatalogHitToService } from "@/lib/suppliers/add-to-offer";
@@ -206,10 +207,11 @@ export function ServiceMaterial({
         title="Material"
         onClose={() => setSearchOpen(false)}
         footer={
-          <button type="button" onClick={() => { setSearchOpen(false); setD({ job_id: jobId, quantity: 1, unit: "Stk", sales_price: 0 }); }} className="h-11 w-full rounded-xl border border-dashed border-border text-sm font-medium text-primary">Manuell erfassen (ohne Katalog)</button>
+          <button type="button" onClick={() => { setSearchOpen(false); setD({ job_id: jobId, quantity: 1, unit: "Stk", sales_price: null }); }} className="h-11 w-full rounded-xl border border-dashed border-border text-sm font-medium text-primary">Manuell erfassen (ohne Katalog)</button>
         }
         onPick={async (hit) => {
           try {
+            if (!settings.isSuccess) throw new Error("Einstellungen werden noch geladen");
             await addCatalogHitToService(jobId, hit, Number(settings.data?.default_material_markup ?? 0));
             toast.success("Material erfasst – Menge anpassen falls nötig");
             refresh();
@@ -222,9 +224,9 @@ export function ServiceMaterial({
       <EditSheet title="Material" row={d} onClose={() => setD(null)} onSave={async () => {
         const qtyErr = quantityError(d?.["quantity"] ?? 1);
         if (qtyErr) throw new Error(qtyErr);
-        const priceErr = priceError(d?.["sales_price"] ?? 0);
+        const priceErr = materialPriceError(d?.["sales_price"]);
         if (priceErr) throw new Error(priceErr);
-        await saveRow("service_material_entries", { ...d!, sales_price: Number(d!["sales_price"] ?? 0), quantity: Number(d!["quantity"] ?? 1) });
+        await saveRow("service_material_entries", { ...d!, sales_price: Number(d!["sales_price"]), quantity: Number(d!["quantity"] ?? 1) });
         refresh();
         setD(null);
       }}>
@@ -238,7 +240,7 @@ export function ServiceMaterial({
                 onChange={(e) => {
                   const p = products.data?.find((x) => x.id === e.target.value) as Product | undefined;
                   if (!p || !d) return;
-                  const vk = unitSalesPrice(p) ?? Number(p.purchase_price ?? 0);
+                  const vk = librarySalesPrice(p, settings.isSuccess ? Number(settings.data?.default_material_markup ?? 0) : null);
                   setD({
                     ...d,
                     description: p.name,
@@ -259,11 +261,12 @@ export function ServiceMaterial({
             {num("quantity", "Menge")}
             <Field label="Einheit">
               <select className="h-12 w-full rounded-md border border-input bg-card px-3 text-base" value={String(d["unit"] ?? "Stk")} onChange={(e) => setD({ ...d, unit: e.target.value })}>
-                {UNITS.map((u) => <option key={u}>{u}</option>)}
+                {unitOptions(d["unit"]).map((u) => <option key={u}>{u}</option>)}
               </select>
             </Field>
           </div>
           <div className="grid grid-cols-2 gap-3">{num("purchase_price", "EK (optional)")}{num("sales_price", "VK CHF")}</div>
+          {d["sales_price"] == null && <p className="text-xs text-muted-foreground">Preis fehlt. Bitte VK eintragen (CHF 0 für kostenloses Material).</p>}
           <div className="grid grid-cols-2 gap-3">{txt("supplier", "Lieferant (optional)")}{txt("supplier_article_no", "Art.-Nr. (optional)")}</div>
           {txt("notes", "Notiz")}
         </>}
