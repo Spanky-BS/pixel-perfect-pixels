@@ -1,8 +1,8 @@
 import { supabase } from "@/integrations/supabase/client";
-import type { Tables, TablesUpdate } from "@/integrations/supabase/types";
+import type { Tables } from "@/integrations/supabase/types";
 import type { Product } from "@/lib/products";
 import { matchInvoiceLine } from "@/lib/invoice-match";
-import { effectiveUnitEk, invoiceNetCost, needsBaselineHistory, type InvoiceNetResult } from "@/lib/invoice-cost";
+import { effectiveUnitEk, invoiceNetCost, type InvoiceNetResult } from "@/lib/invoice-cost";
 
 export type SupplierInvoice = Tables<"supplier_invoices">;
 export type SupplierInvoiceItem = Tables<"supplier_invoice_items">;
@@ -61,60 +61,23 @@ export function invoiceNet(inv: Pick<SupplierInvoice, "net_total" | "gross_total
   return r.complete ? r.net : 0;
 }
 
-export async function recordPriceHistory(row: {
-  product_id: string;
-  supplier_name: string | null;
-  purchase_price: number;
-  invoice_date: string | null;
-  supplier_invoice_id: string | null;
-}) {
-  const { error } = await supabase.from("product_price_history").insert(row);
-  if (error) throw error;
-}
+export type InvoiceMatchSave = {
+  id?: string;
+  match_kind?: string | null;
+  matched_product_id?: string | null;
+  product_id?: string | null;
+  new_product?: string;
+  price_decision?: string;
+  review_status: string;
+  price_mode: "none" | "history" | "observe" | "apply_master" | "date";
+  price_product_id?: string | null;
+  price?: number | null;
+};
 
-export async function ensureMasterPriceInHistory(product: Pick<Product, "id" | "purchase_price" | "supplier_name">) {
-  const master = product.purchase_price != null ? Number(product.purchase_price) : null;
-  if (master == null) return;
-  const { data, error } = await supabase.from("product_price_history").select("purchase_price").eq("product_id", product.id);
-  if (error) throw error;
-  const existing = (data ?? []).map((r) => Number(r.purchase_price));
-  if (!needsBaselineHistory(existing, master)) return;
-  await recordPriceHistory({
-    product_id: product.id,
-    supplier_name: product.supplier_name,
-    purchase_price: master,
-    invoice_date: null,
-    supplier_invoice_id: null,
-  });
-}
-
-export async function recordObservedPurchasePrice(opts: {
-  product: Pick<Product, "id" | "purchase_price" | "supplier_name">;
-  purchase_price: number;
-  supplier_name: string | null;
-  invoice_date: string | null;
-  supplier_invoice_id: string;
-  updateMaster: boolean;
-}) {
-  if (opts.updateMaster) await ensureMasterPriceInHistory(opts.product);
-  await recordPriceHistory({
-    product_id: opts.product.id,
-    supplier_name: opts.supplier_name,
-    purchase_price: opts.purchase_price,
-    invoice_date: opts.invoice_date,
-    supplier_invoice_id: opts.supplier_invoice_id,
-  });
-  const patch: TablesUpdate<"products"> = { last_purchase_date: opts.invoice_date };
-  if (opts.updateMaster) {
-    patch.purchase_price = opts.purchase_price;
-    if (opts.supplier_name) patch.supplier_name = opts.supplier_name;
-  }
-  const { error } = await supabase.from("products").update(patch).eq("id", opts.product.id);
-  if (error) throw error;
-}
-
-export async function applyInvoiceMatches(invoice: SupplierInvoice, items: SupplierInvoiceItem[], products: Product[]) {
+/** Plans the automatic product matching that is stored together with the confirmation. */
+export function planInvoiceMatches(invoice: SupplierInvoice, items: SupplierInvoiceItem[], products: Product[]) {
   const remaining: SupplierInvoiceItem[] = [];
+  const matches: InvoiceMatchSave[] = [];
   for (const item of items) {
     const ek = effectiveUnitEk(item);
     const m = matchInvoiceLine(
@@ -128,26 +91,21 @@ export async function applyInvoiceMatches(invoice: SupplierInvoice, items: Suppl
       },
       products,
     );
-    const patch: TablesUpdate<"supplier_invoice_items"> = {
+    const match: InvoiceMatchSave = {
+      id: item.id,
       match_kind: m.kind,
       matched_product_id: m.product?.id ?? null,
+      review_status: item.review_status,
+      price_mode: "none",
     };
     const lowConfidence = item.confidence === "niedrig" || invoice.extraction_confidence === "niedrig";
     const missingArt = !item.manufacturer_article_no?.trim() && !item.supplier_article_no?.trim();
     if (m.kind === "exact_match" && m.product && ek != null && !lowConfidence && !missingArt) {
-      patch.product_id = m.product.id;
-      patch.review_status = "erledigt";
-      await recordObservedPurchasePrice({
-        product: m.product,
-        purchase_price: ek,
-        supplier_name: invoice.supplier_name,
-        invoice_date: invoice.invoice_date,
-        supplier_invoice_id: invoice.id,
-        updateMaster: false,
-      });
+      Object.assign(match, { product_id: m.product.id, review_status: "erledigt", price_mode: "observe", price_product_id: m.product.id, price: ek });
+    } else {
+      remaining.push({ ...item, match_kind: m.kind, matched_product_id: m.product?.id ?? null });
     }
-    await supabase.from("supplier_invoice_items").update(patch).eq("id", item.id);
-    if (patch.review_status !== "erledigt") remaining.push({ ...item, ...patch } as SupplierInvoiceItem);
+    matches.push(match);
   }
-  return remaining;
+  return { matches, remaining };
 }

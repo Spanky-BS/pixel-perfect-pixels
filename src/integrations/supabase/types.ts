@@ -992,6 +992,39 @@ export type Database = {
           },
         ]
       }
+      save_operations: {
+        Row: {
+          created_at: string
+          job_id: string
+          kind: string
+          operation_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          job_id: string
+          kind: string
+          operation_id: string
+          user_id?: string
+        }
+        Update: {
+          created_at?: string
+          job_id?: string
+          kind?: string
+          operation_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "save_operations_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "jobs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       selected_products: {
         Row: {
           created_at: string
@@ -1649,9 +1682,55 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      apply_supplier_invoice_match: {
+        Args: { p_item_id: string; p_payload: Json }
+        Returns: boolean
+      }
       assign_service_report_number: {
         Args: { p_job_id: string }
         Returns: string
+      }
+      begin_save_operation: {
+        Args: { p_job_id: string; p_kind: string; p_operation_id: string }
+        Returns: boolean
+      }
+      save_cost_estimate: {
+        Args: { p_job_id: string; p_operation_id: string; p_payload: Json }
+        Returns: boolean
+      }
+      save_execution_entries: {
+        Args: { p_job_id: string; p_operation_id: string; p_payload: Json }
+        Returns: boolean
+      }
+      save_proposal_decisions: {
+        Args: { p_job_id: string; p_operation_id: string; p_payload: Json }
+        Returns: boolean
+      }
+      save_service_capture: {
+        Args: { p_job_id: string; p_operation_id: string; p_payload: Json }
+        Returns: boolean
+      }
+      save_supplier_invoice_extraction: {
+        Args: {
+          p_header: Json
+          p_invoice_id: string
+          p_items: Json
+          p_operation_id: string
+        }
+        Returns: boolean
+      }
+      save_supplier_invoice_review: {
+        Args: { p_invoice_id: string; p_operation_id: string; p_payload: Json }
+        Returns: boolean
+      }
+      write_job_positions: {
+        Args: {
+          p_job_id: string
+          p_only_source: boolean
+          p_payload: Json
+          p_source: string
+        }
+        Returns: undefined
       }
     }
     Enums: {

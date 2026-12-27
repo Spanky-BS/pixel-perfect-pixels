@@ -3,7 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { Sparkles, Check, X, Mic, Camera, FileText } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { ALREADY_SAVED, saveServiceCapture } from "@/lib/batch-save";
+import { useSaveOperation } from "@/components/job/useSaveOperation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -13,8 +14,7 @@ import { VoiceRecorder } from "@/components/job/VoiceRecorder";
 import { useImageSourceChooser } from "@/components/ImageSourceChooser";
 import { extractServiceCapture } from "@/lib/ai.functions";
 import { settingsQuery } from "@/lib/queries";
-import { VEHICLE_KIND, defaultTechnician, formatCHF } from "@/lib/app";
-import { pickVehicleExtra } from "@/lib/service-billing";
+import { defaultTechnician, formatCHF } from "@/lib/app";
 import { hoursError, priceError, quantityError, settingsHourlyRate } from "@/lib/money";
 
 type LabourDraft = { keep: boolean; description: string; hours: number | null };
@@ -45,8 +45,9 @@ export function ServiceAiCapture({
   const hasProposal = labour.length + material.length + extras.length > 0 || !!vehicle || !!notes;
 
   const analysing = useRef(false);
+  const save = useSaveOperation();
   async function analyze(opts?: { extraText?: string; usePhotos?: boolean }) {
-    if (analysing.current) return;
+    if (analysing.current || save.isRunning()) return;
     analysing.current = true;
     const extraText = opts?.extraText ?? prompt;
     setBusy(true);
@@ -57,6 +58,7 @@ export function ServiceAiCapture({
         toast.message("Nichts erkannt – Beschreibung ergänzen");
         return;
       }
+      save.reset();
       setLabour(r.labour.map((x) => ({ keep: true, description: x.description, hours: x.hours })));
       setMaterial(r.material.map((x) => ({
         keep: true,
@@ -91,6 +93,7 @@ export function ServiceAiCapture({
   });
 
   function discardAll() {
+    save.reset();
     setLabour([]);
     setMaterial([]);
     setExtras([]);
@@ -99,67 +102,46 @@ export function ServiceAiCapture({
   }
 
   async function apply() {
-    const technician = defaultTechnician(settings.data);
-    const rate = settingsHourlyRate(settings.data, "service");
-    if (rate == null) throw new Error("Stundenansatz aus den Einstellungen prüfen");
-    try {
-      for (const row of labour.filter((r) => r.keep)) {
-        const hoursErr = hoursError(row.hours, { requirePositive: true });
-        if (hoursErr || row.hours == null) throw new Error(hoursErr ?? "Stunden angeben");
-        const { error } = await supabase.from("service_labour_entries").insert({
-          job_id: jobId, description: row.description, hours: row.hours, hourly_rate: rate, technician,
-        });
-        if (error) throw error;
-      }
-      for (const row of material.filter((r) => r.keep)) {
-        const qtyErr = quantityError(row.quantity);
-        if (qtyErr) throw new Error(qtyErr);
-        const priceErr = priceError(row.salesPrice);
-        if (priceErr) throw new Error(priceErr);
-        const { error } = await supabase.from("service_material_entries").insert({
-          job_id: jobId, description: row.description, quantity: row.quantity, unit: row.unit, sales_price: row.salesPrice,
-        });
-        if (error) throw error;
-      }
-      for (const row of extras.filter((r) => r.keep)) {
-        const priceErr = priceError(row.amount);
-        if (priceErr) throw new Error(priceErr);
-        const { error } = await supabase.from("service_additional_costs").insert({
-          job_id: jobId, kind: row.kind, description: row.description, quantity: 1, price: row.amount,
-        });
-        if (error) throw error;
-      }
-      if (vehicle?.keep) {
-        const priceErr = priceError(vehicle.amount);
-        if (priceErr) throw new Error(priceErr);
-        const { data: existing } = await supabase.from("service_additional_costs").select("*").eq("job_id", jobId);
-        const row = pickVehicleExtra((existing ?? []) as Record<string, unknown>[]);
-        const id = row?.["id"];
-        if (typeof id === "string") {
-          const { error } = await supabase.from("service_additional_costs").update({
-            kind: VEHICLE_KIND, description: VEHICLE_KIND, quantity: 1, price: vehicle.amount,
-          }).eq("id", id);
-          if (error) throw error;
-        } else {
-          const { error } = await supabase.from("service_additional_costs").insert({
-            job_id: jobId, kind: VEHICLE_KIND, description: VEHICLE_KIND, quantity: 1, price: vehicle.amount,
-          });
-          if (error) throw error;
+    if (analysing.current) return;
+    await save.run(async (operationId) => {
+      const technician = defaultTechnician(settings.data);
+      const rate = settingsHourlyRate(settings.data, "service");
+      try {
+        if (rate == null) throw new Error("Stundenansatz aus den Einstellungen prüfen");
+        const payload = {
+          labour: labour.filter((r) => r.keep).map((row) => {
+            const hoursErr = hoursError(row.hours, { requirePositive: true });
+            if (hoursErr || row.hours == null) throw new Error(hoursErr ?? "Stunden angeben");
+            return { description: row.description, hours: row.hours, hourly_rate: rate, technician };
+          }),
+          material: material.filter((r) => r.keep).map((row) => {
+            const err = quantityError(row.quantity) ?? priceError(row.salesPrice);
+            if (err) throw new Error(err);
+            return { description: row.description, quantity: row.quantity, unit: row.unit, sales_price: row.salesPrice };
+          }),
+          extras: extras.filter((r) => r.keep).map((row) => {
+            const priceErr = priceError(row.amount);
+            if (priceErr) throw new Error(priceErr);
+            return { kind: row.kind, description: row.description, price: row.amount };
+          }),
+          vehicle: vehicle?.keep ? vehicle.amount : null,
+          notes: keepNotes && notes.trim() ? notes.trim() : null,
+        };
+        if (vehicle?.keep) {
+          const priceErr = priceError(vehicle.amount);
+          if (priceErr) throw new Error(priceErr);
         }
+        const replayed = await saveServiceCapture(jobId, operationId, payload);
+        toast.success(replayed ? ALREADY_SAVED : "KI-Vorschläge übernommen");
+        discardAll();
+        qc.invalidateQueries({ queryKey: ["service_labour_entries", jobId] });
+        qc.invalidateQueries({ queryKey: ["service_material_entries", jobId] });
+        qc.invalidateQueries({ queryKey: ["service_additional_costs", jobId] });
+        qc.invalidateQueries({ queryKey: ["job", jobId] });
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Übernehmen fehlgeschlagen");
       }
-      if (keepNotes && notes.trim()) {
-        const { error } = await supabase.from("jobs").update({ completion_notes: notes.trim() }).eq("id", jobId);
-        if (error) throw error;
-      }
-      toast.success("KI-Vorschläge übernommen");
-      discardAll();
-      qc.invalidateQueries({ queryKey: ["service_labour_entries", jobId] });
-      qc.invalidateQueries({ queryKey: ["service_material_entries", jobId] });
-      qc.invalidateQueries({ queryKey: ["service_additional_costs", jobId] });
-      qc.invalidateQueries({ queryKey: ["job", jobId] });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Übernehmen fehlgeschlagen");
-    }
+    });
   }
 
   const methodBtn = (id: "sprache" | "foto" | "text", icon: React.ReactNode, label: string, onClick: () => void) => (
@@ -268,8 +250,8 @@ export function ServiceAiCapture({
             </div>
           ) : null}
           <div className="grid grid-cols-2 gap-2">
-            <Button variant="outline" className="h-12" onClick={discardAll}><X className="h-4 w-4" /> Verwerfen</Button>
-            <Button className="h-12 font-semibold" onClick={() => void apply()}><Check className="h-4 w-4" /> Vorschläge übernehmen</Button>
+            <Button variant="outline" className="h-12" disabled={save.saving} onClick={discardAll}><X className="h-4 w-4" /> Verwerfen</Button>
+            <Button className="h-12 font-semibold" disabled={save.saving || busy} onClick={() => void apply()}><Check className="h-4 w-4" /> Vorschläge übernehmen</Button>
           </div>
         </section>
       )}

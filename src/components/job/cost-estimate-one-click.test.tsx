@@ -2,13 +2,27 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Write = { table: string; op: "insert" | "update" | "delete"; payload: unknown };
+type EstimatePayload = {
+  labour_inserts?: object[]; material_inserts?: object[]; labour_updates?: object[]; labour_deletes?: string[]; material_deletes?: string[];
+  estimate: { tolerance: number; sections: object[] };
+};
 const db = vi.hoisted(() => ({
   writes: [] as Array<{ table: string; op: "insert" | "update" | "delete"; payload: unknown }>,
   rows: {} as Record<string, Array<Record<string, unknown>>>,
   result: "ready" as "ready" | "unchanged" | "empty" | null,
 }));
 vi.mock("@/integrations/supabase/client", () => ({
-  supabase: { from: (table: string) => {
+  supabase: { rpc: async (_name: string, { p_job_id, p_payload }: { p_job_id: string; p_payload: EstimatePayload }) => {
+    const add = (table: string, op: "insert" | "update" | "delete", payload: unknown) => db.writes.push({ table, op, payload });
+    if (p_payload.labour_inserts?.length) add("labour_items", "insert", p_payload.labour_inserts.map((r: object) => ({ ...r, source: "estimate" })));
+    if (p_payload.material_inserts?.length) add("material_requirements", "insert", p_payload.material_inserts.map((r: object) => ({ ...r, source: "estimate" })));
+    for (const r of p_payload.labour_updates ?? []) add("labour_items", "update", r);
+    for (const r of p_payload.labour_deletes ?? []) add("labour_items", "delete", r);
+    for (const r of p_payload.material_deletes ?? []) add("material_requirements", "delete", r);
+    add("cost_estimates", "insert", { job_id: p_job_id, tolerance: p_payload.estimate.tolerance });
+    for (const r of p_payload.estimate.sections) add("cost_estimate_items", "insert", r);
+    return { data: false, error: null };
+  }, from: (table: string) => {
     const read = () => ({ data: db.rows[table] ?? [], count: (db.rows[table] ?? []).length, error: null });
     const chain = {
       select: () => chain, eq: () => chain, order: () => chain, limit: () => chain, in: () => chain,

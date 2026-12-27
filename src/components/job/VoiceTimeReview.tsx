@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -16,7 +16,7 @@ export function VoiceTimeReview({
   technician: string;
   showDate?: boolean;
   onCancel: () => void;
-  onConfirm: (rows: Array<{ hours: number; activity: string }>, meta: { date: string; technician: string }) => Promise<void>;
+  onConfirm: (rows: Array<{ hours: number; activity: string }>, meta: { date: string; technician: string; operationId: string }) => Promise<void>;
 }) {
   const parsed = useMemo(() => parseVoiceTime(transcript), [transcript]);
   const [drafts, setDrafts] = useState<VoiceTimeDraft[]>(() => draftsFromParse(parsed));
@@ -24,24 +24,29 @@ export function VoiceTimeReview({
   const [tech, setTech] = useState(technician);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const running = useRef(false);
+  const operationId = useRef<string | null>(null);
 
   function update(index: number, patch: Partial<VoiceTimeDraft>) {
     setDrafts((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   }
 
   async function save() {
+    if (running.current) return;
     const checked = confirmVoiceDrafts(drafts);
     if (!checked.ok) {
       setError(checked.error);
       return;
     }
+    running.current = true;
     setSaving(true);
     setError(null);
     try {
-      await onConfirm(checked.rows, { date, technician: tech.trim() || technician });
+      await onConfirm(checked.rows, { date, technician: tech.trim() || technician, operationId: (operationId.current ??= crypto.randomUUID()) });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Speichern fehlgeschlagen");
     } finally {
+      running.current = false;
       setSaving(false);
     }
   }

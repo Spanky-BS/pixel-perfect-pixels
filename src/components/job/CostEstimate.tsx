@@ -9,7 +9,9 @@ import { settingsHourlyRate } from "@/lib/money";
 import { ESTIMATE_DISCLAIMER, ESTIMATE_SECTIONS, formatCHF, roundTo } from "@/lib/app";
 import { breakdownFromGuide, estimateFromGuide, type GuideLine, type GuideMaterial, type GuideLabour } from "@/lib/price-guide";
 import { useAnalyzeAndApply } from "@/components/job/AiAnalysis";
-import { applyAnalysisToEstimate } from "@/lib/estimate-apply";
+import { expectedPositions, prepareEstimate, readPositions, type EstimateLabourRow, type EstimateMaterialRow } from "@/lib/estimate-apply";
+import { ALREADY_SAVED, SAVE_FAILED, SaveError, newOperationId, operationSaved, saveCostEstimate, saveError } from "@/lib/batch-save";
+import { useSaveOperation } from "@/components/job/useSaveOperation";
 import { estimateRows, hasSeparatedEstimate, planEstimateWrite } from "@/lib/estimate-offer";
 import { JobHints } from "@/components/job/JobHints";
 import { useLabour } from "@/components/job/LabourList";
@@ -41,8 +43,15 @@ function useEstimateSnapshot(jobId: string): HintSnapshot | null {
 async function hasCaptures(jobId: string) {
   const r = await Promise.all(["voice_notes", "job_photos", "job_documents"].map((t) =>
     supabase.from(t as "voice_notes").select("id", { count: "exact", head: true }).eq("job_id", jobId)));
+  const failed = r.find((x) => x.error)?.error;
+  if (failed) throw saveError(failed);
   return r.some((x) => (x.count ?? 0) > 0);
 }
+
+type EstimatePayload = Parameters<typeof saveCostEstimate>[2];
+type PendingEstimate = { id: string; payload: EstimatePayload; skipped: string[]; rubrics: string | null };
+const rubricsOf = (est: { id: string; cost_estimate_items: Array<{ id: string; description: string; amount: number }> } | undefined) =>
+  JSON.stringify(est ? [est.id, est.cost_estimate_items.map((i) => [i.id, i.description, Number(i.amount)]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))] : null);
 
 export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, questions }: { jobId: string; onWantsOffer: () => void; onSkipEstimate: () => void; onDeclined: () => void; questions?: React.ReactNode }) {
   const qc = useQueryClient();
@@ -71,33 +80,68 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
     qc.invalidateQueries({ queryKey: ["estimate-lines", jobId] });
   };
 
-  async function writeEstimate() {
-    const [m, l] = await guideInput(jobId);
-    const amounts = estimateFromGuide(m, l, rates);
+  // An unresolved save keeps its id and payload until its outcome is known.
+  const pendingEstimate = useRef<(PendingEstimate & { jobId: string }) | null>(null);
+  const unresolvedEstimate = () => (pendingEstimate.current?.jobId === jobId ? pendingEstimate.current : null);
+  async function commitEstimate(pending: PendingEstimate) {
+    pendingEstimate.current = { ...pending, jobId };
+    try {
+      const replayed = await saveCostEstimate(jobId, pending.id, pending.payload);
+      pendingEstimate.current = null;
+      refresh();
+      return replayed;
+    } catch (e) {
+      // A rejected transaction stored nothing, so the next attempt may calculate anew.
+      if (e instanceof SaveError && e.rejected) pendingEstimate.current = null;
+      throw e;
+    }
+  }
+
+  /** Finishes an unresolved save with its original id and payload. */
+  async function retryEstimate(pending: PendingEstimate) {
+    const stored = await operationSaved(pending.id);
+    if (stored === null) throw new SaveError("Speicherstand unbekannt");
+    if (stored) {
+      pendingEstimate.current = null;
+      refresh();
+      return true;
+    }
+    if (pending.rubrics !== null) {
+      const { data, error } = await supabase.from("cost_estimates").select("id, cost_estimate_items(id, description, amount)").eq("job_id", jobId).order("version", { ascending: false }).limit(1);
+      if (error) throw saveError(error);
+      if (rubricsOf(data?.[0]) !== pending.rubrics) {
+        // The first attempt may still have been landing; otherwise a manual correction wins.
+        const landed = await operationSaved(pending.id);
+        if (landed === null) throw new SaveError("Speicherstand unbekannt");
+        pendingEstimate.current = null;
+        refresh();
+        if (landed) return true;
+        throw new Error("Grobkosten wurden inzwischen geändert. Bitte bei Bedarf neu berechnen.");
+      }
+    }
+    return commitEstimate(pending);
+  }
+
+  async function writeEstimate(prepared?: Awaited<ReturnType<typeof prepareEstimate>>) {
+    const current = prepared ?? await readPositions(jobId);
+    const changes = prepared ? prepared.changes : { expected: expectedPositions(current.labour, current.material) };
+    const [m, l] = (await hasCaptures(jobId)) ? guideRows(current.labour, current.material) : [[], []] as const;
+    const amounts = estimateFromGuide([...m], [...l], rates);
     const note = `Berechnet am ${new Date().toLocaleString("de-CH")} aus Begehung (Schweizer Richtwerte)`;
-    const { data: stored, error: readError } = await supabase.from("cost_estimates").select("id, cost_estimate_items(id, section, description)").eq("job_id", jobId).order("version", { ascending: false }).limit(1);
-    if (readError) throw readError;
-    const current = stored?.[0] ? { id: stored[0].id, items: stored[0].cost_estimate_items ?? [] } : null;
-    const plan = planEstimateWrite(current, ESTIMATE_SECTIONS, amounts);
-    let estimateId = plan.estimateId;
-    if (!estimateId) {
-      const { data, error } = await supabase.from("cost_estimates")
-        .insert({ job_id: jobId, version: 1, tolerance: Number(settings.data?.estimate_tolerance ?? 20), notes: note })
-        .select("id").single();
-      if (error) throw error;
-      estimateId = data.id;
-    }
-    const results = await Promise.all(plan.writes.map((write, i) => {
-      if (write.existingId) return supabase.from("cost_estimate_items").update({ amount: write.amount }).eq("id", write.existingId);
-      return supabase.from("cost_estimate_items").insert({ estimate_id: estimateId!, section: write.section, description: write.section, amount: write.amount, sort_order: i });
-    }));
-    const itemError = results.find((result) => result.error)?.error;
-    if (itemError) throw itemError;
-    if (plan.estimateId) {
-      const { error: noteError } = await supabase.from("cost_estimates").update({ notes: note }).eq("id", plan.estimateId);
-      if (noteError) throw noteError;
-    }
-    refresh();
+    const plan = planEstimateWrite(null, ESTIMATE_SECTIONS, amounts);
+    return commitEstimate({
+      id: newOperationId(),
+      skipped: prepared?.skipped ?? [],
+      rubrics: est.data ? rubricsOf(cur) : null,
+      payload: {
+        ...changes,
+        estimate: {
+          tolerance: Number(settings.data?.estimate_tolerance ?? 20),
+          notes: note,
+          sections: plan.writes.map((write) => ({ section: write.section, amount: write.amount })),
+        },
+      },
+    });
   }
 
   /** One click: analyse in the background, take the result as Grobkosten and show the estimate. */
@@ -107,19 +151,35 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
     if (!settings.data || !cats.data) return void toast.message("Einstellungen werden noch geladen.");
     analysing.current = true;
     try {
+      const unresolved = unresolvedEstimate();
+      if (unresolved && !force) {
+        setApplying(true);
+        const replayed = await retryEstimate(unresolved);
+        await Promise.all(["labour", "materials", "ai"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
+        toast.success(replayed ? ALREADY_SAVED : "Grobkosten berechnet");
+        if (!replayed) setReviewRun((n) => n + 1);
+        if (!replayed && unresolved.skipped.length) toast.message(`Ohne Stundenangabe nicht eingerechnet: ${unresolved.skipped.join(", ")}`);
+        return;
+      }
+      if (unresolved) {
+        if ((await operationSaved(unresolved.id)) === null) throw new SaveError("Speicherstand unbekannt");
+        pendingEstimate.current = null;
+      }
       const result = await ai.run({ quiet: true, force, onForce: () => void analyzeAndCalc(true) });
       if (result === null || result === "empty") return; // failed or no captures: keep everything untouched
       setApplying(true);
-      const applied = await applyAnalysisToEstimate(jobId, { hourlyRate: settingsHourlyRate(settings.data), categories: cats.data });
+      const applied = await prepareEstimate(jobId, { hourlyRate: settingsHourlyRate(settings.data), categories: cats.data });
+      await writeEstimate(applied);
       await Promise.all(["labour", "materials", "ai"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
-      await writeEstimate();
       if (result === "ready") {
         toast.success("Grobkosten berechnet");
         setReviewRun((n) => n + 1);
       }
       if (applied.skipped.length) toast.message(`Ohne Stundenangabe nicht eingerechnet: ${applied.skipped.join(", ")}`);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Fehler");
+      refresh();
+      ["labour", "materials", "ai"].forEach((k) => void qc.invalidateQueries({ queryKey: [k, jobId] }));
+      toast.error(e instanceof Error ? e.message : SAVE_FAILED);
     } finally {
       analysing.current = false;
       setApplying(false);
@@ -131,15 +191,25 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
   const [tolDraft, setTolDraft] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   const [custom, setCustom] = useState("");
+  const addOperation = useSaveOperation();
   async function update() {
+    if (analysing.current) return;
+    analysing.current = true;
     setUpdating(true);
     try {
+      const unresolved = unresolvedEstimate();
+      if (unresolved) {
+        const replayed = await retryEstimate(unresolved);
+        await Promise.all(["labour", "materials", "ai"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
+        toast.success(replayed ? ALREADY_SAVED : "Grobkosten aktualisiert");
+        return;
+      }
       if (!(await hasCaptures(jobId))) {
         toast.message("Keine Aufnahmen – bestehende Grobkosten und Positionen bleiben.");
         return;
       }
       await writeEstimate(); toast.success("Grobkosten aktualisiert");
-    } catch (e) { toast.error(e instanceof Error ? e.message : "Fehler"); } finally { setUpdating(false); }
+    } catch (e) { refresh(); toast.error(e instanceof Error ? e.message : SAVE_FAILED); } finally { analysing.current = false; setUpdating(false); }
   }
 
   // Open questions stay compact and below the numbers; they never block the estimate.
@@ -182,16 +252,25 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
   const total = items.reduce((s, i) => s + Number(i.amount), 0);
   const tol = tolDraft ?? Number(cur.tolerance);
   const shown = cur.visibility === "dem Kunden gezeigt";
-  const addItem = async (description: string) => {
-    await supabase.from("cost_estimate_items").insert({ estimate_id: cur.id, section: "Sonstiges", description, sort_order: items.length });
+  const addItem = (description: string) => addOperation.run(async (id) => {
+    const { error } = await supabase.from("cost_estimate_items").insert({ id, estimate_id: cur.id, section: "Sonstiges", description, sort_order: items.length });
+    // The same id already stored means an earlier attempt landed and only its answer was lost.
+    if (error && error.code !== "23505") { toast.error(SAVE_FAILED); return; }
+    addOperation.reset();
     setAdding(false); setCustom(""); refresh();
-  };
+  });
   const saveTol = async (v: number) => {
     const next = Math.max(0, Math.min(50, v));
     setTolDraft(next);
-    await supabase.from("cost_estimates").update({ tolerance: next }).eq("id", cur.id);
+    const { error } = await supabase.from("cost_estimates").update({ tolerance: next }).eq("id", cur.id);
+    if (error) toast.error(SAVE_FAILED);
     await qc.invalidateQueries({ queryKey: ["estimates", jobId] });
     setTolDraft(null);
+  };
+  const decide = async (next: () => void) => {
+    const { error } = await supabase.from("cost_estimates").update({ visibility: "dem Kunden gezeigt" }).eq("id", cur.id);
+    if (error) return void toast.error(SAVE_FAILED);
+    next();
   };
 
   return (
@@ -248,7 +327,7 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
                   <Input className="h-10 flex-1 text-[15px]" placeholder="Eigene Position…" value={custom} onChange={(e) => setCustom(e.target.value)} />
                   <button disabled={!custom.trim()} onClick={() => addItem(custom.trim())} className="h-10 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50">Hinzufügen</button>
                 </div>
-                <button onClick={() => setAdding(false)} className="h-9 w-full text-sm text-muted-foreground">Abbrechen</button>
+                <button onClick={() => { addOperation.reset(); setAdding(false); }} className="h-9 w-full text-sm text-muted-foreground">Abbrechen</button>
               </div>
             ) : (
               <button onClick={() => setAdding(true)} className="flex h-12 w-full items-center justify-center gap-1 text-sm font-medium text-primary active:bg-muted"><Plus className="h-4 w-4" /> Position hinzufügen</button>
@@ -269,11 +348,11 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
         </div>
         <div className="grid grid-cols-[1fr_auto] gap-2">
           <button
-            onClick={async () => { await supabase.from("cost_estimates").update({ visibility: "dem Kunden gezeigt" }).eq("id", cur.id); onWantsOffer(); }}
+            onClick={() => void decide(onWantsOffer)}
             className="flex h-12 items-center justify-center gap-2 rounded-xl bg-workflow text-[15px] font-semibold text-workflow-foreground"
           ><FileCheck2 className="h-5 w-5" /> Kunde will Offerte</button>
           <button
-            onClick={async () => { await supabase.from("cost_estimates").update({ visibility: "dem Kunden gezeigt" }).eq("id", cur.id); onDeclined(); }}
+            onClick={() => void decide(onDeclined)}
             className="flex h-12 items-center justify-center gap-1.5 rounded-xl border border-border px-4 text-sm font-medium text-destructive"
           ><XCircle className="h-4 w-4" /> Abgesagt</button>
         </div>
@@ -313,9 +392,14 @@ async function guideInput(jobId: string) {
   const nPhotos = photosRes.count;
   const nDocs = docsRes.count;
   if (!(nNotes || nPhotos || nDocs)) return [[] as GuideMaterial[], [] as GuideLabour[]] as const;
+  return guideRows(lab ?? [], (mat ?? []) as unknown as EstimateMaterialRow[]);
+}
+
+function guideRows(lab: Array<Pick<EstimateLabourRow, "description" | "hours" | "hourly_rate" | "source">>, mat: Array<Pick<EstimateMaterialRow, "description" | "quantity" | "source" | "material_categories">>) {
+  const separated = hasSeparatedEstimate(lab, mat);
   return [
-    estimateRows(mat ?? [], true, hasSeparatedEstimate(lab ?? [], mat ?? [])).map((m) => ({ description: m.description, quantity: Number(m.quantity), category: (m.material_categories as { name: string } | null)?.name })),
-    estimateRows(lab ?? [], true, hasSeparatedEstimate(lab ?? [], mat ?? [])).map((l) => ({ description: l.description, hours: Number(l.hours), hourly_rate: Number(l.hourly_rate) })),
+    estimateRows(mat, true, separated).map((m) => ({ description: m.description, quantity: Number(m.quantity), category: m.material_categories?.name })),
+    estimateRows(lab, true, separated).map((l) => ({ description: l.description, hours: Number(l.hours), hourly_rate: Number(l.hourly_rate) })),
   ] as const;
 }
 
@@ -326,7 +410,8 @@ function EstimateRow({ item, lines, onChange }: { item: { id: string; descriptio
   useEffect(() => { setD(item.description); setA(String(item.amount)); }, [item.description, item.amount]);
   async function save() {
     if (d === item.description && Number(a) === Number(item.amount)) return;
-    await supabase.from("cost_estimate_items").update({ description: d, amount: Number(a) || 0 }).eq("id", item.id);
+    const { error } = await supabase.from("cost_estimate_items").update({ description: d, amount: Number(a) || 0 }).eq("id", item.id);
+    if (error) return void toast.error(SAVE_FAILED);
     onChange();
   }
   const amount = Number(item.amount);
@@ -355,7 +440,7 @@ function EstimateRow({ item, lines, onChange }: { item: { id: string; descriptio
           <div className="flex items-center gap-2">
             <Input aria-label="Bezeichnung" className="h-10 flex-1 bg-card text-[15px]" value={d} onChange={(e) => setD(e.target.value)} onBlur={save} />
             <Input aria-label="Betrag CHF" className="h-10 w-28 bg-card text-right text-[15px] tabular" type="number" inputMode="decimal" value={a} onChange={(e) => setA(e.target.value)} onBlur={save} />
-            <button aria-label="Entfernen" onClick={async () => { if (!confirm("Position entfernen?")) return; await supabase.from("cost_estimate_items").delete().eq("id", item.id); onChange(); }} className="flex h-10 w-10 items-center justify-center rounded-lg text-destructive active:bg-destructive/10"><Trash2 className="h-4 w-4" /></button>
+            <button aria-label="Entfernen" onClick={async () => { if (!confirm("Position entfernen?")) return; const { error } = await supabase.from("cost_estimate_items").delete().eq("id", item.id); if (error) return void toast.error(SAVE_FAILED); onChange(); }} className="flex h-10 w-10 items-center justify-center rounded-lg text-destructive active:bg-destructive/10"><Trash2 className="h-4 w-4" /></button>
           </div>
         </div>
       )}
