@@ -10,5 +10,6 @@ export const reviewJob = createServerFn({ method: "POST" })
     jobId: z.string().uuid(),
     stage: z.enum(["grobkosten", "offerte", "regie"]),
     known: z.array(z.string().max(400)).max(20).default([]),
+    force: z.boolean().optional(),
   }).parse(d))
-  .handler(async ({ data, context }) => runReview(context.supabase as never, data.jobId, data.stage, data.known));
+  .handler(async ({ data, context }) => runReview(context.supabase as never, data.jobId, data.stage, data.known, { userId: context.userId, force: data.force === true }));

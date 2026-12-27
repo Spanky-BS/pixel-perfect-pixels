@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
@@ -44,11 +44,15 @@ export function ServiceAiCapture({
   const [keepNotes, setKeepNotes] = useState(true);
   const hasProposal = labour.length + material.length + extras.length > 0 || !!vehicle || !!notes;
 
+  const analysing = useRef(false);
   async function analyze(opts?: { extraText?: string; usePhotos?: boolean }) {
+    if (analysing.current) return;
+    analysing.current = true;
     const extraText = opts?.extraText ?? prompt;
     setBusy(true);
     try {
       const r = await run({ data: { jobId, extraText: extraText || undefined, usePhotos: opts?.usePhotos } });
+      if (r.warnings?.length) toast.warning(r.warnings.join(" "), { duration: 8000 });
       if (!r.labour.length && !r.material.length && !r.extras.length && !r.vehicle && !r.notes) {
         toast.message("Nichts erkannt – Beschreibung ergänzen");
         return;
@@ -71,6 +75,7 @@ export function ServiceAiCapture({
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Auswertung fehlgeschlagen");
     } finally {
+      analysing.current = false;
       setBusy(false);
     }
   }

@@ -1,5 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { GatewayError, PaymentRequiredError, RateLimitError, streamResponse } from "@lovable.dev/ai-gateway";
+import { ConfigurationError, GatewayError, PaymentRequiredError, RateLimitError, TimeoutError, streamResponse } from "@lovable.dev/ai-gateway";
+import { REVIEW_MODEL } from "@/lib/ai/models";
+import { logAiError, logUsage, readUsage } from "@/lib/ai/usage";
+import { hashInput, reuseOrRun } from "@/lib/ai/dedupe";
 import type { Database } from "@/integrations/supabase/types";
 import { experienceBlock, rankSimilar, type RankedJob } from "@/lib/experience";
 import { loadPastJobs } from "@/lib/experience.server";
@@ -39,31 +42,40 @@ export type ReviewContext = { text: string; queryText: string; hasContent: boole
 export async function loadReviewContext(sb: Sb, jobId: string, stage: HintStage): Promise<ReviewContext | null> {
   const [{ data: job, error: jobError }, { data: notes, error: notesError }, { data: photos, error: photosError }] = await Promise.all([
     sb.from("jobs").select("title, job_type, notes, problem_description, customer_request, completion_notes, offer_rubric_texts, offer_text_rows").eq("id", jobId).maybeSingle(),
-    sb.from("voice_notes").select("kind, transcript").eq("job_id", jobId).order("created_at").limit(60),
-    sb.from("job_photos").select("category, description").eq("job_id", jobId).order("taken_at").limit(20),
+    sb.from("voice_notes").select("kind, transcript").eq("job_id", jobId).order("created_at", { ascending: false }).limit(61),
+    sb.from("job_photos").select("category, description").eq("job_id", jobId).order("taken_at", { ascending: false }).limit(21),
   ]);
   if (jobError) throw new Error(jobError.message);
   if (notesError) throw new Error(notesError.message);
   if (photosError) throw new Error(photosError.message);
   if (!job) return null;
-  const said = (notes ?? []).filter((x) => x.transcript).map((x) => `- ${clip(x.transcript, 700)}`);
-  const seen = (photos ?? []).map((p) => [p.category, p.description].filter(Boolean).join(" – ")).filter(Boolean);
+  const noteList = [...(notes ?? [])].slice(0, 60).reverse();
+  const photoList = [...(photos ?? [])].slice(0, 20).reverse();
+  const spoken = noteList.filter((x) => x.transcript?.trim());
+  const said = spoken.slice(-25).map((x) => `- ${clip(x.transcript, 700)}`);
+  const seen = photoList.map((p) => [p.category, p.description].filter(Boolean).join(" – ")).filter(Boolean);
+  const omitted = (notes ?? []).length > 60 || spoken.length > 25 || (photos ?? []).length > 20
+    || spoken.some((x) => (x.transcript ?? "").trim().length > 700);
   const head = [
     `Auftrag: ${job.title}`,
     job.problem_description && `Problem: ${clip(job.problem_description, 600)}`,
     job.customer_request && `Kundenwunsch: ${clip(job.customer_request, 600)}`,
     job.notes && `Notizen: ${clip(job.notes, 600)}`,
-    said.length ? `Aufnahmen und Notizen des Installateurs:\n${said.slice(-25).join("\n")}` : null,
+    said.length ? `Aufnahmen und Notizen des Installateurs:\n${said.join("\n")}` : null,
     seen.length ? `Fotos der Begehung:\n${seen.map((line) => `- ${clip(line, 300)}`).join("\n")}` : null,
+    omitted ? "Hinweis: Ältere oder lange Notizen und Fotos sind hier gekürzt. Behaupte nicht, dass etwas fehlt, nur weil es hier nicht steht." : null,
   ];
-  const queryParts = [job.title, job.problem_description, job.customer_request, job.notes, ...(notes ?? []).map((x) => x.transcript), ...seen];
+  const queryParts = [job.title, job.problem_description, job.customer_request, job.notes, ...noteList.map((x) => x.transcript), ...seen];
 
   if (stage === "regie") {
-    const [{ data: lab }, { data: mat }, { data: extra }] = await Promise.all([
+    const reads = await Promise.all([
       sb.from("service_labour_entries").select("description, hours, hourly_rate").eq("job_id", jobId).order("created_at").limit(200),
       sb.from("service_material_entries").select("description, quantity, unit, sales_price").eq("job_id", jobId).order("created_at").limit(200),
       sb.from("service_additional_costs").select("kind, description, quantity, price").eq("job_id", jobId).order("created_at").limit(100),
     ]);
+    const failed = reads.find((r) => r.error)?.error;
+    if (failed) throw new Error(failed.message);
+    const [{ data: lab }, { data: mat }, { data: extra }] = reads;
     const text = [
       ...head,
       job.completion_notes && `Arbeitsrapport: ${clip(job.completion_notes, 1500)}`,
@@ -78,11 +90,14 @@ export async function loadReviewContext(sb: Sb, jobId: string, stage: HintStage)
     };
   }
 
-  const [{ data: lab }, { data: mat }, { data: open }] = await Promise.all([
+  const reads = await Promise.all([
     sb.from("labour_items").select("description, hours, hourly_rate, rubric, source").eq("job_id", jobId).order("sort_order").limit(400),
     sb.from("material_requirements").select("description, quantity, unit, rubric, product_id, source").eq("job_id", jobId).order("sort_order").limit(400),
     sb.from("open_questions").select("text, status").eq("job_id", jobId).limit(100),
   ]);
+  const failed = reads.find((r) => r.error)?.error;
+  if (failed) throw new Error(failed.message);
+  const [{ data: lab }, { data: mat }, { data: open }] = reads;
   const hasEstimate = (lab ?? []).some((l) => l.source === "estimate") || (mat ?? []).some((m) => m.source === "estimate");
   const quoted = (lab ?? []).filter((l) => stage === "grobkosten"
     ? (hasEstimate ? l.source === "estimate" : l.source !== "execution" && l.source !== "estimate")
@@ -131,46 +146,81 @@ const SCHEMA = {
 
 export type ReviewResult = { hints: Hint[]; comparedJobs: string[]; error: string | null };
 
-export async function runReview(sb: Sb, jobId: string, stage: HintStage, known: string[]): Promise<ReviewResult> {
-  const ctx = await loadReviewContext(sb, jobId, stage);
-  if (!ctx) return { hints: [], comparedJobs: [], error: "Auftrag nicht gefunden" };
-  if (!ctx.hasContent) return { hints: [], comparedJobs: [], error: null };
+const REVIEW_TIMEOUT_MS = 45_000;
+const failure = (error: string): ReviewResult => ({ hints: [], comparedJobs: [], error });
 
-  const past = await loadPastJobs(sb, jobId);
-  const ranked: RankedJob[] = rankSimilar(ctx.queryText, past, 4);
+export async function runReview(sb: Sb, jobId: string, stage: HintStage, known: string[], opts: { userId?: string; force?: boolean } = {}): Promise<ReviewResult> {
+  let ctx: ReviewContext | null;
+  let ranked: RankedJob[];
+  try {
+    ctx = await loadReviewContext(sb, jobId, stage);
+    if (!ctx) return failure("Auftrag nicht gefunden");
+    if (!ctx.hasContent) return { hints: [], comparedJobs: [], error: null };
+    ranked = rankSimilar(ctx.queryText, await loadPastJobs(sb, jobId), 4);
+  } catch (e) {
+    console.error("review context failed", e instanceof Error ? e.message : "unknown");
+    return failure("Die Auftragsdaten konnten nicht geladen werden. Bitte erneut versuchen.");
+  }
   const input = [
     FOCUS[stage],
     ctx.text,
     experienceBlock(ranked),
     known.length ? `BEREITS BEKANNT (nicht wiederholen):\n${known.map((k) => `- ${k}`).join("\n")}` : null,
   ].filter(Boolean).join("\n\n");
+  const key = `pruefhilfe:${opts.userId ?? ""}:${jobId}:${await hashInput(input)}`;
+  return reuseOrRun(key, () => askReviewer(input, ranked), { force: opts.force === true, keep: (r) => !r.error });
+}
 
+async function askReviewer(input: string, ranked: RankedJob[]): Promise<ReviewResult> {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REVIEW_TIMEOUT_MS);
   try {
     const stream = await streamResponse({
-      model: "openai/gpt-6-astra",
+      model: REVIEW_MODEL,
       instructions: BASE,
       input: [{ role: "user", content: input }],
       reasoning: { effort: "low" },
       text: { format: { type: "json_schema", name: "pruefhinweise", strict: true, schema: SCHEMA } },
-    });
+    }, { signal: controller.signal, maxRetries: 1 });
     let json = "";
     let completed = false;
     for await (const event of stream) {
       if (event.type === "response.output_text.delta") json += event.delta;
-      else if (event.type === "response.completed") completed = true;
+      else if (event.type === "response.completed") {
+        completed = true;
+        logUsage(readUsage("pruefhilfe", REVIEW_MODEL, event.response, Date.now() - started));
+      } else if (event.type === "response.incomplete") {
+        logUsage(readUsage("pruefhilfe", REVIEW_MODEL, event.response, Date.now() - started));
+      }
     }
-    if (!completed) return { hints: [], comparedJobs: [], error: "Die Prüfung wurde nicht abgeschlossen. Bitte erneut versuchen." };
-    const parsed = JSON.parse(json) as { hinweise?: RawAiHint[] };
+    if (!completed) return failure("Die Prüfung wurde nicht abgeschlossen. Bitte erneut versuchen.");
+    const parsed = JSON.parse(json) as { hinweise?: unknown } | null;
+    const raw = parsed?.hinweise;
+    if (!Array.isArray(raw) || raw.some((h) => !h || typeof h !== "object" || typeof (h as RawAiHint).text !== "string")) {
+      logAiError("pruefhilfe", REVIEW_MODEL, "invalid");
+      return failure("Die Prüfung konnte nicht gelesen werden. Bitte erneut versuchen.");
+    }
     const refs = Object.fromEntries(ranked.map((r) => [r.ref, r.title]));
-    return { hints: sanitizeAiHints(parsed.hinweise ?? [], refs), comparedJobs: ranked.map((r) => r.title), error: null };
+    return { hints: sanitizeAiHints(raw as RawAiHint[], refs), comparedJobs: ranked.map((r) => r.title), error: null };
   } catch (e) {
-    if (e instanceof PaymentRequiredError) return { hints: [], comparedJobs: [], error: "KI-Guthaben aufgebraucht." };
-    if (e instanceof RateLimitError) return { hints: [], comparedJobs: [], error: "Zu viele Anfragen – bitte kurz warten." };
-    if (e instanceof GatewayError) {
-      console.error("review failed", e.code, e.httpStatus, e.ids);
-      return { hints: [], comparedJobs: [], error: "Die KI-Prüfung ist im Moment nicht verfügbar." };
+    if (controller.signal.aborted || e instanceof TimeoutError) {
+      logAiError("pruefhilfe", REVIEW_MODEL, "timeout");
+      return failure("Die KI-Prüfung hat zu lange gedauert. Bitte erneut versuchen.");
     }
-    console.error("review failed", e);
-    return { hints: [], comparedJobs: [], error: "Die Prüfung konnte nicht gelesen werden. Bitte erneut versuchen." };
+    if (e instanceof PaymentRequiredError || (e instanceof GatewayError && e.httpStatus === 402)) {
+      logAiError("pruefhilfe", REVIEW_MODEL, "credits", 402);
+      return failure("KI-Guthaben aufgebraucht.");
+    }
+    if (e instanceof RateLimitError) return failure("Zu viele Anfragen – bitte kurz warten.");
+    if (e instanceof ConfigurationError) return failure("KI-Dienst nicht konfiguriert");
+    if (e instanceof GatewayError) {
+      logAiError("pruefhilfe", REVIEW_MODEL, e.code, e.httpStatus);
+      return failure("Die KI-Prüfung ist im Moment nicht verfügbar.");
+    }
+    logAiError("pruefhilfe", REVIEW_MODEL, "unreadable");
+    return failure("Die Prüfung konnte nicht gelesen werden. Bitte erneut versuchen.");
+  } finally {
+    clearTimeout(timer);
   }
 }

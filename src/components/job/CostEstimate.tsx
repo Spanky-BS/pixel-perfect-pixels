@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowRight, ChevronDown, Minus, Plus, RefreshCw, Sparkles, Trash2, FileCheck2, XCircle } from "lucide-react";
@@ -101,21 +101,27 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
   }
 
   /** One click: analyse in the background, take the result as Grobkosten and show the estimate. */
-  async function analyzeAndCalc() {
+  const analysing = useRef(false);
+  async function analyzeAndCalc(force = false) {
+    if (analysing.current) return;
     if (!settings.data || !cats.data) return void toast.message("Einstellungen werden noch geladen.");
-    const result = await ai.run({ quiet: true });
-    if (result === null || result === "empty") return; // failed or no captures: keep everything untouched
-    setApplying(true);
+    analysing.current = true;
     try {
+      const result = await ai.run({ quiet: true, force, onForce: () => void analyzeAndCalc(true) });
+      if (result === null || result === "empty") return; // failed or no captures: keep everything untouched
+      setApplying(true);
       const applied = await applyAnalysisToEstimate(jobId, { hourlyRate: settingsHourlyRate(settings.data), categories: cats.data });
       await Promise.all(["labour", "materials", "ai"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
       await writeEstimate();
-      toast.success("Grobkosten berechnet");
+      if (result === "ready") {
+        toast.success("Grobkosten berechnet");
+        setReviewRun((n) => n + 1);
+      }
       if (applied.skipped.length) toast.message(`Ohne Stundenangabe nicht eingerechnet: ${applied.skipped.join(", ")}`);
-      setReviewRun((n) => n + 1);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Fehler");
     } finally {
+      analysing.current = false;
       setApplying(false);
     }
   }
@@ -157,7 +163,7 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
             <h2 className="text-lg font-semibold">Grobkosten erstellen</h2>
             <p className="mt-1 text-sm text-muted-foreground">Die KI wertet Fotos, Sprach- und Textnotizen der Begehung aus und rechnet mit Schweizer Richtpreisen.</p>
           </div>
-          <button onClick={analyzeAndCalc} disabled={working} className="flex h-13 w-full items-center justify-center gap-2 rounded-xl bg-primary text-base font-semibold text-primary-foreground disabled:opacity-60" style={{ boxShadow: "var(--shadow-primary)" }}>
+          <button onClick={() => void analyzeAndCalc()} disabled={working} className="flex h-13 w-full items-center justify-center gap-2 rounded-xl bg-primary text-base font-semibold text-primary-foreground disabled:opacity-60" style={{ boxShadow: "var(--shadow-primary)" }}>
             <Sparkles className="h-5 w-5" /> {working ? "KI wertet Begehung aus…" : "Mit KI analysieren"}
           </button>
           <div className="border-t border-border pt-3">
@@ -222,7 +228,7 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
           <button onClick={update} disabled={updating || working} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
             <RefreshCw className={`h-4 w-4 text-primary ${updating ? "animate-spin" : ""}`} /> Aktualisieren
           </button>
-          <button onClick={analyzeAndCalc} disabled={working || updating} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
+          <button onClick={() => void analyzeAndCalc()} disabled={working || updating} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
             <Sparkles className={`h-4 w-4 text-primary ${working ? "animate-pulse" : ""}`} /> {working ? "KI arbeitet…" : "Neu mit KI"}
           </button>
         </div>

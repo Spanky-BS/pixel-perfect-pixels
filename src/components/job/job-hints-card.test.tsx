@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fingerprint, type HintSnapshot } from "@/lib/job-hints";
 
@@ -46,5 +46,29 @@ describe("Prüfhilfe-Karte", () => {
     expect(run).not.toHaveBeenCalled();
     view.rerender(<JobHints jobId="job-1" stage="regie" snapshot={regie} runSignal={1} />);
     await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  });
+
+  it("prüft bei unverändertem Stand nicht automatisch erneut, aber auf Knopfdruck", async () => {
+    window.localStorage.setItem(key, JSON.stringify({ fp: fingerprint(regie), at: "", compared: [], dismissed: [], hints: [] }));
+    const view = render(<JobHints jobId="job-1" stage="regie" snapshot={regie} />);
+    view.rerender(<JobHints jobId="job-1" stage="regie" snapshot={regie} runSignal={1} />);
+    const button = await screen.findByRole("button", { name: "Neu prüfen" });
+    expect(run).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect(run.mock.calls[0]?.[0]).toMatchObject({ data: { force: true } });
+  });
+
+  it("startet beim erneuten Öffnen während einer laufenden Prüfung keine zweite", async () => {
+    let done: (v: unknown) => void = () => {};
+    run.mockImplementation(() => new Promise((r) => { done = r; }));
+    const first = render(<JobHints jobId="job-1" stage="regie" snapshot={regie} />);
+    await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    first.unmount();
+    render(<JobHints jobId="job-1" stage="regie" snapshot={regie} />);
+    await screen.findByRole("button", { name: "KI prüft…" });
+    done({ hints: [], comparedJobs: [], error: null });
+    expect(await screen.findByText(/Nichts aufgefallen/)).toBeTruthy();
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });

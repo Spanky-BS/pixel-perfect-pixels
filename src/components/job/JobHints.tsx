@@ -22,6 +22,11 @@ function writeStored(key: string, value: Stored) {
   try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode: the check simply runs again next time */ }
 }
 
+/** Survives remounts, so leaving and reopening a step never starts a second check. */
+const inflight = new Map<string, Promise<ReviewOutcome>>();
+type ReviewOutcome = { hints: Hint[]; comparedJobs: string[]; error: string | null };
+const checked = (v: Stored | null) => !!v && v.fp !== "";
+
 /**
  * Prüfhilfe: one calm card with free quick checks (live) and a few AI questions.
  * Looking at it never changes the job; the AI check runs once per opened step and on request.
@@ -35,38 +40,61 @@ export function JobHints({ jobId, stage, snapshot, runSignal = 0 }: { jobId: str
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const started = useRef<string | null>(null);
+  const busyRef = useRef(false);
+  const queued = useRef(false);
+  const latest = useRef(snapshot);
+  latest.current = snapshot;
+  const currentKey = useRef(key);
+  currentKey.current = key;
 
-  useEffect(() => { setStored(readStored(key)); setReady(true); started.current = null; }, [key]);
+  useEffect(() => { setStored(readStored(key)); setReady(true); setError(null); started.current = null; }, [key]);
 
   const checks = useMemo(() => (snapshot ? quickChecks(snapshot) : []), [snapshot]);
   const fp = snapshot ? fingerprint(snapshot) : "";
   const hasContent = !!snapshot && snapshot.labour.length + snapshot.material.length > 0;
 
-  async function check() {
-    if (!snapshot || busy) return;
+  async function check(force = false) {
+    const current = latest.current;
+    if (!current) return;
+    if (busyRef.current) { queued.current = true; return; }
+    busyRef.current = true;
     setBusy(true);
     setError(null);
-    const at = fingerprint(snapshot);
+    const at = fingerprint(current);
     try {
-      const r = await run({ data: { jobId, stage: snapshot.stage, known: quickChecks(snapshot).map((h) => h.text) } });
-      if (r.error) { setError(r.error); return; }
+      let pending = inflight.get(key);
+      if (!pending) {
+        const known = quickChecks(current).map((h) => h.text.slice(0, 400)).slice(0, 20);
+        pending = run({ data: { jobId, stage: current.stage, known, ...(force ? { force: true } : {}) } })
+          .finally(() => inflight.delete(key));
+        inflight.set(key, pending);
+      }
+      const r = await pending;
+      if (r.error) { if (currentKey.current === key) setError(r.error); return; }
       const next: Stored = { fp: at, at: new Date().toISOString(), hints: r.hints, compared: r.comparedJobs, dismissed: (readStored(key)?.dismissed ?? []).filter((id) => id.startsWith("check:")) };
       writeStored(key, next);
-      setStored(next);
+      if (currentKey.current === key) setStored(next);
     } catch {
-      setError("Die KI-Prüfung ist im Moment nicht erreichbar.");
+      if (currentKey.current === key) setError("Die KI-Prüfung ist im Moment nicht erreichbar.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
+      if (queued.current) {
+        queued.current = false;
+        const now = latest.current;
+        if (now && readStored(key)?.fp !== fingerprint(now)) void check();
+      }
     }
   }
 
-  // Once per opened step when nothing was checked yet, and again right after a new AI evaluation of the Begehung.
+  // Once per opened step when nothing was checked yet, and again after a new AI evaluation that changed the data.
   useEffect(() => {
     if (!ready || !hasContent) return;
     const token = `${key}:${runSignal}`;
     if (started.current === token) return;
-    if (runSignal === 0 && readStored(key)) { started.current = token; return; }
     started.current = token;
+    const saved = readStored(key);
+    if (checked(saved) && (runSignal === 0 || saved!.fp === fp)) return;
     void check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, hasContent, key, runSignal]);
@@ -89,9 +117,9 @@ export function JobHints({ jobId, stage, snapshot, runSignal = 0 }: { jobId: str
       <div className="flex items-center gap-2 px-4 py-2">
         <ShieldCheck className="h-4 w-4 shrink-0 text-primary" strokeWidth={1.75} />
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">Prüfhilfe{all.length ? ` · ${all.length}` : ""}</h2>
-        <button type="button" onClick={() => void check()} disabled={busy} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-primary disabled:opacity-60">
+        <button type="button" onClick={() => void check(true)} disabled={busy} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-primary disabled:opacity-60">
           <RefreshCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} />
-          {busy ? "KI prüft…" : stored ? "Neu prüfen" : "Mit KI prüfen"}
+          {busy ? "KI prüft…" : checked(stored) ? "Neu prüfen" : "Mit KI prüfen"}
         </button>
       </div>
 
@@ -122,7 +150,7 @@ export function JobHints({ jobId, stage, snapshot, runSignal = 0 }: { jobId: str
           ? error
           : busy
             ? "Die KI liest mit und vergleicht mit Richtwerten und deinen abgeschlossenen Aufträgen."
-            : !stored
+            : !checked(stored) || !stored
               ? "Schnellchecks laufen automatisch. Die KI-Prüfung startet auf Knopfdruck."
               : `${all.length === 0 ? "Nichts aufgefallen. " : ""}${changed ? "Seit der letzten KI-Prüfung geändert – «Neu prüfen» für den aktuellen Stand. " : ""}Grundlage: Branchenrichtwerte${stored.compared.length ? ` und ${stored.compared.length === 1 ? "1 ähnlicher eigener Auftrag" : `${stored.compared.length} ähnliche eigene Aufträge`}` : " – noch kein vergleichbarer eigener Auftrag abgeschlossen"}.`}
       </p>
