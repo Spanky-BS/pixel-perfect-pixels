@@ -342,6 +342,50 @@ describe("Grobkosten", () => {
     expect(db().calls[1]!.args.p_operation_id).not.toBe(db().calls[0]!.args.p_operation_id);
   });
 
+  async function firstEstimate() {
+    seedEstimate();
+    mount(<CostEstimate jobId={job} onWantsOffer={vi.fn()} onSkipEstimate={vi.fn()} onDeclined={vi.fn()} />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Mit KI analysieren" }));
+    await screen.findByRole("button", { name: "Neu mit KI" });
+    await settle();
+  }
+  const amounts = () => Object.fromEntries(db().rows("cost_estimate_items").map((r) => [r.section, r.amount]));
+
+  it("verändert bei erneuter Analyse ohne Änderungen weder Positionen noch Beträge", async () => {
+    await firstEstimate();
+    const before = amounts();
+    h.analyse.mockResolvedValue("unchanged");
+    fireEvent.click(screen.getByRole("button", { name: "Neu mit KI" }));
+    await waitFor(() => expect(db().calls).toHaveLength(2));
+    await settle();
+    expect(amounts()).toEqual(before);
+    expect(db().rows("labour_items")).toHaveLength(1);
+    expect(db().rows("material_requirements")).toHaveLength(1);
+    expect(db().rows("cost_estimates")[0].tolerance).toBe(20);
+  });
+
+  it("behält eine manuelle Korrektur bei erneuter Analyse und rechnet mit «Aktualisieren» neu", async () => {
+    await firstEstimate();
+    const before = amounts();
+    fireEvent.click(screen.getByRole("button", { name: /Sanitärapparate/ }));
+    const field = screen.getByLabelText("Betrag CHF");
+    fireEvent.change(field, { target: { value: "1200" } });
+    fireEvent.blur(field);
+    await settle();
+    for (const n of [2, 3]) {
+      fireEvent.click(screen.getByRole("button", { name: "Neu mit KI" }));
+      await waitFor(() => expect(db().calls).toHaveLength(n));
+      await settle();
+      expect(amounts()["Sanitärapparate"]).toBe(1200);
+      expect(amounts()["Reserve / Unvorhergesehenes"]).toBe(before["Reserve / Unvorhergesehenes"] + 40);
+    }
+    expect(h.toast.message).toHaveBeenCalledWith("Manuelle Korrektur beibehalten: Sanitärapparate", expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: "Aktualisieren" }));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Grobkosten aktualisiert"));
+    expect(amounts()).toEqual(before);
+  });
+
   it("behält eine eigene Position nach einem Fehler und legt sie nur einmal an", async () => {
     db().tables.cost_estimates = [{ id: "e1", job_id: job, version: 1, tolerance: 20, notes: "", visibility: "intern" }];
     mount(<CostEstimate jobId={job} onWantsOffer={vi.fn()} onSkipEstimate={vi.fn()} onDeclined={vi.fn()} />);

@@ -39,8 +39,8 @@ const material = z.object({
 const labour = z.object({ beschreibung: required, stunden: amount, notiz: text });
 
 export const analysisSchema = z.object({
-  material: list(material.extend({ sicherheit: confidence })),
-  arbeit: list(labour.extend({ sicherheit: confidence })),
+  material: list(material.extend({ raum: text, sicherheit: confidence })),
+  arbeit: list(labour.extend({ raum: text, sicherheit: confidence })),
   offene_punkte: texts,
 });
 

@@ -31,6 +31,8 @@ export type HintSnapshot = {
   material: Array<{ description: string; quantity: number; price: number | null }>;
   /** Grobkosten: number of unanswered open questions. */
   openQuestions?: number;
+  /** Grobkosten: material without a fitting reference price. */
+  uncertainPrices?: string[];
   /** Offerte: rubrics that have positions but no customer-facing text. */
   rubricsWithoutText?: string[];
   /** Regie: short work report present. */
@@ -71,6 +73,9 @@ export function quickChecks(s: HintSnapshot): Hint[] {
     }
     if (s.rubricsWithoutText?.length) add("rubric-text", "hinweis", `Leistungsbeschrieb fehlt bei ${names(s.rubricsWithoutText)} – der Kunde sieht dort die einzelnen Positionen statt eines Texts.`);
   }
+  if (s.stage === "grobkosten" && s.uncertainPrices?.length) {
+    add("uncertain-prices", "hinweis", `Kein passender Richtwert für ${names(s.uncertainPrices)} – dieser Betrag ist nur grob geschätzt.`);
+  }
   if (s.stage === "grobkosten" && (s.openQuestions ?? 0) > 0) {
     add("open", "hinweis", `${s.openQuestions} offene ${s.openQuestions === 1 ? "Frage" : "Fragen"} noch nicht beantwortet – die Schätzung ist entsprechend unsicher.`);
   }
@@ -85,6 +90,7 @@ export function fingerprint(s: HintSnapshot): string {
     s.stage, s.hasCustomer, s.openQuestions ?? 0, s.hasReport ?? null, s.rubricsWithoutText ?? [], s.otherText ?? [],
     s.labour.map((l) => [l.description, l.hours, l.rate]),
     s.material.map((m) => [m.description, m.quantity, m.price]),
+    ...(s.uncertainPrices?.length ? [s.uncertainPrices] : []),
   ]);
   let hash = 5381;
   for (let i = 0; i < text.length; i += 1) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;

@@ -126,6 +126,21 @@ describe("KI-Auswertung der Begehung", () => {
     expect((calls[0]!.messages[1]!.content as Part[]).every((p) => p.type === "text")).toBe(true);
   });
 
+  it("speichert gleichartige Arbeiten mehrerer Räume getrennt und bei erneuter Analyse gleich", async () => {
+    const db = setup({ voice_notes: [note("n1", "WC in beiden Bädern ersetzen")] });
+    answer = (body) => reply(body, {
+      material: [{ beschreibung: "Wand-WC", raum: "Bad EG", menge: 1, sicherheit: "hoch" }, { beschreibung: "Wand-WC", raum: "Bad OG", menge: 1, sicherheit: "hoch" }],
+      arbeit: [{ beschreibung: "Montage WC", stunden: 2, sicherheit: "mittel" }, { beschreibung: "Montage WC", stunden: 2, sicherheit: "mittel" }],
+      offene_punkte: [],
+    });
+    const names = () => db.tables["ai_suggestions"]!.filter((r) => r["state"] === "pending").map((r) => (r["payload"] as { beschreibung: string }).beschreibung);
+    await runAnalysis(db.client, JOB);
+    const first = names();
+    expect(first).toEqual(["Wand-WC (Bad EG)", "Wand-WC (Bad OG)", "Montage WC (1)", "Montage WC (2)"]);
+    await runAnalysis(db.client, JOB, true);
+    expect(names()).toEqual(first);
+  });
+
   it("meldet Audio ohne Transkript und lässt es unanalysiert", async () => {
     const only = setup({ voice_notes: [note("v1", "  ", "voice")] });
     const empty = await runAnalysis(only.client, JOB);

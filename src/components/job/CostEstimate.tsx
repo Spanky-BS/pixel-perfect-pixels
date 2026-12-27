@@ -6,13 +6,13 @@ import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
 import { categoriesQuery, settingsQuery } from "@/lib/queries";
 import { settingsHourlyRate } from "@/lib/money";
-import { ESTIMATE_DISCLAIMER, ESTIMATE_SECTIONS, formatCHF, roundTo } from "@/lib/app";
-import { breakdownFromGuide, estimateFromGuide, type GuideLine, type GuideMaterial, type GuideLabour } from "@/lib/price-guide";
+import { ESTIMATE_DISCLAIMER, ESTIMATE_SECTIONS, ESTIMATE_SOURCE, formatCHF, roundTo } from "@/lib/app";
+import { RESERVE_RATE, RESERVE_SECTION, breakdownFromGuide, estimateFromGuide, uncertainPrice, type GuideLine, type GuideMaterial, type GuideLabour } from "@/lib/price-guide";
 import { useAnalyzeAndApply } from "@/components/job/AiAnalysis";
 import { expectedPositions, prepareEstimate, readPositions, type EstimateLabourRow, type EstimateMaterialRow } from "@/lib/estimate-apply";
 import { ALREADY_SAVED, SAVE_FAILED, SaveError, newOperationId, operationSaved, saveCostEstimate, saveError } from "@/lib/batch-save";
 import { useSaveOperation } from "@/components/job/useSaveOperation";
-import { estimateRows, hasSeparatedEstimate, planEstimateWrite } from "@/lib/estimate-offer";
+import { estimateNotes, estimateRows, hasSeparatedEstimate, isOfferRevision, keepManualSections, metaRecord, planEstimateWrite, positionKey } from "@/lib/estimate-offer";
 import { JobHints } from "@/components/job/JobHints";
 import { useLabour } from "@/components/job/LabourList";
 import { useMaterials } from "@/components/job/MaterialList";
@@ -22,6 +22,7 @@ import type { HintSnapshot } from "@/lib/job-hints";
 function useEstimateSnapshot(jobId: string): HintSnapshot | null {
   const labour = useLabour(jobId);
   const materials = useMaterials(jobId);
+  const cats = useQuery(categoriesQuery());
   const open = useQuery({
     queryKey: ["open", jobId, "count"],
     queryFn: async () => {
@@ -31,11 +32,13 @@ function useEstimateSnapshot(jobId: string): HintSnapshot | null {
     },
   });
   if (!labour.data || !materials.data) return null;
+  const own = estimateRows(materials.data, true, hasSeparatedEstimate(labour.data, materials.data));
   return {
     stage: "grobkosten",
+    uncertainPrices: own.filter((m) => uncertainPrice({ description: m.description, quantity: Number(m.quantity), unit: m.unit, category: cats.data?.find((c) => c.id === m.category_id)?.name })).map((m) => m.description),
     hasCustomer: true,
     labour: estimateRows(labour.data, true, hasSeparatedEstimate(labour.data, materials.data)).map((l) => ({ description: l.description, hours: Number(l.hours), rate: Number(l.hourly_rate) })),
-    material: estimateRows(materials.data, true, hasSeparatedEstimate(labour.data, materials.data)).map((m) => ({ description: m.description, quantity: Number(m.quantity), price: null })),
+    material: own.map((m) => ({ description: m.description, quantity: Number(m.quantity), price: null })),
     openQuestions: open.data ?? 0,
   };
 }
@@ -127,9 +130,30 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
     const changes = prepared ? prepared.changes : { expected: expectedPositions(current.labour, current.material) };
     const [m, l] = (await hasCaptures(jobId)) ? guideRows(current.labour, current.material) : [[], []] as const;
     const amounts = estimateFromGuide([...m], [...l], rates);
-    const note = `Berechnet am ${new Date().toLocaleString("de-CH")} aus Begehung (Schweizer Richtwerte)`;
-    const plan = planEstimateWrite(null, ESTIMATE_SECTIONS, amounts);
-    return commitEstimate({
+    const calculated = Object.fromEntries(ESTIMATE_SECTIONS.map((section) => [section, amounts[section] ?? 0]));
+    let writes = planEstimateWrite(null, ESTIMATE_SECTIONS, amounts).writes.map(({ section, amount }) => ({ section, amount }));
+    let kept: string[] = [];
+    if (prepared) {
+      const { data, error } = await supabase.from("cost_estimates").select("notes, cost_estimate_items(section, description, amount)").eq("job_id", jobId).order("version", { ascending: false }).limit(1);
+      if (error) throw saveError(error);
+      const existing = data?.[0];
+      const next = keepManualSections(ESTIMATE_SECTIONS, amounts, existing ? { notes: existing.notes, items: existing.cost_estimate_items ?? [] } : null);
+      writes = next.writes;
+      kept = next.kept;
+      const reserve = writes.find((w) => w.section === RESERVE_SECTION);
+      if (kept.length && reserve && !kept.includes(RESERVE_SECTION)) {
+        const delta = kept.reduce((sum, section) => {
+          const rows = (existing?.cost_estimate_items ?? []).filter((i) => i.section === section);
+          const own = rows.find((i) => i.description === section) ?? (section === "Sonstiges" ? undefined : rows[0]);
+          const now = Number(own?.amount ?? 0);
+          return sum + now - (amounts[section] ?? 0);
+        }, 0);
+        reserve.amount = Math.max(0, Math.round(reserve.amount + delta * RESERVE_RATE));
+        calculated[RESERVE_SECTION] = reserve.amount;
+      }
+    }
+    const note = estimateNotes(`Berechnet am ${new Date().toLocaleString("de-CH")} aus Begehung (Schweizer Richtwerte)`, calculated);
+    await commitEstimate({
       id: newOperationId(),
       skipped: prepared?.skipped ?? [],
       rubrics: est.data ? rubricsOf(cur) : null,
@@ -138,10 +162,11 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
         estimate: {
           tolerance: Number(settings.data?.estimate_tolerance ?? 20),
           notes: note,
-          sections: plan.writes.map((write) => ({ section: write.section, amount: write.amount })),
+          sections: writes,
         },
       },
     });
+    return kept;
   }
 
   /** One click: analyse in the background, take the result as Grobkosten and show the estimate. */
@@ -169,13 +194,14 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
       if (result === null || result === "empty") return; // failed or no captures: keep everything untouched
       setApplying(true);
       const applied = await prepareEstimate(jobId, { hourlyRate: settingsHourlyRate(settings.data), categories: cats.data });
-      await writeEstimate(applied);
+      const kept = await writeEstimate(applied);
       await Promise.all(["labour", "materials", "ai"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
       if (result === "ready") {
         toast.success("Grobkosten berechnet");
         setReviewRun((n) => n + 1);
       }
       if (applied.skipped.length) toast.message(`Ohne Stundenangabe nicht eingerechnet: ${applied.skipped.join(", ")}`);
+      if (kept.length) toast.message(`Manuelle Korrektur beibehalten: ${kept.join(", ")}`, { description: "«Aktualisieren» berechnet alle Rubriken neu." });
     } catch (e) {
       refresh();
       ["labour", "materials", "ai"].forEach((k) => void qc.invalidateQueries({ queryKey: [k, jobId] }));
@@ -379,7 +405,7 @@ const ADD_PRESETS = [
 async function guideInput(jobId: string) {
   const [labRes, matRes, notesRes, photosRes, docsRes] = await Promise.all([
     supabase.from("labour_items").select("description, hours, hourly_rate, source").eq("job_id", jobId),
-    supabase.from("material_requirements").select("description, quantity, source, material_categories(name)").eq("job_id", jobId),
+    supabase.from("material_requirements").select("description, quantity, unit, source, material_categories(name)").eq("job_id", jobId),
     supabase.from("voice_notes").select("id", { count: "exact", head: true }).eq("job_id", jobId),
     supabase.from("job_photos").select("id", { count: "exact", head: true }).eq("job_id", jobId),
     supabase.from("job_documents").select("id", { count: "exact", head: true }).eq("job_id", jobId),
@@ -392,14 +418,23 @@ async function guideInput(jobId: string) {
   const nPhotos = photosRes.count;
   const nDocs = docsRes.count;
   if (!(nNotes || nPhotos || nDocs)) return [[] as GuideMaterial[], [] as GuideLabour[]] as const;
-  return guideRows(lab ?? [], (mat ?? []) as unknown as EstimateMaterialRow[]);
+  // Only marks details as uncertain; a failed read leaves the amounts as they are.
+  const { data: low } = await supabase.from("ai_suggestions").select("kind, payload").eq("job_id", jobId).eq("state", "pending").eq("confidence", "niedrig");
+  const unsure = new Set((low ?? []).filter((r) => !isOfferRevision(r.payload)).map((r) => positionKey(r.kind, String(metaRecord(r.payload)["beschreibung"] ?? ""))));
+  return guideRows(lab ?? [], (mat ?? []) as unknown as EstimateMaterialRow[], unsure);
 }
 
-function guideRows(lab: Array<Pick<EstimateLabourRow, "description" | "hours" | "hourly_rate" | "source">>, mat: Array<Pick<EstimateMaterialRow, "description" | "quantity" | "source" | "material_categories">>) {
+function guideRows(lab: Array<Pick<EstimateLabourRow, "description" | "hours" | "hourly_rate" | "source">>, mat: Array<Pick<EstimateMaterialRow, "description" | "quantity" | "unit" | "source" | "material_categories">>, unsure?: Set<string>) {
   const separated = hasSeparatedEstimate(lab, mat);
   return [
-    estimateRows(mat, true, separated).map((m) => ({ description: m.description, quantity: Number(m.quantity), category: m.material_categories?.name })),
-    estimateRows(lab, true, separated).map((l) => ({ description: l.description, hours: Number(l.hours), hourly_rate: Number(l.hourly_rate) })),
+    estimateRows(mat, true, separated).map((m) => ({
+      description: m.description, quantity: Number(m.quantity), unit: m.unit, category: m.material_categories?.name,
+      lowConfidence: unsure?.has(positionKey("material", m.description)),
+    })),
+    estimateRows(lab, true, separated).map((l) => ({
+      description: l.description, hours: Number(l.hours), hourly_rate: Number(l.hourly_rate), legacy: l.source !== ESTIMATE_SOURCE,
+      lowConfidence: unsure?.has(positionKey("labour", l.description)),
+    })),
   ] as const;
 }
 
