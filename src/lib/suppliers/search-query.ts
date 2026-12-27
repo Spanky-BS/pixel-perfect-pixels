@@ -2,7 +2,7 @@
  * Turns position descriptions into catalogue search terms and ranks hits by the original properties.
  * Pure: no network and no AI.
  */
-import { compareFeatures, productFeatures, stripPositionTags, wordCoverage } from "@/lib/product-match";
+import { candidateText, compareFeatures, productFeatures, sameUnit, stripPositionTags, wordCoverage } from "@/lib/product-match";
 import type { CatalogHit } from "./catalog";
 
 export const MAX_QUERY = 80;
@@ -147,19 +147,35 @@ export function catalogQueries(q: string): string[] {
 }
 
 /** Puts hits that share the wanted properties first. Nothing is removed or invented. */
-export function rankHits<T extends Pick<CatalogHit, "productName" | "description" | "manufacturer">>(hits: T[], context: string): T[] {
+export function rankHits<T extends Pick<CatalogHit, "productName" | "description" | "manufacturer"> & Partial<Pick<CatalogHit, "priceUnit">>>(hits: T[], context: string, unit?: string | null): T[] {
   if (!context.trim() || hits.length < 2) return hits;
   const wanted = productFeatures(context);
   const p = parts(context);
-  const core = productFeatures(p.head[0] ?? p.series[0] ?? "").words;
+  const coreWord = p.head[0] ?? p.series[0] ?? "";
+  const core = productFeatures(coreWord).words;
+  const wantsAccessory = /\b(für|fuer|zu|zum|zur)\b/i.test(stripPositionTags(context).split(/[,;]/)[0] ?? "");
   return hits
     .map((hit, i) => {
-      const text = [hit.productName, hit.description, hit.manufacturer].filter(Boolean).join(" ");
-      const f = productFeatures(text);
+      const name = [hit.productName, hit.manufacturer].filter(Boolean).join(" ");
+      const nameF = productFeatures(name);
+      const f = productFeatures(candidateText({ name, description: hit.description }));
       const cmp = compareFeatures(wanted, f);
-      let score = wordCoverage(wanted.words, f.words) * 2 + cmp.shared * 0.5;
-      if (core.length && wordCoverage(core, f.words) > 0) score += 1;
-      if (cmp.conflict && cmp.conflict !== "Verpackung") score -= 1.5;
+      let score = wordCoverage(wanted.words, nameF.words) * 2 + wordCoverage(wanted.words, f.words) * 0.5 + Math.min(cmp.shared, 4) * 0.4;
+      if (core.length) {
+        // Accessories name the wanted product only after "für" or inside a compound.
+        const [own = "", ...after] = hit.productName.split(/\s(?:für|fuer|zu|zum|zur|auf)\s/i);
+        const ownWords = productFeatures(own).words;
+        if (wordCoverage(core, ownWords) === 1) {
+          score += 3;
+          if (wordCoverage(core, ownWords.slice(0, core.length)) === 1) score += 0.5;
+          if (!wantsAccessory && ownWords.some((w) => /^(set|sets|element|elemente|zubehoer)$/.test(w) && !wanted.words.includes(w))) score -= 2;
+        } else if (core.length === 1 && ownWords.some((w) => w.endsWith(core[0]!) || w.endsWith(`${core[0]}e`))) score += 2;
+        else if (after.length && wordCoverage(core, productFeatures(after.join(" ")).words) === 1) score += 0.5;
+        else if (wordCoverage(core, f.words) === 1) score += 0.25;
+      }
+      if (cmp.conflict && cmp.conflict !== "Verpackung") score -= 2;
+      else if (cmp.missing === "Dimension" && !cmp.shared) score -= 0.5;
+      if (unit && hit.priceUnit && sameUnit(unit, hit.priceUnit)) score += 1;
       return { hit, i, score };
     })
     .sort((a, b) => b.score - a.score || a.i - b.i)

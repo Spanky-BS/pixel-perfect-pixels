@@ -132,6 +132,8 @@ export function productFeatures(text: string): ProductFeatures {
   take(/\b(\d+)er\b/g, (m) => add(sizes, "number", m[1]!));
   take(/\b(?:rolle|bund|ring)\s*(?:a|mit|von|zu|:|=)?\s*(\d+(?:[.,]\d+)?)\s*(?:m|meter)\b/g, (m) => add(sizes, "roll", fmt(num(m[1]!))));
 
+  s = s.replace(/\d+(?:[.,]\d+)?\s*(?:µm|μm|°\s*c\b|celsius\b|%|db\b)/g, " ");
+
   take(/\bdn\s*(\d{1,4})\b/g, (m) => add(sizes, "dn", m[1]!));
   take(/\bpn\s*(\d{1,3})\b/g, (m) => add(sizes, "pn", m[1]!));
   take(/\b(\d{1,3}(?:[.,]\d+)?)\s*(?:°|grad\b)/g, (m) => add(sizes, "angle", fmt(num(m[1]!))));
@@ -319,9 +321,16 @@ export type MatchCandidate = {
   updated_at?: string | null | undefined;
 };
 
+/** The leading variant part of a catalogue description, without the long marketing text. */
+export function variantText(description: string | null | undefined) {
+  const d = (description ?? "").replace(/&nbsp;/g, " ").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").trim();
+  const lead = d.split(/(?:^|\n|\s{2,})\s*(?:Eigenschaften|Beschreibung|Verwendungszweck|Lieferumgang|Ausführung|Technische Daten|Lieferumfang|Vorteile|Merkmale|Anwendung|Hinweise?)(?:\s*:|\s+-|\s*\n|\s{2,})/i)[0]!.trim();
+  return lead.length > 240 ? lead.slice(0, 240).replace(/\s+\S*$/, "") : lead;
+}
+
 export function candidateText(c: Pick<MatchCandidate, "name" | "description">) {
   const name = stripPositionTags(c.name);
-  const d = stripPositionTags(c.description ?? "");
+  const d = stripPositionTags(variantText(c.description));
   if (!d || d === name) return name;
   return d.toLowerCase().startsWith(name.toLowerCase()) ? d : `${name} ${d}`;
 }

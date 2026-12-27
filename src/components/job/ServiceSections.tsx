@@ -186,8 +186,8 @@ export function ServiceMaterial({
   const txt = (k: string, label: string, ph?: string) => d && (
     <Field label={label}><Input className="h-12 text-base" placeholder={ph} value={String(d[k] ?? "")} onChange={(e) => setD({ ...d, [k]: e.target.value })} /></Field>
   );
-  const num = (k: string, label: string) => d && (
-    <Field label={label}><Input className="h-12 text-base" type="number" inputMode="decimal" step="any" value={d[k] == null ? "" : String(d[k])} onChange={(e) => setD({ ...d, [k]: e.target.value === "" ? null : Number(e.target.value) })} /></Field>
+  const num = (k: string, label: string, placeholder?: string) => d && (
+    <Field label={label}><Input className="h-12 text-base" type="number" inputMode="decimal" step="any" placeholder={placeholder} value={d[k] == null ? "" : String(d[k])} onChange={(e) => setD({ ...d, [k]: e.target.value === "" ? null : Number(e.target.value) })} /></Field>
   );
   return (
     <div className={hideQuickActions ? "" : "space-y-3"}>
@@ -265,7 +265,7 @@ export function ServiceMaterial({
               </select>
             </Field>
           </div>
-          <div className="grid grid-cols-2 gap-3">{num("purchase_price", "EK (optional)")}{num("sales_price", "VK CHF")}</div>
+          <div className="grid grid-cols-2 gap-3">{num("purchase_price", "EK (optional)")}{num("sales_price", "VK CHF", "Preis fehlt")}</div>
           {d["sales_price"] == null && <p className="text-xs text-muted-foreground">Preis fehlt. Bitte VK eintragen (CHF 0 für kostenloses Material).</p>}
           <div className="grid grid-cols-2 gap-3">{txt("supplier", "Lieferant (optional)")}{txt("supplier_article_no", "Art.-Nr. (optional)")}</div>
           {txt("notes", "Notiz")}

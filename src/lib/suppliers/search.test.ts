@@ -72,6 +72,20 @@ describe("Suchbegriffe", () => {
     expect(ranked[0]!.productId).toBe("3");
     expect(ranked).toHaveLength(3);
   });
+
+  it("stellt das gesuchte Produkt vor Zubehör", () => {
+    const hits = mapPestalozzi([
+      { sArticleID: "1", sArticleName: "Elemente für Waschtisch GEBERIT Duofix" },
+      { sArticleID: "2", sArticleName: "Waschtisch-Sets GEBERIT GIS" },
+      { sArticleID: "3", sArticleName: "Waschtische LAUFEN PRO S" },
+    ]);
+    expect(rankHits(hits, "Waschtisch 60 cm")[0]!.productId).toBe("3");
+    const pipes = mapPestalozzi([
+      { sArticleID: "1", sArticleName: "T-Stück d15mm", sArticleDesc: "T-Stück d15mm\nEigenschaften:\n- für Kupferrohr", sQuantityUnitSales: "SK" },
+      { sArticleID: "2", sArticleName: "Cuprolife Kupferrohr, weich Ring à 50m", sQuantityUnitSales: "M" },
+    ]);
+    expect(rankHits(pipes, "Kupferrohr 15 mm", "m")[0]!.productId).toBe("2");
+  });
 });
 
 describe("Lieferantenabfrage", () => {
