@@ -280,7 +280,7 @@ export async function runAnalysis(sb: Sb, jobId: string, force = false): Promise
     }
   }
 
-  const cached = force ? {} : storedImageNotes(meta);
+  const cached = storedImageNotes(meta);
   const imageNotes: Record<string, ImageNote> = {};
   const described: Array<{ source: ImageSource; text: string }> = [];
   const pendingImages: ImageSource[] = [];
@@ -322,7 +322,7 @@ export async function runAnalysis(sb: Sb, jobId: string, force = false): Promise
       const batch = batches[j]!;
       if (outcome.status === "rejected") {
         const e = outcome.reason;
-        if (e instanceof AiError && (e.kind === "credits" || e.kind === "config" || e.kind === "rate")) throw e;
+        if (e instanceof AiError && e.kind !== "invalid") throw e;
         for (const { source } of batch) skips.push({ id: source.id, kind: "transient", label: `${source.name} (Auswertung fehlgeschlagen)` });
         return;
       }
