@@ -137,7 +137,8 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
       const { data, error } = await supabase.from("cost_estimates").select("notes, cost_estimate_items(section, description, amount)").eq("job_id", jobId).order("version", { ascending: false }).limit(1);
       if (error) throw saveError(error);
       const existing = data?.[0];
-      const next = keepManualSections(ESTIMATE_SECTIONS, amounts, existing ? { notes: existing.notes, items: existing.cost_estimate_items ?? [] } : null);
+      const [pm, pl] = guideRows(prepared.previous.labour, prepared.previous.material);
+      const next = keepManualSections(ESTIMATE_SECTIONS, amounts, existing ? { notes: existing.notes, items: existing.cost_estimate_items ?? [] } : null, estimateFromGuide([...pm], [...pl], rates));
       writes = next.writes;
       kept = next.kept;
       const reserve = writes.find((w) => w.section === RESERVE_SECTION);
@@ -152,7 +153,7 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
         calculated[RESERVE_SECTION] = reserve.amount;
       }
     }
-    const note = estimateNotes(`Berechnet am ${new Date().toLocaleString("de-CH")} aus Begehung (Schweizer Richtwerte)`, calculated);
+    const note = estimateNotes(`Berechnet am ${new Date().toLocaleString("de-CH")} aus Begehung (Schweizer Richtwerte)`, calculated, kept);
     await commitEstimate({
       id: newOperationId(),
       skipped: prepared?.skipped ?? [],

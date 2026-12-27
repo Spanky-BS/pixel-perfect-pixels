@@ -126,6 +126,25 @@ describe("Grobkosten-Szenarien", () => {
     expect(lines.filter((l) => l.section === "Arbeitsaufwand")).toHaveLength(2);
   });
 
+  it("entfernt identische Doppelpositionen im ausdrücklich gleichen Raum", () => {
+    const row = { beschreibung: "Montage WC", raum: "Bad OG", stunden: 2, sicherheit: "hoch" };
+    expect(distinctAnalysisRows("labour", [row, { ...row, raum: "bad og", sicherheit: "mittel" }]).map((r) => r.beschreibung)).toEqual(["Montage WC (Bad OG)"]);
+    const tagged = { beschreibung: "Montage WC (Bad OG)", stunden: 2 };
+    expect(distinctAnalysisRows("labour", [tagged, { ...tagged }])).toHaveLength(1);
+    const mat = { beschreibung: "Wand-WC", raum: "Bad EG", menge: 1, einheit: "Stk" };
+    expect(distinctAnalysisRows("material", [mat, { ...mat }, { ...mat, raum: "Bad OG" }]).map((r) => r.beschreibung)).toEqual(["Wand-WC (Bad EG)", "Wand-WC (Bad OG)"]);
+  });
+
+  it("behält Positionen bei unklarer oder abweichender Zuordnung", () => {
+    const row = { beschreibung: "Montage WC", stunden: 2 };
+    expect(distinctAnalysisRows("labour", [row, { ...row }])).toHaveLength(2);
+    expect(distinctAnalysisRows("labour", [{ ...row, raum: "Bad OG" }, { ...row, raum: "Bad OG", stunden: 3 }])).toHaveLength(2);
+    expect(distinctAnalysisRows("labour", [{ ...row, raum: "Bad OG", notiz: "links" }, { ...row, raum: "Bad OG", notiz: "rechts" }])).toHaveLength(2);
+    expect(distinctAnalysisRows("labour", [{ ...row, raum: "Bad OG" }, row])).toHaveLength(2);
+    const unclear = { beschreibung: "Montage Armatur (Dusche)", stunden: 1 };
+    expect(distinctAnalysisRows("labour", [unclear, { ...unclear }])).toHaveLength(2);
+  });
+
   it("rechnet Pauschalen nicht doppelt", () => {
     const base = estimateFromGuide([{ description: "Wand-WC", quantity: 1 }], [work("Montage WC", 2)]);
     const extra = estimateFromGuide([
