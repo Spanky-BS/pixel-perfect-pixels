@@ -6,6 +6,16 @@ import { extractDocumentBytes } from "@/lib/ai/extract-document";
 import { downloadFile } from "@/lib/ai/inline-images.server";
 import { singleFlight } from "@/lib/ai/dedupe";
 import { invoiceSchema, parseAiAnswer } from "@/lib/ai/validate";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database, Json } from "@/integrations/supabase/types";
+
+const INVOICE_SAVE_FAILED = "Rechnungsdaten konnten nicht gespeichert werden. Bitte erneut versuchen.";
+
+async function extractionSaved(sb: SupabaseClient<Database>, operationId: string) {
+  const { data, error } = await sb.from("save_operations").select("operation_id").eq("operation_id", operationId).maybeSingle();
+  if (error) return null;
+  return !!data;
+}
 
 const SYSTEM = `Du liest Lieferantenrechnungen aus der Schweizer Sanitärbranche (Haustechnik).
 Lies nur, was auf der Rechnung steht. Erfinde keine Artikelnummern, Preise oder Lieferanten.
@@ -68,13 +78,26 @@ function dateStr(v: unknown): string | null {
 
 export const extractSupplierInvoice = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d) => z.object({ invoiceId: z.string().uuid() }).parse(d))
+  .inputValidator((d) => z.object({ invoiceId: z.string().uuid(), operationId: z.string().uuid().optional() }).parse(d))
   .handler(async ({ data, context }) => singleFlight(`rechnung:${context.userId}:${data.invoiceId}`, async () => {
     const sb = context.supabase;
     const { data: inv, error } = await sb.from("supplier_invoices").select("*").eq("id", data.invoiceId).maybeSingle();
     if (error || !inv) throw new Error("Rechnung nicht gefunden");
 
-    await sb.from("supplier_invoices").update({ extraction_status: "wird_gelesen" }).eq("id", inv.id);
+    const operationId = data.operationId ?? crypto.randomUUID();
+    const stored = async () => {
+      const { count } = await sb.from("supplier_invoice_items").select("id", { count: "exact", head: true }).eq("invoice_id", inv.id);
+      const { data: now } = await sb.from("supplier_invoices").select("extraction_status").eq("id", inv.id).maybeSingle();
+      return { ok: true, manual: now?.extraction_status === "manuelle_pruefung", lines: count ?? 0 };
+    };
+    if (data.operationId) {
+      const saved = await extractionSaved(sb, operationId);
+      if (saved === null) throw new Error(INVOICE_SAVE_FAILED);
+      if (saved) return stored();
+    }
+    const previousStatus = inv.extraction_status === "ausgelesen" ? "ausgelesen" : null;
+    const { error: startErr } = await sb.from("supplier_invoices").update({ extraction_status: "wird_gelesen" }).eq("id", inv.id);
+    if (startErr) throw new Error(INVOICE_SAVE_FAILED);
 
     const isPdf = inv.file_type === "pdf" || inv.file_name.toLowerCase().endsWith(".pdf");
     const content: Array<Record<string, unknown>> = [];
@@ -83,13 +106,13 @@ export const extractSupplierInvoice = createServerFn({ method: "POST" })
     if (isPdf) {
       const file = await downloadFile(sb as never, inv.storage_path);
       if (!file.ok) {
-        await sb.from("supplier_invoices").update({ extraction_status: "manuelle_pruefung", notes: "PDF konnte nicht geladen werden." }).eq("id", inv.id);
+        await sb.from("supplier_invoices").update(previousStatus ? { extraction_status: previousStatus } : { extraction_status: "manuelle_pruefung", notes: "PDF konnte nicht geladen werden." }).eq("id", inv.id);
         return { ok: false, manual: true, lines: 0 };
       }
       const bytes = file.bytes;
       const extracted = await extractDocumentBytes(bytes, { fileName: inv.file_name, fileType: "pdf", mimeType: "application/pdf" });
       if (!extracted.ok) {
-        await sb.from("supplier_invoices").update({
+        await sb.from("supplier_invoices").update(previousStatus ? { extraction_status: previousStatus } : {
           extraction_status: "manuelle_pruefung",
           extraction_confidence: "niedrig",
           notes: extracted.reason,
@@ -105,13 +128,18 @@ export const extractSupplierInvoice = createServerFn({ method: "POST" })
       const { data: signed } = await sb.storage.from("job-media").createSignedUrl(inv.storage_path, 600);
       const url = signed?.signedUrl;
       if (!url) {
-        await sb.from("supplier_invoices").update({ extraction_status: "fehlgeschlagen" }).eq("id", inv.id);
+        await sb.from("supplier_invoices").update({ extraction_status: previousStatus ?? "fehlgeschlagen" }).eq("id", inv.id);
         throw new Error("Datei konnte nicht geladen werden");
       }
       content.push({ type: "text", text: `Bitte diese Lieferantenrechnung auslesen (Bild: ${inv.file_name}).` });
       content.push({ type: "image_url", image_url: { url } });
     }
 
+    const failed = () => sb.from("supplier_invoices")
+      .update({ extraction_status: previousStatus ?? (isPdf ? "manuelle_pruefung" : "fehlgeschlagen") })
+      .eq("id", inv.id).eq("extraction_status", "wird_gelesen");
+
+    let out: ReturnType<typeof parseAiAnswer<typeof invoiceSchema>>;
     try {
       const { toolArguments } = await completeChat({
         task: "rechnung",
@@ -121,56 +149,56 @@ export const extractSupplierInvoice = createServerFn({ method: "POST" })
         toolName: "rechnung_auslesen",
         timeoutMs: 90_000,
       });
-      const out = parseAiAnswer(invoiceSchema, toolArguments);
-      const lines = out.positionen;
-      if (!lines.length && num(out.netto) == null && num(out.brutto) == null && !str(out.lieferant)) {
+      out = parseAiAnswer(invoiceSchema, toolArguments);
+      if (!out.positionen.length && num(out.netto) == null && num(out.brutto) == null && !str(out.lieferant)) {
         throw new AiError("invalid", AI_MESSAGES.invalid);
       }
-
-      const { data: previous, error: prevErr } = await sb.from("supplier_invoice_items").select("id").eq("invoice_id", inv.id);
-      if (prevErr) throw new Error(prevErr.message);
-      if (lines.length) {
-        const rows = lines.map((p, i) => ({
-          invoice_id: inv.id,
-          sort_order: i,
-          supplier_article_no: str(p.lieferanten_art_nr),
-          manufacturer: str(p.hersteller),
-          manufacturer_article_no: str(p.hersteller_art_nr),
-          description: str(p.beschreibung) ?? "",
-          quantity: num(p.menge) ?? 1,
-          unit: str(p.einheit) || "Stk",
-          unit_price: num(p.einzelpreis),
-          discount: num(p.rabatt),
-          net_total: num(p.netto),
-          confidence: str(p.sicherheit) || "mittel",
-          review_status: "offen",
-        }));
-        const { error: iErr } = await sb.from("supplier_invoice_items").insert(rows);
-        if (iErr) throw new Error(iErr.message);
-      }
-      const oldIds = (previous ?? []).map((row) => row.id);
-      if (oldIds.length) {
-        const { error: dErr } = await sb.from("supplier_invoice_items").delete().in("id", oldIds);
-        if (dErr) throw new Error(dErr.message);
-      }
-
-      const { error: upErr } = await sb.from("supplier_invoices").update({
-        supplier_name: str(out.lieferant),
-        invoice_number: str(out.rechnungsnummer),
-        invoice_date: dateStr(out.rechnungsdatum),
-        currency: str(out.waehrung) || "CHF",
-        net_total: num(out.netto),
-        vat_amount: num(out.mwst),
-        gross_total: num(out.brutto),
-        extraction_confidence: truncated ? "niedrig" : str(out.sicherheit) || "mittel",
-        extraction_status: truncated ? "manuelle_pruefung" : "ausgelesen",
-        notes: truncated ? "PDF zu lang – nur teilweise ausgelesen." : null,
-      }).eq("id", inv.id);
-      if (upErr) throw new Error(upErr.message);
-      return { ok: true, manual: truncated, lines: lines.length };
     } catch (e) {
-      await sb.from("supplier_invoices").update({ extraction_status: isPdf ? "manuelle_pruefung" : "fehlgeschlagen" }).eq("id", inv.id);
+      await failed();
       if (isPdf) return { ok: false, manual: true, lines: 0 };
       throw e instanceof Error ? e : new Error("Auslesen fehlgeschlagen");
     }
+
+    const lines = out.positionen;
+    const rows = lines.map((p) => ({
+      supplier_article_no: str(p.lieferanten_art_nr),
+      manufacturer: str(p.hersteller),
+      manufacturer_article_no: str(p.hersteller_art_nr),
+      description: str(p.beschreibung) ?? "",
+      quantity: num(p.menge) ?? 1,
+      unit: str(p.einheit) || "Stk",
+      unit_price: num(p.einzelpreis),
+      discount: num(p.rabatt),
+      net_total: num(p.netto),
+      confidence: str(p.sicherheit) || "mittel",
+    }));
+    const header = {
+      supplier_name: str(out.lieferant),
+      invoice_number: str(out.rechnungsnummer),
+      invoice_date: dateStr(out.rechnungsdatum),
+      currency: str(out.waehrung) || "CHF",
+      net_total: num(out.netto),
+      vat_amount: num(out.mwst),
+      gross_total: num(out.brutto),
+      extraction_confidence: truncated ? "niedrig" : str(out.sicherheit) || "mittel",
+      extraction_status: truncated ? "manuelle_pruefung" : "ausgelesen",
+      notes: truncated ? "PDF zu lang – nur teilweise ausgelesen." : null,
+    };
+    let saveFailure: unknown = null;
+    try {
+      const { error: saveErr } = await sb.rpc("save_supplier_invoice_extraction", {
+        p_invoice_id: inv.id, p_operation_id: operationId, p_header: header as Json, p_items: rows as Json,
+      });
+      saveFailure = saveErr;
+    } catch (e) {
+      saveFailure = e ?? new Error("Speichern fehlgeschlagen");
+    }
+    if (saveFailure) {
+      // The transaction may have landed even though its answer was lost.
+      if (await extractionSaved(sb, operationId)) return stored();
+      console.error("Lieferantenrechnung speichern fehlgeschlagen:", saveFailure);
+      await failed();
+      throw new Error(INVOICE_SAVE_FAILED);
+    }
+    return { ok: true, manual: truncated, lines: lines.length };
   }));

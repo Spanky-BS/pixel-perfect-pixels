@@ -12,6 +12,7 @@ import { DocumentList, NotesList, PhotoGallery } from "@/components/job/CaptureS
 import { ServiceAiCapture } from "@/components/job/ServiceAiCapture";
 import { VoiceRecorder } from "@/components/job/VoiceRecorder";
 import { VoiceTimeReview } from "@/components/job/VoiceTimeReview";
+import { ALREADY_SAVED, saveServiceCapture } from "@/lib/batch-save";
 import { JobHints } from "@/components/job/JobHints";
 import type { HintSnapshot } from "@/lib/job-hints";
 import {
@@ -201,21 +202,15 @@ export function ServiceJobView({
                 onConfirm={async (rows, meta) => {
                   const rate = settingsHourlyRate(settings.data, "service");
                   if (rate == null) throw new Error("Stundenansatz aus den Einstellungen prüfen");
-                  for (const row of rows) {
+                  const startAt = new Date().toISOString();
+                  const labour = rows.map((row) => {
                     const hoursErr = hoursError(row.hours, { requirePositive: true });
                     if (hoursErr) throw new Error(hoursErr);
-                    const { error } = await supabase.from("service_labour_entries").insert({
-                      job_id: job.id,
-                      description: row.activity || "Service Sanitär",
-                      hours: row.hours,
-                      hourly_rate: rate,
-                      technician: meta.technician,
-                      start_at: new Date().toISOString(),
-                    });
-                    if (error) throw new Error(error.message);
-                  }
+                    return { description: row.activity || "Service Sanitär", hours: row.hours, hourly_rate: rate, technician: meta.technician, start_at: startAt };
+                  });
+                  const replayed = await saveServiceCapture(job.id, meta.operationId, { labour });
                   qc.invalidateQueries({ queryKey: ["service_labour_entries", job.id] });
-                  toast.success(rows.length === 1 ? "Arbeitszeit erfasst" : `${rows.length} Arbeitszeiten erfasst`);
+                  toast.success(replayed ? ALREADY_SAVED : rows.length === 1 ? "Arbeitszeit erfasst" : `${rows.length} Arbeitszeiten erfasst`);
                   setVoiceReview(null);
                 }}
               />

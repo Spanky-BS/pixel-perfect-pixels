@@ -1,9 +1,12 @@
 /**
- * Turns the stored analysis into Grobkosten working rows in one step (browser client, RLS).
- * Writes only `source = estimate` rows; offer positions and the proposals for the Offerte stay as they are.
+ * Prepares the Grobkosten working rows from the stored analysis (browser client, RLS).
+ * Only `source = estimate` rows change; offer positions and the proposals for the Offerte stay as they are.
+ * The caller stores the result together with the estimate amounts in one transaction.
  */
 import { supabase } from "@/integrations/supabase/client";
 import { ESTIMATE_SOURCE } from "@/lib/app";
+import { saveError, type PositionsSave } from "@/lib/batch-save";
+import type { AcceptPlan } from "@/lib/estimate-offer";
 import {
   decisionOf,
   isOfferRevision,
@@ -18,17 +21,54 @@ type Payload = Record<string, unknown>;
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-export async function applyAnalysisToEstimate(
+export type EstimateLabourRow = { id: string; description: string; hours: number; hourly_rate: number; source: string };
+export type EstimateMaterialRow = {
+  id: string; description: string; quantity: number; unit: string; source: string; category_id: string | null; product_id: string | null;
+  material_categories?: { name: string } | null;
+};
+
+export function positionsSave(plan: AcceptPlan, rate: number | null, categories: Array<{ id: string; name: string }>): PositionsSave {
+  const catId = (name: string | null) => categories.find((c) => c.name.toLowerCase() === (name ?? "").toLowerCase())?.id ?? null;
+  const base = Date.now() % 1e9;
+  return {
+    labour_inserts: plan.labourInserts.map((row, i) => ({
+      description: row.description, hours: row.hours, hourly_rate: rate!, notes: row.notes, rubric: row.rubric, sort_order: base + i,
+    })),
+    material_inserts: plan.materialInserts.map((row, i) => ({
+      description: row.description, quantity: row.quantity, unit: row.unit, notes: row.notes, rubric: row.rubric,
+      category_id: catId(row.category), preferred_brand: row.brand, dimensions: row.dimensions, finish: row.finish, sort_order: base + i,
+    })),
+    labour_updates: plan.labourUpdates,
+    material_updates: plan.materialUpdates,
+  };
+}
+
+export function expectedPositions(labour: EstimateLabourRow[], material: EstimateMaterialRow[]) {
+  return {
+    labour: labour.map((l) => ({ id: l.id, description: l.description, hours: Number(l.hours), hourly_rate: Number(l.hourly_rate), source: l.source })),
+    material: material.map((m) => ({ id: m.id, description: m.description, quantity: Number(m.quantity), source: m.source, category_id: m.category_id ?? null, product_id: m.product_id ?? null })),
+  };
+}
+
+export async function readPositions(jobId: string) {
+  const [labRes, matRes] = await Promise.all([
+    supabase.from("labour_items").select("id, description, hours, hourly_rate, source").eq("job_id", jobId),
+    supabase.from("material_requirements").select("id, description, quantity, unit, source, category_id, product_id, material_categories(name)").eq("job_id", jobId),
+  ]);
+  const failed = labRes.error ?? matRes.error;
+  if (failed) throw saveError(failed);
+  return { labour: (labRes.data ?? []) as EstimateLabourRow[], material: (matRes.data ?? []) as unknown as EstimateMaterialRow[] };
+}
+
+export async function prepareEstimate(
   jobId: string,
   opts: { hourlyRate: number | null; categories: Array<{ id: string; name: string }> },
-): Promise<{ written: number; skipped: string[] }> {
-  const [sugRes, labRes, matRes] = await Promise.all([
+) {
+  const [sugRes, current] = await Promise.all([
     supabase.from("ai_suggestions").select("id, kind, payload, state, created_at").eq("job_id", jobId),
-    supabase.from("labour_items").select("id, description, hours, source").eq("job_id", jobId),
-    supabase.from("material_requirements").select("id, description, quantity, unit, source, product_id").eq("job_id", jobId),
+    readPositions(jobId),
   ]);
-  const failed = sugRes.error ?? labRes.error ?? matRes.error;
-  if (failed) throw new Error(failed.message);
+  if (sugRes.error) throw saveError(sugRes.error);
 
   const all = sugRes.data ?? [];
   const meta = all.filter((row) => row.kind === "meta").sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
@@ -63,46 +103,43 @@ export async function applyAnalysisToEstimate(
   const plan = planAutoEstimate({
     labour,
     material,
-    existingLabour: (labRes.data ?? []).map((l) => ({ id: l.id, description: l.description, hours: Number(l.hours), source: l.source })),
-    existingMaterial: (matRes.data ?? []).map((m) => ({ id: m.id, description: m.description, quantity: Number(m.quantity), unit: m.unit, source: m.source, productId: m.product_id })),
+    existingLabour: current.labour.map((l) => ({ id: l.id, description: l.description, hours: Number(l.hours), source: l.source })),
+    existingMaterial: current.material.map((m) => ({ id: m.id, description: m.description, quantity: Number(m.quantity), unit: m.unit, source: m.source, productId: m.product_id })),
     decisions,
   });
   if (plan.error) throw new Error(plan.error);
   const rate = opts.hourlyRate;
   if (plan.labourInserts.length && rate == null) throw new Error("Stundenansatz aus den Einstellungen prüfen");
-  const catId = (name: string | null) => opts.categories.find((c) => c.name.toLowerCase() === (name ?? "").toLowerCase())?.id ?? null;
-
-  // New and changed rows first; outdated rows go only after everything else is stored.
-  if (plan.labourInserts.length) {
-    const { error } = await supabase.from("labour_items").insert(plan.labourInserts.map((row, i) => ({
-      job_id: jobId, description: row.description, hours: row.hours, hourly_rate: rate!, notes: row.notes, rubric: row.rubric, source: ESTIMATE_SOURCE, sort_order: (Date.now() % 1e9) + i,
-    })));
-    if (error) throw new Error(error.message);
-  }
-  if (plan.materialInserts.length) {
-    const { error } = await supabase.from("material_requirements").insert(plan.materialInserts.map((row, i) => ({
-      job_id: jobId, description: row.description, quantity: row.quantity, unit: row.unit, notes: row.notes, rubric: row.rubric,
-      category_id: catId(row.category), preferred_brand: row.brand, dimensions: row.dimensions, finish: row.finish,
-      status: "Offen", source: ESTIMATE_SOURCE, sort_order: (Date.now() % 1e9) + i,
-    })));
-    if (error) throw new Error(error.message);
-  }
-  for (const row of plan.labourUpdates) {
-    const { error } = await supabase.from("labour_items").update({ hours: row.hours }).eq("id", row.id).eq("job_id", jobId).eq("source", ESTIMATE_SOURCE);
-    if (error) throw new Error(error.message);
-  }
-  for (const row of plan.materialUpdates) {
-    const { error } = await supabase.from("material_requirements").update({ quantity: row.quantity, unit: row.unit }).eq("id", row.id).eq("job_id", jobId).eq("source", ESTIMATE_SOURCE);
-    if (error) throw new Error(error.message);
-  }
-  if (plan.labourDeletes.length) {
-    const { error } = await supabase.from("labour_items").delete().in("id", plan.labourDeletes).eq("job_id", jobId).eq("source", ESTIMATE_SOURCE);
-    if (error) throw new Error(error.message);
-  }
-  if (plan.materialDeletes.length) {
-    const { error } = await supabase.from("material_requirements").delete().in("id", plan.materialDeletes).eq("job_id", jobId).eq("source", ESTIMATE_SOURCE);
-    if (error) throw new Error(error.message);
-  }
+  const positions = positionsSave(plan, rate, opts.categories);
+  const labourHours = new Map(plan.labourUpdates.map((row) => [row.id, row.hours]));
+  const materialQty = new Map(plan.materialUpdates.map((row) => [row.id, row.quantity]));
+  const dropLabour = new Set(plan.labourDeletes);
+  const dropMaterial = new Set(plan.materialDeletes);
+  const nextLabour: EstimateLabourRow[] = [
+    ...current.labour.filter((l) => !dropLabour.has(l.id)).map((l) => ({ ...l, hours: labourHours.get(l.id) ?? l.hours })),
+    ...positions.labour_inserts.map((row, i) => ({ id: `new-${i}`, description: row.description, hours: row.hours, hourly_rate: row.hourly_rate, source: ESTIMATE_SOURCE })),
+  ];
+  const nextMaterial: EstimateMaterialRow[] = [
+    ...current.material.filter((m) => !dropMaterial.has(m.id)).map((m) => ({ ...m, quantity: materialQty.get(m.id) ?? m.quantity })),
+    ...positions.material_inserts.map((row, i) => {
+      const category = opts.categories.find((c) => c.id === row.category_id);
+      return {
+        id: `new-${i}`, description: row.description, quantity: row.quantity, unit: row.unit, source: ESTIMATE_SOURCE,
+        category_id: row.category_id, product_id: null, material_categories: category ? { name: category.name } : null,
+      };
+    }),
+  ];
   const written = plan.labourInserts.length + plan.materialInserts.length + plan.labourUpdates.length + plan.materialUpdates.length + plan.labourDeletes.length + plan.materialDeletes.length;
-  return { written, skipped: plan.skipped };
+  return {
+    written,
+    skipped: plan.skipped,
+    labour: nextLabour,
+    material: nextMaterial,
+    changes: {
+      ...positions,
+      expected: expectedPositions(current.labour, current.material),
+      labour_deletes: plan.labourDeletes,
+      material_deletes: plan.materialDeletes,
+    },
+  };
 }

@@ -29,6 +29,8 @@ import { SupplierSearch } from "@/components/job/SupplierSearch";
 import { addCatalogHitAsExtraMaterial } from "@/lib/suppliers/add-to-offer";
 import { VoiceTimeReview } from "@/components/job/VoiceTimeReview";
 import { useDictation } from "@/components/job/useDictation";
+import { useSaveOperation } from "@/components/job/useSaveOperation";
+import { ALREADY_SAVED, SAVE_FAILED, saveExecutionEntries, type ExecutionSave } from "@/lib/batch-save";
 
 export function useTimeEntries(jobId: string) {
   return useQuery({
@@ -69,10 +71,9 @@ export function AusfuehrungWorkspace({
 
   async function removeExtraLabour(id: string) {
     if (!confirm("Zusatzarbeit inkl. gebuchter Stunden entfernen?")) return;
-    const del = await supabase.from("labour_time_entries").delete().eq("labour_item_id", id);
-    if (del.error) return toast.error(del.error.message);
-    const { error } = await supabase.from("labour_items").delete().eq("id", id);
-    if (error) return toast.error(error.message);
+    // Booked hours go with the labour item (ON DELETE CASCADE) in the same statement.
+    const { error } = await supabase.from("labour_items").delete().eq("id", id).eq("job_id", jobId);
+    if (error) return toast.error(SAVE_FAILED);
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["labour", jobId] }),
       qc.invalidateQueries({ queryKey: ["labour_time_entries", jobId] }),
@@ -105,13 +106,15 @@ export function AusfuehrungWorkspace({
   const fmtH = (n: number) => `${n.toLocaleString("de-CH", { maximumFractionDigits: 2 })} h`;
 
   async function removeEntry(id: string) {
-    await supabase.from("labour_time_entries").delete().eq("id", id);
+    const { error } = await supabase.from("labour_time_entries").delete().eq("id", id);
+    if (error) return toast.error(SAVE_FAILED);
     qc.invalidateQueries({ queryKey: ["labour_time_entries", jobId] });
   }
 
   async function removeMaterial(id: string) {
     if (!confirm("Zusatzmaterial entfernen?")) return;
-    await supabase.from("material_requirements").delete().eq("id", id);
+    const { error } = await supabase.from("material_requirements").delete().eq("id", id);
+    if (error) return toast.error(SAVE_FAILED);
     qc.invalidateQueries({ queryKey: ["materials", jobId] });
   }
 
@@ -281,21 +284,20 @@ export function AusfuehrungWorkspace({
                 technician={technician}
                 onCancel={() => setVoiceReview(null)}
                 onConfirm={async (rows, meta) => {
-                  for (const row of rows) {
+                  const entries = rows.map((row) => {
                     const hoursErr = hoursError(row.hours, { requirePositive: true });
                     if (hoursErr) throw new Error(hoursErr);
-                    const { error } = await supabase.from("labour_time_entries").insert({
-                      job_id: jobId,
+                    return {
                       labour_item_id: null,
                       hours: row.hours,
                       notes: row.activity || null,
                       technician: meta.technician,
                       worked_on: meta.date || null,
-                    });
-                    if (error) throw new Error(error.message);
-                  }
+                    };
+                  });
+                  const replayed = await saveExecutionEntries(jobId, meta.operationId, { entries });
                   qc.invalidateQueries({ queryKey: ["labour_time_entries", jobId] });
-                  toast.success(rows.length === 1 ? "Arbeitszeit erfasst" : `${rows.length} Arbeitszeiten erfasst`);
+                  toast.success(replayed ? ALREADY_SAVED : rows.length === 1 ? "Arbeitszeit erfasst" : `${rows.length} Arbeitszeiten erfasst`);
                   setVoiceReview(null);
                 }}
               />
@@ -335,47 +337,39 @@ function TimeEntrySheet({
   const dictation = useDictation((t) => setNote((n) => (n ? n + " " : "") + t));
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [tech, setTech] = useState(technician);
-  const [saving, setSaving] = useState(false);
+  const operation = useSaveOperation();
 
   async function save() {
     const hoursErr = hoursError(hours.replace(",", "."), { requirePositive: true });
     if (hoursErr) return toast.error(hoursErr);
     const h = Number(hours.replace(",", "."));
-    setSaving(true);
-    try {
-      let labourId: string | null = null;
-      if (extra) {
-        if (!description.trim()) return toast.error("Beschreibung angeben");
-        const defaultRate = settingsHourlyRate(settings.data);
-        if (defaultRate == null) return toast.error("Standard-Stundensatz in den Einstellungen prüfen");
-        const { data, error } = await supabase.from("labour_items").insert({
-          job_id: jobId,
-          description: description.trim(),
-          hours: 0,
-          hourly_rate: defaultRate,
-          notes: note.trim() || null,
-          source: EXECUTION_SOURCE,
-          sort_order: Date.now() % 1e9,
-        }).select("id").single();
-        if (error || !data) return toast.error(error?.message ?? "Speichern fehlgeschlagen");
-        labourId = data.id;
-      }
-      const { error } = await supabase.from("labour_time_entries").insert({
-        job_id: jobId,
-        labour_item_id: labourId,
-        hours: h,
-        notes: note.trim() || null,
-        technician: tech.trim() || technician,
-        worked_on: date || null,
-      });
-      if (error) return toast.error(error.message);
-      qc.invalidateQueries({ queryKey: ["labour", jobId] });
-      qc.invalidateQueries({ queryKey: ["labour_time_entries", jobId] });
-      toast.success(extra ? "Zusatzarbeit erfasst" : "Arbeitszeit erfasst");
-      onClose();
-    } finally {
-      setSaving(false);
+    let extraItem: ExecutionSave["entries"][number]["extra"] = null;
+    if (extra) {
+      if (!description.trim()) return toast.error("Beschreibung angeben");
+      const defaultRate = settingsHourlyRate(settings.data);
+      if (defaultRate == null) return toast.error("Standard-Stundensatz in den Einstellungen prüfen");
+      extraItem = { description: description.trim(), hourly_rate: defaultRate, notes: note.trim() || null, sort_order: Date.now() % 1e9 };
     }
+    await operation.run(async (operationId) => {
+      try {
+        const replayed = await saveExecutionEntries(jobId, operationId, {
+          entries: [{
+            labour_item_id: null,
+            extra: extraItem,
+            hours: h,
+            notes: note.trim() || null,
+            technician: tech.trim() || technician,
+            worked_on: date || null,
+          }],
+        });
+        qc.invalidateQueries({ queryKey: ["labour", jobId] });
+        qc.invalidateQueries({ queryKey: ["labour_time_entries", jobId] });
+        toast.success(replayed ? ALREADY_SAVED : extra ? "Zusatzarbeit erfasst" : "Arbeitszeit erfasst");
+        onClose();
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : SAVE_FAILED);
+      }
+    });
   }
 
   return (
@@ -397,7 +391,7 @@ function TimeEntrySheet({
             )}
             <Textarea className="min-h-20 text-base" value={note} onChange={(e) => setNote(e.target.value)} placeholder={extra ? "" : "z.B. Altes Bad demontiert, Vorwand gestellt"} />
           </Field>
-          <Button className="h-12 w-full font-semibold" disabled={saving} onClick={() => void save()}>Speichern</Button>
+          <Button className="h-12 w-full font-semibold" disabled={operation.saving} onClick={() => void save()}>Speichern</Button>
         </div>
       </SheetContent>
     </Sheet>
@@ -423,8 +417,9 @@ export function ProjectExecutionCapture({
   const hasProposal = labour.length + material.length > 0;
 
   const analysing = useRef(false);
+  const operation = useSaveOperation();
   async function analyze(opts?: { extraText?: string; usePhotos?: boolean }) {
-    if (analysing.current) return;
+    if (analysing.current || operation.isRunning()) return;
     analysing.current = true;
     const extraText = opts?.extraText ?? prompt;
     setBusy(true);
@@ -435,6 +430,7 @@ export function ProjectExecutionCapture({
         toast.message("Nichts erkannt – Beschreibung ergänzen");
         return;
       }
+      operation.reset();
       setLabour(r.labour.map((x) => ({ keep: true, ...x })));
       setMaterial(r.material.map((x) => ({ keep: true, ...x })));
     } catch (e) {
@@ -456,68 +452,47 @@ export function ProjectExecutionCapture({
   });
 
   async function apply() {
-    const technician = defaultTechnician(settings.data);
-    const today = new Date().toISOString().slice(0, 10);
-    try {
-      for (const row of labour.filter((r) => r.keep)) {
-        const hoursErr = hoursError(row.hours, { requirePositive: true });
-        if (hoursErr || row.hours == null) throw new Error(hoursErr ?? "Stunden angeben");
-        let labourId = row.labourItemId;
-        if (row.extra || !labourId) {
-          const defaultRate = settingsHourlyRate(settings.data);
-          if (defaultRate == null) throw new Error("Standard-Stundensatz in den Einstellungen prüfen");
-          const { data, error } = await supabase.from("labour_items").insert({
-            job_id: jobId,
-            description: row.description,
-            hours: 0,
-            hourly_rate: defaultRate,
+    if (analysing.current) return;
+    await operation.run(async (operationId) => {
+      const technician = defaultTechnician(settings.data);
+      const today = new Date().toISOString().slice(0, 10);
+      try {
+        const entries = labour.filter((r) => r.keep).map((row, i) => {
+          const hoursErr = hoursError(row.hours, { requirePositive: true });
+          if (hoursErr || row.hours == null) throw new Error(hoursErr ?? "Stunden angeben");
+          let extraItem: ExecutionSave["entries"][number]["extra"] = null;
+          if (row.extra || !row.labourItemId) {
+            const defaultRate = settingsHourlyRate(settings.data);
+            if (defaultRate == null) throw new Error("Standard-Stundensatz in den Einstellungen prüfen");
+            extraItem = { description: row.description, hourly_rate: defaultRate, notes: row.note || null, sort_order: (Date.now() % 1e9) + i };
+          }
+          return {
+            labour_item_id: extraItem ? null : row.labourItemId,
+            extra: extraItem,
+            hours: row.hours,
             notes: row.note || null,
-            source: EXECUTION_SOURCE,
-            sort_order: Date.now() % 1e9,
-          }).select("id").single();
-          if (error || !data) throw error ?? new Error("Arbeit speichern fehlgeschlagen");
-          labourId = data.id;
-        }
-        const { error } = await supabase.from("labour_time_entries").insert({
-          job_id: jobId,
-          labour_item_id: labourId,
-          hours: row.hours,
-          notes: row.note || null,
-          technician,
-          worked_on: today,
+            technician,
+            worked_on: today,
+          };
         });
-        if (error) throw error;
+        const materials = material.filter((r) => r.keep).map((row, i) => {
+          const qtyErr = quantityError(row.quantity);
+          if (qtyErr) throw new Error(qtyErr);
+          return { material_id: row.materialId, description: row.description, quantity: row.quantity, unit: row.unit || "Stk", sort_order: (Date.now() % 1e9) + i };
+        });
+        const replayed = await saveExecutionEntries(jobId, operationId, { entries, materials });
+        toast.success(replayed ? ALREADY_SAVED : "KI-Vorschläge übernommen");
+        operation.reset();
+        setLabour([]);
+        setMaterial([]);
+        setPrompt("");
+        qc.invalidateQueries({ queryKey: ["labour", jobId] });
+        qc.invalidateQueries({ queryKey: ["labour_time_entries", jobId] });
+        qc.invalidateQueries({ queryKey: ["materials", jobId] });
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Übernehmen fehlgeschlagen");
       }
-      for (const row of material.filter((r) => r.keep)) {
-        const qtyErr = quantityError(row.quantity);
-        if (qtyErr) throw new Error(qtyErr);
-        if (row.materialId) {
-          const { error } = await supabase.from("material_requirements").update({ actual_quantity: row.quantity }).eq("id", row.materialId);
-          if (error) throw error;
-        } else {
-          const { error } = await supabase.from("material_requirements").insert({
-            job_id: jobId,
-            description: row.description,
-            quantity: 0,
-            actual_quantity: row.quantity,
-            unit: row.unit || "Stk",
-            source: EXECUTION_SOURCE,
-            status: "Offen",
-            sort_order: Date.now() % 1e9,
-          });
-          if (error) throw error;
-        }
-      }
-      toast.success("KI-Vorschläge übernommen");
-      setLabour([]);
-      setMaterial([]);
-      setPrompt("");
-      qc.invalidateQueries({ queryKey: ["labour", jobId] });
-      qc.invalidateQueries({ queryKey: ["labour_time_entries", jobId] });
-      qc.invalidateQueries({ queryKey: ["materials", jobId] });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Übernehmen fehlgeschlagen");
-    }
+    });
   }
 
   const methodBtn = (id: "sprache" | "foto" | "text", icon: React.ReactNode, label: string, onClick: () => void) => (
@@ -590,8 +565,8 @@ export function ProjectExecutionCapture({
             </label>
           ))}
           <div className="grid grid-cols-2 gap-2">
-            <Button variant="outline" className="h-12" onClick={() => { setLabour([]); setMaterial([]); }}><X className="h-4 w-4" /> Verwerfen</Button>
-            <Button className="h-12 font-semibold" onClick={() => void apply()}><Check className="h-4 w-4" /> Übernehmen</Button>
+            <Button variant="outline" className="h-12" disabled={operation.saving} onClick={() => { operation.reset(); setLabour([]); setMaterial([]); }}><X className="h-4 w-4" /> Verwerfen</Button>
+            <Button className="h-12 font-semibold" disabled={operation.saving || busy} onClick={() => void apply()}><Check className="h-4 w-4" /> Übernehmen</Button>
           </div>
         </section>
       )}

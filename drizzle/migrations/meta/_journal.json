@@ -162,6 +162,13 @@
       "when": 1798314283468,
       "tag": "0022_service_report_number_three_digits",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798385000000,
+      "tag": "0023_safe_batch_saves",
+      "breakpoints": true
     }
   ]
 }

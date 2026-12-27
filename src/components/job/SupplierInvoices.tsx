@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
@@ -12,7 +12,9 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { StatusBadge } from "@/components/Brand";
 import { formatCHF, uploadMedia, signedUrls } from "@/lib/app";
 import { extractSupplierInvoice } from "@/lib/invoice.functions";
-import { applyInvoiceMatches, effectiveUnitEk, extractionLabel, fetchJobInvoices, findCostDuplicate, invoiceNetCost, jobInvoicesQueryKey, recordObservedPurchasePrice, recordPriceHistory, reviewLabel, type SupplierInvoice, type SupplierInvoiceItem } from "@/lib/invoices";
+import { effectiveUnitEk, extractionLabel, fetchJobInvoices, findCostDuplicate, invoiceNetCost, jobInvoicesQueryKey, planInvoiceMatches, reviewLabel, type InvoiceMatchSave, type SupplierInvoice, type SupplierInvoiceItem } from "@/lib/invoices";
+import { ALREADY_SAVED, SAVE_FAILED, applySupplierInvoiceMatch, newOperationId, saveError, saveSupplierInvoiceReview } from "@/lib/batch-save";
+import { useSaveOperation } from "@/components/job/useSaveOperation";
 import { matchInvoiceLine } from "@/lib/invoice-match";
 import { productsQuery } from "@/lib/queries";
 import type { Product } from "@/lib/products";
@@ -43,34 +45,71 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
     },
   });
 
+  const uploading = useRef(false);
+  const review = useSaveOperation();
+
+  async function readInvoice(invoiceId: string, operationId: string, t: string | number) {
+    toast.loading("Rechnung wird gelesen…", { id: t });
+    try {
+      const r = await extract({ data: { invoiceId, operationId } });
+      if (r && typeof r === "object" && "manual" in r && r.manual) {
+        toast.warning("PDF gespeichert – bitte Angaben manuell prüfen.", { id: t });
+      } else {
+        toast.success("Rechnung erfasst – bitte prüfen", { id: t });
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : SAVE_FAILED, {
+        id: t,
+        duration: 10000,
+        action: { label: "Erneut versuchen", onClick: () => void retryRead(invoiceId, operationId) },
+      });
+    }
+  }
+
+  async function retryRead(invoiceId: string, operationId: string) {
+    if (uploading.current) return;
+    uploading.current = true;
+    setBusy(true);
+    try {
+      await readInvoice(invoiceId, operationId, toast.loading("Rechnung wird gelesen…"));
+    } finally {
+      qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
+      uploading.current = false;
+      setBusy(false);
+    }
+  }
+
   async function upload(files: FileList | File[] | null, kind: "photo" | "image" | "pdf") {
-    if (!files?.length) return;
+    if (!files?.length || uploading.current) return;
+    uploading.current = true;
     setBusy(true);
     const t = toast.loading("Rechnung wird gespeichert…");
     try {
+      let first = true;
       for (const file of Array.from(files)) {
         const ext = (file.name.split(".").pop() || (kind === "pdf" ? "pdf" : "jpg")).toLowerCase();
         const path = await uploadMedia(jobId, file, ext);
-        const { data, error } = await supabase.from("supplier_invoices").insert({
+        const id = newOperationId();
+        const { error } = await supabase.from("supplier_invoices").insert({
+          id,
           job_id: jobId,
           storage_path: path,
           file_name: file.name || `Rechnung.${ext}`,
           file_type: kind === "pdf" || ext === "pdf" ? "pdf" : kind,
           extraction_status: "ausstehend",
-        }).select("*").single();
-        if (error || !data) throw error ?? new Error("Speichern fehlgeschlagen");
-        toast.loading("Rechnung wird gelesen…", { id: t });
-        const r = await extract({ data: { invoiceId: data.id } });
-        if (r && typeof r === "object" && "manual" in r && r.manual) {
-          toast.warning("PDF gespeichert – bitte Angaben manuell prüfen.", { id: t });
-        } else {
-          toast.success("Rechnung erfasst – bitte prüfen", { id: t });
+        });
+        if (error) {
+          const { data: landed } = await supabase.from("supplier_invoices").select("id").eq("id", id).maybeSingle();
+          if (!landed) throw saveError(error);
         }
+        await readInvoice(id, newOperationId(), first ? t : toast.loading("Rechnung wird gelesen…"));
+        first = false;
       }
-      qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Upload fehlgeschlagen", { id: t });
     } finally {
+      qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
+      uploading.current = false;
       setBusy(false);
     }
   }
@@ -84,27 +123,24 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
 
   async function openInv(inv: Inv) {
     const urls = await signedUrls([inv.storage_path]);
+    review.reset();
     setOpen({ ...inv, url: urls[inv.storage_path] } as Inv & { url?: string });
     setItems([...(inv.supplier_invoice_items ?? [])].sort((a, b) => a.sort_order - b.sort_order));
   }
 
-  async function saveDraft(silent = false) {
-    if (!open) return false;
-    const { error } = await supabase.from("supplier_invoices").update({
-      supplier_name: open.supplier_name,
-      invoice_number: open.invoice_number,
-      invoice_date: open.invoice_date,
-      currency: open.currency || "CHF",
-      net_total: open.net_total,
-      vat_amount: open.vat_amount,
-      gross_total: open.gross_total,
-    }).eq("id", open.id);
-    if (error) {
-      toast.error(error.message);
-      return false;
-    }
-    for (const it of items) {
-      const { error: iErr } = await supabase.from("supplier_invoice_items").update({
+  function reviewPayload(inv: Inv) {
+    return {
+      header: {
+        supplier_name: inv.supplier_name,
+        invoice_number: inv.invoice_number,
+        invoice_date: inv.invoice_date,
+        currency: inv.currency || "CHF",
+        net_total: inv.net_total,
+        vat_amount: inv.vat_amount,
+        gross_total: inv.gross_total,
+      },
+      items: items.map((it) => ({
+        id: it.id,
         description: it.description,
         manufacturer: it.manufacturer,
         manufacturer_article_no: it.manufacturer_article_no,
@@ -114,49 +150,62 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
         unit_price: it.unit_price,
         discount: it.discount,
         net_total: it.net_total,
-      }).eq("id", it.id);
-      if (iErr) {
-        toast.error(iErr.message);
-        return false;
-      }
+      })),
+    };
+  }
+
+  async function storeDraft(inv: Inv, silent: boolean) {
+    try {
+      await saveSupplierInvoiceReview(inv.id, newOperationId(), reviewPayload(inv));
+    } catch {
+      toast.error(SAVE_FAILED);
+      return;
     }
     if (!silent) toast.success("Angaben gespeichert");
     qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
-    return true;
+  }
+
+  async function saveDraft() {
+    if (!open) return;
+    await review.run(() => storeDraft(open, false));
   }
 
   async function confirmInvoice() {
     if (!open) return;
     if (open.review_status === "bestaetigt" || open.included_in_costs) return toast.message("Bereits bestätigt");
-    const ok = await saveDraft(true);
-    if (!ok) return;
-    const dup = findCostDuplicate(costed.data ?? [], open.supplier_name, open.invoice_number, open.id);
-    if (dup) {
-      toast.error("Diese Rechnung (Lieferant + Nr.) ist bereits in den Ist-Kosten. Sie darf nicht noch einmal zählen.");
-      return;
-    }
-    const net = invoiceNetCost(open, items);
-    if (!net.complete) {
-      toast.error("Nettobetrag fehlt. Brutto ohne MWST wird nicht als Materialkosten übernommen.");
-      return;
-    }
-    const { error } = await supabase.from("supplier_invoices").update({
-      review_status: "bestaetigt",
-      included_in_costs: true,
-    }).eq("id", open.id);
-    if (error) return toast.error(error.message.includes("supplier_invoices_included_identity") ? "Rechnung bereits in den Ist-Kosten erfasst." : error.message);
-    const remaining = await applyInvoiceMatches(open, items, products.data ?? []);
-    toast.success("Rechnung bestätigt – Ist-Material aktualisiert");
-    qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
-    qc.invalidateQueries({ queryKey: ["supplier-invoices-costed"] });
-    qc.invalidateQueries({ queryKey: ["products"] });
-    const confirmed = { ...open, review_status: "bestaetigt", included_in_costs: true };
-    setOpen(null);
-    if (remaining.length) {
-      setQueueInv(confirmed);
-      setQueue(remaining);
-      setQi(0);
-    }
+    await review.run(async (operationId) => {
+      const dup = findCostDuplicate(costed.data ?? [], open.supplier_name, open.invoice_number, open.id);
+      const net = invoiceNetCost(open, items);
+      if (dup || !net.complete) {
+        await storeDraft(open, true);
+        toast.error(dup
+          ? "Diese Rechnung (Lieferant + Nr.) ist bereits in den Ist-Kosten. Sie darf nicht noch einmal zählen."
+          : "Nettobetrag fehlt. Brutto ohne MWST wird nicht als Materialkosten übernommen.");
+        return;
+      }
+      const { matches, remaining } = planInvoiceMatches(open, items, products.data ?? []);
+      let replayed: boolean;
+      try {
+        replayed = await saveSupplierInvoiceReview(open.id, operationId, { ...reviewPayload(open), confirm: true, matches });
+      } catch (e) {
+        const detail = saveError(e).detail;
+        toast.error(detail.includes("supplier_invoices_included_identity") ? "Rechnung bereits in den Ist-Kosten erfasst." : SAVE_FAILED);
+        qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
+        return;
+      }
+      review.reset();
+      toast.success(replayed ? ALREADY_SAVED : "Rechnung bestätigt – Ist-Material aktualisiert");
+      qc.invalidateQueries({ queryKey: jobInvoicesQueryKey(jobId) });
+      qc.invalidateQueries({ queryKey: ["supplier-invoices-costed"] });
+      qc.invalidateQueries({ queryKey: ["products"] });
+      const confirmed = { ...open, review_status: "bestaetigt", included_in_costs: true };
+      setOpen(null);
+      if (remaining.length) {
+        setQueueInv(confirmed);
+        setQueue(remaining);
+        setQi(0);
+      }
+    });
   }
 
   async function remove(inv: Inv) {
@@ -282,8 +331,8 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
                   </div>
                 </div>
               ))}
-              <Button variant="outline" className="h-12 w-full" onClick={() => void saveDraft()}>Angaben speichern</Button>
-              <Button className="h-12 w-full font-semibold" disabled={!canInclude} onClick={() => void confirmInvoice()}>
+              <Button variant="outline" className="h-12 w-full" disabled={review.saving} onClick={() => void saveDraft()}>Angaben speichern</Button>
+              <Button className="h-12 w-full font-semibold" disabled={!canInclude || review.saving} onClick={() => void confirmInvoice()}>
                 {open.review_status === "bestaetigt" ? "Bereits bestätigt" : openDup ? "Doppelte Rechnung – nicht übernehmen" : "Rechnung bestätigen"}
               </Button>
             </div>
@@ -327,67 +376,43 @@ function MatchCard({
   const [pickId, setPickId] = useState(product?.id ?? "");
   const kind = item.match_kind;
 
+  const operation = useSaveOperation();
+
+  async function store(payload: InvoiceMatchSave, message: string) {
+    await operation.run(async () => {
+      try {
+        const replayed = await applySupplierInvoiceMatch(item.id, payload);
+        toast.success(replayed ? ALREADY_SAVED : message);
+      } catch {
+        toast.error(SAVE_FAILED);
+        return;
+      }
+      await onDone();
+    });
+  }
+
   async function finish(patch: Partial<SupplierInvoiceItem>, later = false, applyMaster = false) {
-    await supabase.from("supplier_invoice_items").update({ ...patch, review_status: later ? "spaeter" : "erledigt" }).eq("id", item.id);
+    const payload: InvoiceMatchSave = { review_status: later ? "spaeter" : "erledigt", price_mode: "none" };
+    if (patch.product_id) payload.product_id = patch.product_id;
+    if (patch.match_kind !== undefined) payload.match_kind = patch.match_kind;
+    if (patch.price_decision) payload.price_decision = patch.price_decision;
     if (!later) {
       const pid = String(patch.product_id || item.product_id || "");
       const prod = products.find((p) => p.id === pid) ?? product;
       const ek = effectiveUnitEk(item);
-      if (prod && ek != null) {
-        if (patch.price_decision === "project_only") {
-          await recordPriceHistory({
-            product_id: prod.id,
-            supplier_name: invoice.supplier_name,
-            purchase_price: ek,
-            invoice_date: invoice.invoice_date,
-            supplier_invoice_id: invoice.id,
-          });
-        } else {
-          await recordObservedPurchasePrice({
-            product: prod,
-            purchase_price: ek,
-            supplier_name: invoice.supplier_name,
-            invoice_date: invoice.invoice_date,
-            supplier_invoice_id: invoice.id,
-            updateMaster: applyMaster,
-          });
-        }
-      } else if (prod) {
-        await supabase.from("products").update({ last_purchase_date: invoice.invoice_date }).eq("id", prod.id);
+      if (prod) {
+        payload.price_product_id = prod.id;
+        payload.price = ek;
+        payload.price_mode = ek == null ? "date" : patch.price_decision === "project_only" ? "history" : applyMaster ? "apply_master" : "observe";
       }
     }
-    toast.success(later ? "Zurückgestellt" : "Übernommen");
-    await onDone();
+    await store(payload, later ? "Zurückgestellt" : "Übernommen");
   }
 
   async function createProduct() {
     if (!name.trim()) return toast.error("Bezeichnung fehlt");
     const ek = effectiveUnitEk(item);
-    const { data, error } = await supabase.from("products").insert({
-      name: name.trim(),
-      manufacturer: item.manufacturer,
-      manufacturer_article_no: item.manufacturer_article_no,
-      supplier_name: invoice.supplier_name,
-      supplier_article_no: item.supplier_article_no,
-      unit: item.unit || "Stk",
-      purchase_price: ek,
-      last_purchase_date: invoice.invoice_date,
-      source: "invoice",
-    }).select("*").single();
-    if (error || !data) return toast.error(error?.message ?? "Speichern fehlgeschlagen");
-    await supabase.from("supplier_invoice_items").update({ product_id: data.id, match_kind: "new_product", review_status: "erledigt" }).eq("id", item.id);
-    if (ek != null) {
-      await recordObservedPurchasePrice({
-        product: data,
-        purchase_price: ek,
-        supplier_name: invoice.supplier_name,
-        invoice_date: invoice.invoice_date,
-        supplier_invoice_id: invoice.id,
-        updateMaster: false,
-      });
-    }
-    toast.success("Übernommen");
-    await onDone();
+    await store({ new_product: name.trim(), match_kind: "new_product", review_status: "erledigt", price_mode: ek != null ? "observe" : "none", price: ek }, "Übernommen");
   }
 
   const oldP = product?.purchase_price != null ? Number(product.purchase_price) : null;
