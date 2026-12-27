@@ -33,6 +33,8 @@ vi.mock("@/components/job/VoiceRecorder", () => ({
 import { ServiceAiCapture } from "./ServiceAiCapture";
 import { AusfuehrungWorkspace, ProjectExecutionCapture } from "./Ausfuehrung";
 import { ALREADY_SAVED, SAVE_FAILED } from "@/lib/batch-save";
+import { ESTIMATE_SECTIONS } from "@/lib/app";
+import { estimateFromGuide } from "@/lib/price-guide";
 import { CostEstimate } from "./CostEstimate";
 import { EstimateSuggestions } from "./EstimateSuggestions";
 import type { createBatchDb } from "@/test/batch-db";
@@ -238,17 +240,18 @@ describe("Grobkosten", () => {
     seedEstimate();
     db().tables.labour_items = [{ id: "old", job_id: job, description: "Alte Arbeit", hours: 2, hourly_rate: 130, source: "estimate" }];
     db().tables.cost_estimates = [{ id: "e1", job_id: job, version: 1, tolerance: 20, notes: "vorher", visibility: "intern" }];
-    db().tables.cost_estimate_items = [{ id: "i1", estimate_id: "e1", section: "Arbeitsaufwand", description: "Arbeitsaufwand", amount: 260, sort_order: 3 }];
+    const earlier = estimateFromGuide([], [{ description: "Alte Arbeit", hours: 2, hourly_rate: 130 }]);
+    db().tables.cost_estimate_items = ESTIMATE_SECTIONS.map((section, i) => ({ id: `i${i}`, estimate_id: "e1", section, description: section, amount: earlier[section] ?? 0, sort_order: i }));
     mount(<CostEstimate jobId={job} onWantsOffer={vi.fn()} onSkipEstimate={vi.fn()} onDeclined={vi.fn()} />);
     const button = await screen.findByRole("button", { name: "Neu mit KI" });
     await settle();
-    db().faults.push({ table: "cost_estimate_items", op: "insert" });
+    db().faults.push({ table: "cost_estimate_items", op: "update" });
     fireEvent.click(button);
     await waitFor(() => expect(h.toast.error).toHaveBeenCalled());
     expect(db().rows("labour_items").map((r) => r.id)).toEqual(["old"]);
     expect(db().rows("material_requirements")).toHaveLength(0);
-    expect(db().rows("cost_estimate_items")).toHaveLength(1);
-    expect(db().rows("cost_estimate_items")[0]!.amount).toBe(260);
+    expect(db().rows("cost_estimate_items")).toHaveLength(ESTIMATE_SECTIONS.length);
+    expect(db().rows("cost_estimate_items").find((r) => r.section === "Arbeitsaufwand").amount).toBe(260);
     expect(db().rows("cost_estimates")[0].notes).toBe("vorher");
 
     fireEvent.click(screen.getByRole("button", { name: "Neu mit KI" }));
@@ -340,6 +343,94 @@ describe("Grobkosten", () => {
     fireEvent.click(button);
     await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Grobkosten aktualisiert"));
     expect(db().calls[1]!.args.p_operation_id).not.toBe(db().calls[0]!.args.p_operation_id);
+  });
+
+  async function firstEstimate() {
+    seedEstimate();
+    mount(<CostEstimate jobId={job} onWantsOffer={vi.fn()} onSkipEstimate={vi.fn()} onDeclined={vi.fn()} />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Mit KI analysieren" }));
+    await screen.findByRole("button", { name: "Neu mit KI" });
+    await settle();
+  }
+  const amounts = () => Object.fromEntries(db().rows("cost_estimate_items").map((r) => [r.section, r.amount]));
+
+  it("verändert bei erneuter Analyse ohne Änderungen weder Positionen noch Beträge", async () => {
+    await firstEstimate();
+    const before = amounts();
+    h.analyse.mockResolvedValue("unchanged");
+    fireEvent.click(screen.getByRole("button", { name: "Neu mit KI" }));
+    await waitFor(() => expect(db().calls).toHaveLength(2));
+    await settle();
+    expect(amounts()).toEqual(before);
+    expect(db().rows("labour_items")).toHaveLength(1);
+    expect(db().rows("material_requirements")).toHaveLength(1);
+    expect(db().rows("cost_estimates")[0].tolerance).toBe(20);
+  });
+
+  it("behält eine manuelle Korrektur bei erneuter Analyse und rechnet mit «Aktualisieren» neu", async () => {
+    await firstEstimate();
+    const before = amounts();
+    fireEvent.click(screen.getByRole("button", { name: /Sanitärapparate/ }));
+    const field = screen.getByLabelText("Betrag CHF");
+    fireEvent.change(field, { target: { value: "1200" } });
+    fireEvent.blur(field);
+    await settle();
+    for (const n of [2, 3]) {
+      fireEvent.click(screen.getByRole("button", { name: "Neu mit KI" }));
+      await waitFor(() => expect(db().calls).toHaveLength(n));
+      await settle();
+      expect(amounts()["Sanitärapparate"]).toBe(1200);
+      expect(amounts()["Reserve / Unvorhergesehenes"]).toBe(before["Reserve / Unvorhergesehenes"] + 40);
+    }
+    expect(h.toast.message).toHaveBeenCalledWith("Manuelle Korrektur beibehalten: Sanitärapparate", expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: "Aktualisieren" }));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Grobkosten aktualisiert"));
+    expect(amounts()).toEqual(before);
+  });
+
+  const reanalyse = async () => {
+    const n = db().calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Neu mit KI" }));
+    await waitFor(() => expect(db().calls).toHaveLength(n + 1));
+    await settle();
+  };
+  const wc = (menge: number) => { db().rows("ai_suggestions").find((r) => r.id === "s2").payload.menge = menge; };
+
+  it("rechnet mit der aktualisierten Einheit einer bestehenden Rohrposition", async () => {
+    seedEstimate();
+    db().tables.ai_suggestions = [{ id: "s3", job_id: job, kind: "material", state: "pending", created_at: "2026-12-26T10:00:00Z", payload: { beschreibung: "Kupferrohr", menge: 10, einheit: "m" } }];
+    db().tables.material_requirements = [{ id: "r1", job_id: job, description: "Kupferrohr", quantity: 10, unit: "Stk", source: "estimate", category_id: null, product_id: null }];
+    mount(<CostEstimate jobId={job} onWantsOffer={vi.fn()} onSkipEstimate={vi.fn()} onDeclined={vi.fn()} />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Mit KI analysieren" }));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Grobkosten berechnet"));
+    expect(db().rows("material_requirements")[0]).toMatchObject({ quantity: 10, unit: "m" });
+    expect(amounts()["Installationsmaterial"]).toBe(250);
+  });
+
+  it("behält eine Korrektur auch, wenn die Berechnung zwischenzeitlich gleich ausfällt", async () => {
+    await firstEstimate();
+    db().rows("cost_estimate_items").find((r) => r.section === "Sanitärapparate").amount = 1600;
+    wc(2);
+    await reanalyse();
+    wc(3);
+    await reanalyse();
+    expect(amounts()["Sanitärapparate"]).toBe(1600);
+  });
+
+  it("überschreibt bei einer älteren Schätzung ohne Vergleichsstand keine abweichenden Beträge", async () => {
+    await firstEstimate();
+    db().rows("cost_estimates")[0].notes = "Berechnet am 1.1.2026 aus Begehung (Schweizer Richtwerte)";
+    db().rows("cost_estimate_items").find((r) => r.section === "Sanitärapparate").amount = 1100;
+    db().rows("ai_suggestions").find((r) => r.id === "s1").payload.stunden = 1;
+    wc(2);
+    await reanalyse();
+    expect(amounts()["Sanitärapparate"]).toBe(1100);
+    expect(amounts()["Demontage"]).toBe(130);
+    wc(3);
+    await reanalyse();
+    expect(amounts()["Sanitärapparate"]).toBe(1100);
   });
 
   it("behält eine eigene Position nach einem Fehler und legt sie nur einmal an", async () => {

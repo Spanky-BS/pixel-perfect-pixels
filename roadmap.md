@@ -1,3 +1,10 @@
+# Grobkosten: Preislogik, Ersatzteile und mehrere Räume (Auftrag 10)
+
+- [x] Ersatzteile, Zubehör und komplette Apparate getrennt bepreisen
+- [x] Gleichartige Arbeiten mehrerer Räume vollständig berücksichtigen
+- [x] Pauschalen nicht doppelt rechnen und unsichere Preise kennzeichnen
+- [x] Manuelle Rubrikkorrekturen bei erneuter Analyse beibehalten
+
 # Kompakte Grobkostenübersicht für Timo
 
 - [x] Schätzung, kompakte Aktionsknöpfe und einzeilige Rubriken oben zusammenhalten; Prüfhilfe und Rest darunter

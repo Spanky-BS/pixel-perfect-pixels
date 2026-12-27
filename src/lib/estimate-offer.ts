@@ -490,9 +490,14 @@ export function planAutoEstimate(input: {
     ...input.material.filter((row) => row.description.trim()).map((row) => positionKey("material", row.description)),
   ]);
   const replace = current.size > 0;
+  // buildProposals matches the last row of a name; older copies of it are duplicates.
+  const target = new Map([
+    ...ownLabour.map((row) => [positionKey("labour", row.description), row.id] as const),
+    ...ownMaterial.map((row) => [positionKey("material", row.description), row.id] as const),
+  ]);
   const stale = (kind: "labour" | "material", row: { id?: string; description: string }) => {
     const key = positionKey(kind, row.description);
-    return !!row.id && !current.has(key) && input.decisions[key] !== "uebernommen";
+    return !!row.id && (!current.has(key) || target.get(key) !== row.id) && input.decisions[key] !== "uebernommen";
   };
   return {
     ...plan,
@@ -500,4 +505,131 @@ export function planAutoEstimate(input: {
     labourDeletes: replace ? ownLabour.filter((row) => stale("labour", row)).map((row) => row.id!) : [],
     materialDeletes: replace ? ownMaterial.filter((row) => !row.productId && stale("material", row)).map((row) => row.id!) : [],
   };
+}
+
+type AnalysisRow = { beschreibung: string; raum?: string | undefined; notiz?: string | undefined };
+
+const ROOM_NAME = /(?:^|[\s-])(?:bad|badezimmer|gäste-?wc|gaeste-?wc|gäste-?bad|gaeste-?bad|gästebad|gaestebad|duschbad|dusche|wc|toilette|küche|kueche|keller|waschkeller|waschkueche|waschküche|wohnung|zimmer|raum|og|eg|dg|ug|obergeschoss|erdgeschoss|dachgeschoss|untergeschoss|stock|etage)(?:$|[\s\d-])/i;
+
+/** The room a position explicitly names, or null when it is unclear. */
+function explicitRoom(row: AnalysisRow): string | null {
+  const clean = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+  const given = row.raum?.trim();
+  if (given) return clean(given);
+  const description = row.beschreibung.trim();
+  const tagged = (description.match(/\(([^()]+)\)\s*$/)?.[1] ?? description.match(/^([^:]{2,40}):\s*\S/)?.[1])?.trim();
+  if (!tagged || /^(wc|dusche|toilette|raum|zimmer)$/i.test(tagged)) return null;
+  return ROOM_NAME.test(tagged) ? clean(tagged) : null;
+}
+
+/**
+ * Gives every position of one analysis its own name. An identical position in the same explicit room is kept once. The room is added when given, and positions
+ * that still share a name are told apart by their note or a running number, so separate work in
+ * several rooms is kept. The same analysis always yields the same names.
+ */
+export function distinctAnalysisRows<T extends AnalysisRow>(kind: "labour" | "material", rows: T[]): T[] {
+  const seen = new Set<string>();
+  const unique = rows.filter((row) => {
+    const room = explicitRoom(row);
+    if (!room) return true;
+    const content = Object.entries(row)
+      .filter(([key, value]) => key !== "sicherheit" && key !== "raum" && value != null && value !== "")
+      .map(([key, value]) => [key, typeof value === "string" ? value.trim().toLowerCase().replace(/\s+/g, " ") : value])
+      .sort(([a], [b]) => String(a).localeCompare(String(b)));
+    const key = JSON.stringify([room, content]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const named = unique.map((row) => {
+    const description = row.beschreibung.trim();
+    const room = row.raum?.trim();
+    const words = (s: string) => ` ${s.toLowerCase().replace(/[^a-z0-9äöü-]+/g, " ").trim()} `;
+    const tagged = !!room && (description.toLowerCase().includes(`(${room.toLowerCase()})`) || description.toLowerCase().startsWith(`${room.toLowerCase()}:`)
+      || (room.includes(" ") && words(description).includes(words(room)))
+      || ["im", "in", "beim", "am"].some((p) => words(description).includes(` ${p}${words(room)}`)));
+    if (!room || tagged) return { ...row, beschreibung: description };
+    return { ...row, beschreibung: `${description} (${room})` };
+  });
+  const groups = new Map<string, T[]>();
+  for (const row of named) {
+    const key = positionKey(kind, row.beschreibung);
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  const taken = new Set(groups.keys());
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const notes = group.map((row) => row.notiz?.trim() ?? "");
+    const byNote = notes.every((n) => n && n.length <= 40) && new Set(notes.map((n) => n.toLowerCase())).size === group.length;
+    group.forEach((row, i) => {
+      const base = row.beschreibung;
+      let next = `${base} (${byNote ? notes[i] : i + 1})`;
+      for (let n = i + 1; taken.has(positionKey(kind, next)); n++) next = `${base} (${n})`;
+      taken.add(positionKey(kind, next));
+      row.beschreibung = next;
+    });
+  }
+  return named;
+}
+
+const BASELINE = "\n[berechnet:";
+const MANUAL = "_manuell";
+
+/** Remembers the calculated amounts and the sections the owner corrected. */
+export function estimateNotes(text: string, calculated: Record<string, number>, manual: string[] = []) {
+  return `${text}${BASELINE}${JSON.stringify(manual.length ? { ...calculated, [MANUAL]: manual } : calculated)}]`;
+}
+
+function storedBaseline(notes: string | null | undefined): Record<string, unknown> | null {
+  const at = notes?.lastIndexOf(BASELINE) ?? -1;
+  if (!notes || at < 0 || !notes.endsWith("]")) return null;
+  try {
+    const value = JSON.parse(notes.slice(at + BASELINE.length, -1)) as unknown;
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+export function calculatedAmounts(notes: string | null | undefined): Record<string, number> | null {
+  const value = storedBaseline(notes);
+  if (!value) return null;
+  return Object.fromEntries(Object.entries(value).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1])));
+}
+
+/**
+ * Sections a new analysis writes. A section the owner changed, renamed or removed keeps that
+ * correction across later analyses. Older estimates without a stored calculation are compared with
+ * `legacy`, the amounts their previous positions give.
+ */
+export function keepManualSections(
+  sections: string[],
+  amounts: Record<string, number>,
+  existing: { notes?: string | null; items: Array<{ section: string; description: string; amount: number }> } | null,
+  legacy?: Record<string, number>,
+): { writes: Array<{ section: string; amount: number }>; kept: string[] } {
+  const stored = storedBaseline(existing?.notes);
+  const before = calculatedAmounts(existing?.notes);
+  const remembered = Array.isArray(stored?.[MANUAL]) ? new Set((stored[MANUAL] as unknown[]).filter((v): v is string => typeof v === "string")) : new Set<string>();
+  const legacyItems = !!existing && !before && existing.items.some((row) => sections.includes(row.section) && (row.section !== "Sonstiges" || row.description === row.section));
+  const writes: Array<{ section: string; amount: number }> = [];
+  const kept: string[] = [];
+  for (const section of sections) {
+    const amount = amounts[section] ?? 0;
+    const previous = before ? before[section] : legacyItems ? legacy?.[section] ?? 0 : undefined;
+    if (existing && (previous != null || remembered.has(section))) {
+      const item = existing.items.find((row) => row.section === section && row.description === section);
+      if (!item) {
+        kept.push(section);
+        continue;
+      }
+      if (remembered.has(section) || !sameNumber(Number(item.amount), previous)) {
+        kept.push(section);
+        writes.push({ section, amount: Number(item.amount) });
+        continue;
+      }
+    }
+    writes.push({ section, amount });
+  }
+  return { writes, kept };
 }

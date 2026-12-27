@@ -7,7 +7,7 @@ import { analysisSchema, imageNotesSchema, parseAiAnswer } from "@/lib/ai/valida
 import type { AiUsage } from "@/lib/ai/usage";
 import { experienceBlock, rankSimilar } from "@/lib/experience";
 import { loadPastJobs } from "@/lib/experience.server";
-import { mergeMetaPayload, sourcesFingerprint, sourcesUnchanged, staleAnalysisIds, type SourceStamp } from "@/lib/estimate-offer";
+import { distinctAnalysisRows, mergeMetaPayload, sourcesFingerprint, sourcesUnchanged, staleAnalysisIds, type SourceStamp } from "@/lib/estimate-offer";
 
 type Sb = SupabaseClient<Database>;
 
@@ -19,7 +19,9 @@ Wenn etwas unklar ist, lasse das Feld leer und erstelle stattdessen einen offene
 Unterlagen (PDF-Text, CSV, Excel) nur verwenden, soweit der Inhalt vorliegt. Erfinde nichts aus Dateinamen.
 Notizen der Form "Antwort zu «Frage»: ..." sind verbindliche Antworten des Installateurs: nutze sie, stelle diese Frage NICHT erneut. Stelle nur Fragen, die für die Kostenschätzung wirklich relevant sind.
 Gib für JEDE Arbeit realistische Stunden an (fachliche Schätzung eines Schweizer Sanitärmonteurs, 0.25-h-Schritte), und berücksichtige die Menge: "Demontage 2 x WC" = Aufwand für beide WC (z.B. 2 x 0.75 h = 1.5 h). Richtwerte: WC demontieren ca. 0.75 h/Stk, Waschtischarmatur demontieren ca. 0.5 h/Stk, Accessoire (Halter, Spender) ca. 0.25 h/Stk, Heizkörper entleeren ca. 0.5 h/Stk, WC montieren und anschliessen ca. 2 h/Stk, Waschtisch montieren und anschliessen ca. 1.5 h/Stk, Armatur montieren ca. 0.75 h/Stk, Vorwandelement setzen und anschliessen ca. 2.5 h/Stk, Badewanne demontieren ca. 2 h/Stk, Duschwanne setzen und anschliessen ca. 4 h/Stk, Spiegelschrank montieren ca. 1 h/Stk. Setze nicht pauschal 1 h.
-STUNDEN-BASIS: Grundlage sind diese Branchenrichtwerte. Stehen unter EIGENE ERFAHRUNGSWERTE wirklich vergleichbare abgeschlossene Aufträge und weichen die effektiv gearbeiteten Stunden deutlich von den offerierten ab, passe die Stunden massvoll in diese Richtung an (Mix aus Richtwert und eigener Erfahrung) und schreibe ins Feld notiz genau, worauf du dich stützt, z.B. "Erfahrung aus «Titel»: offeriert 24 h, effektiv 31 h". Ohne vergleichbare Aufträge bleibst du bei den Richtwerten und behauptest keinen Vergleich.
+STUNDEN-BASIS: Grundlage sind diese Branchenrichtwerte. Stehen unter EIGENE ERFAHRUNGSWERTE wirklich vergleichbare abgeschlossene Aufträge und weichen die effektiv gearbeiteten Stunden deutlich von den offerierten ab, passe die Stunden massvoll in diese Richtung an (Mix aus Richtwert und eigener Erfahrung) und schreibe ins Feld notiz genau, worauf du dich stützt, z.B. "Erfahrung aus «Titel»: offeriert 24 h, effektiv 31 h". Bei vergleichbaren Regieaufträgen darfst du die effektiv gearbeiteten Stunden als Orientierung nutzen. Ohne vergleichbare Aufträge bleibst du bei den Richtwerten und behauptest keinen Vergleich.
+UMFANG: Berücksichtige Begehung, Problem und Kundenwunsch. Unterscheide Ersatzteile und Zubehör von kompletten Apparaten und benenne genau das benötigte Teil, z.B. "WC-Sitz" statt "WC", "Waschtischarmatur" statt "Waschtisch", "Befestigungsset", "Siphon". Erfasse einen kompletten Apparat nur, wenn er tatsächlich ersetzt oder neu geliefert wird. Richtwerte für Kleinteile: WC-Sitz ersetzen ca. 0.5 h, Siphon ersetzen ca. 0.5 h.
+RÄUME: Sind mehrere Räume betroffen, erfasse die Arbeiten und das Material jedes Raums und gib den Raum im Feld raum an (z.B. "Bad OG", "Gäste-WC"). Gleichartige Arbeiten in einem Raum fasst du mit der Gesamtmenge zusammen. Erfasse dieselbe Arbeit im selben Raum nur einmal.
 "Demontage und Remontage/Wiedermontage" IMMER in zwei getrennte Arbeiten aufteilen, z.B. "Demontage 1 x Pissoir" und "Montage 1 x Pissoir", je mit eigenen Stunden. Entsorgung, Fahrzeugpauschale, Kleinmaterial und Reserve NICHT als Positionen erfassen, das rechnet die App selbst.
 Gib für jede Position eine Sicherheit an: niedrig, mittel oder hoch. Antworte auf Deutsch (Schweiz, ohne ß).`;
 
@@ -36,7 +38,7 @@ const tool = {
           items: {
             type: "object",
             properties: {
-              kategorie: { type: "string" }, beschreibung: { type: "string" }, menge: { type: "number" }, einheit: { type: "string" },
+              kategorie: { type: "string" }, beschreibung: { type: "string" }, raum: { type: "string", description: "Raum, wenn mehrere Räume betroffen sind" }, menge: { type: "number" }, einheit: { type: "string" },
               marke: { type: "string" }, dimension: { type: "string" }, ausfuehrung: { type: "string" }, notiz: { type: "string" },
               sicherheit: { type: "string", enum: ["niedrig", "mittel", "hoch"] },
             },
@@ -47,7 +49,7 @@ const tool = {
           type: "array",
           items: {
             type: "object",
-            properties: { beschreibung: { type: "string" }, stunden: { type: "number", description: "Geschaetzter Aufwand in Stunden fuer die genannte Menge, in 0.25-h-Schritten" }, notiz: { type: "string" }, sicherheit: { type: "string", enum: ["niedrig", "mittel", "hoch"] } },
+            properties: { beschreibung: { type: "string" }, raum: { type: "string", description: "Raum, wenn mehrere Räume betroffen sind" }, stunden: { type: "number", description: "Geschaetzter Aufwand in Stunden fuer die genannte Menge, in 0.25-h-Schritten" }, notiz: { type: "string" }, sicherheit: { type: "string", enum: ["niedrig", "mittel", "hoch"] } },
             required: ["beschreibung", "stunden", "sicherheit"],
           },
         },
@@ -180,7 +182,7 @@ export async function runAnalysis(sb: Sb, jobId: string, force = false): Promise
   const missingTranscripts = noteRows.filter((n) => !n.transcript?.trim());
   const photos = allPhotos ?? [];
   const docs = allDocs ?? [];
-  const followUp = (labs ?? []).some((l) => l.source !== "execution") || (mats ?? []).length > 0;
+  const followUp = (labs ?? []).some((l) => l.source !== "execution") || (mats ?? []).some((m) => m.source !== "execution");
 
   const transcriptSkips: Skip[] = missingTranscripts.map((n) => ({
     id: n.id,
@@ -366,8 +368,8 @@ export async function runAnalysis(sb: Sb, jobId: string, force = false): Promise
   }
 
   const known = [
-    ...(mats ?? []).map((m) => `Material: ${m.description} (${m.quantity} ${m.unit})`),
-    ...(labs ?? []).map((l) => `Arbeit: ${l.description} (${l.hours} h)`),
+    ...(mats ?? []).filter((m) => m.source !== "execution").map((m) => `Material: ${m.description} (${m.quantity} ${m.unit})`),
+    ...(labs ?? []).filter((l) => l.source !== "execution").map((l) => `Arbeit: ${l.description} (${l.hours} h)`),
     ...(opens ?? []).map((o) => `Offener Punkt: ${o.text}`),
   ];
   // Own finished jobs with real hours; with none, the model is told to stay with guideline values.
@@ -392,7 +394,7 @@ export async function runAnalysis(sb: Sb, jobId: string, force = false): Promise
     job.customer_request && `Kundenwunsch: ${job.customer_request}`,
     `Verfügbare Materialkategorien: ${(cats ?? []).map((c) => c.name).join(", ")}`,
     followUp && known.length
-      ? `BEREITS ERFASST: Diese Positionen bleiben bestehen. Gib die aktuelle fachliche Einschätzung vollständig zurück. Die App übernimmt nichts davon automatisch und zeigt nur Abweichungen und neue Punkte zur Bestätigung:\n${known.join("\n")}`
+      ? `BEREITS ERFASST: Gib die aktuelle fachliche Einschätzung vollständig zurück, auch für diese Positionen. Verwende für unveränderte Positionen dieselbe Bezeichnung:\n${known.join("\n")}`
       : null,
     ...noteTexts,
     ...docTexts,
@@ -433,8 +435,8 @@ export async function runAnalysis(sb: Sb, jobId: string, force = false): Promise
   }
 
   const rows = [
-    ...out.material.map((m) => ({ job_id: jobId, kind: "material", payload: m as never, confidence: m.sicherheit, state: "pending" })),
-    ...out.arbeit.map((m) => ({ job_id: jobId, kind: "labour", payload: m as never, confidence: m.sicherheit, state: "pending" })),
+    ...distinctAnalysisRows("material", out.material).map((m) => ({ job_id: jobId, kind: "material", payload: m as never, confidence: m.sicherheit, state: "pending" })),
+    ...distinctAnalysisRows("labour", out.arbeit).map((m) => ({ job_id: jobId, kind: "labour", payload: m as never, confidence: m.sicherheit, state: "pending" })),
     ...open.map((t) => ({ job_id: jobId, kind: "open", payload: { text: t } as never, confidence: null, state: "pending" })),
   ];
   const { data: inserted, error: insertError } = await sb.from("ai_suggestions").insert(rows).select("id");

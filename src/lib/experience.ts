@@ -66,12 +66,12 @@ export function buildPastJobs(rows: PastJobRows): PastJob[] {
 const STOP = new Set([
   "und", "oder", "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "mit", "von", "vom", "für", "fuer", "bei", "auf", "aus", "ist", "sind", "wird", "werden",
   "nicht", "noch", "auch", "inkl", "sowie", "neu", "neue", "neuen", "alt", "alte", "alten", "stk", "stück", "muss", "soll", "kunde", "bitte",
-  "demontage", "montage", "demontieren", "montieren", "ersetzen", "ersatz", "liefern", "anschliessen", "anschluss", "arbeit", "arbeiten", "projekt", "auftrag", "regie", "service", "reparatur",
+  "demontage", "montage", "demontieren", "montieren", "ersetzen", "ersatz", "liefern", "anschliessen", "anschluss", "ersetzt", "montiert", "demontiert", "austausch", "austauschen", "ausgetauscht", "tauschen", "getauscht", "angeschlossen", "arbeit", "arbeiten", "projekt", "auftrag", "regie", "service", "reparatur",
 ]);
 
 export function keywords(text: string): string[] {
   return Array.from(new Set(
-    text.toLowerCase().replace(/[^a-z0-9äöüéèà]/gi, " ").split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w)),
+    text.toLowerCase().replace(/[^a-z0-9äöüéèà]/gi, " ").split(/\s+/).filter((w) => (w.length > 2 || w === "wc") && !STOP.has(w) && !/^\d+$/.test(w)),
   ));
 }
 

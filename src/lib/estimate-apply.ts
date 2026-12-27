@@ -112,7 +112,7 @@ export async function prepareEstimate(
   if (plan.labourInserts.length && rate == null) throw new Error("Stundenansatz aus den Einstellungen prüfen");
   const positions = positionsSave(plan, rate, opts.categories);
   const labourHours = new Map(plan.labourUpdates.map((row) => [row.id, row.hours]));
-  const materialQty = new Map(plan.materialUpdates.map((row) => [row.id, row.quantity]));
+  const materialNext = new Map(plan.materialUpdates.map((row) => [row.id, row]));
   const dropLabour = new Set(plan.labourDeletes);
   const dropMaterial = new Set(plan.materialDeletes);
   const nextLabour: EstimateLabourRow[] = [
@@ -120,7 +120,10 @@ export async function prepareEstimate(
     ...positions.labour_inserts.map((row, i) => ({ id: `new-${i}`, description: row.description, hours: row.hours, hourly_rate: row.hourly_rate, source: ESTIMATE_SOURCE })),
   ];
   const nextMaterial: EstimateMaterialRow[] = [
-    ...current.material.filter((m) => !dropMaterial.has(m.id)).map((m) => ({ ...m, quantity: materialQty.get(m.id) ?? m.quantity })),
+    ...current.material.filter((m) => !dropMaterial.has(m.id)).map((m) => {
+      const next = materialNext.get(m.id);
+      return next ? { ...m, quantity: next.quantity, unit: next.unit } : m;
+    }),
     ...positions.material_inserts.map((row, i) => {
       const category = opts.categories.find((c) => c.id === row.category_id);
       return {
@@ -133,6 +136,7 @@ export async function prepareEstimate(
   return {
     written,
     skipped: plan.skipped,
+    previous: current,
     labour: nextLabour,
     material: nextMaterial,
     changes: {
