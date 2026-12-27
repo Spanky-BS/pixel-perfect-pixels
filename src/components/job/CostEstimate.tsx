@@ -190,67 +190,69 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
 
   return (
     <div className="space-y-4">
-      <section className="overflow-hidden rounded-xl bg-primary text-primary-foreground" style={{ background: "var(--gradient-primary)", boxShadow: "var(--shadow-primary)" }}>
-        <div className="p-5 pb-4">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.08em] opacity-70">Geschätzte Kosten · exkl. MWST</div>
-          <div className="mt-2 grid grid-cols-2 gap-3">
-            <div>
-              <div className="text-xs opacity-70">von</div>
-              <div className="text-[24px] font-semibold leading-tight tracking-tight tabular">{formatCHF(roundTo(total * (1 - tol / 100))).replace(/\.00$/, "")}</div>
+      <div className="space-y-2">
+        <section className="overflow-hidden rounded-xl bg-primary text-primary-foreground" style={{ background: "var(--gradient-primary)", boxShadow: "var(--shadow-primary)" }}>
+          <div className="p-5 pb-4">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.08em] opacity-70">Geschätzte Kosten · exkl. MWST</div>
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              <div>
+                <div className="text-xs opacity-70">von</div>
+                <div className="text-[24px] font-semibold leading-tight tracking-tight tabular">{formatCHF(roundTo(total * (1 - tol / 100))).replace(/\.00$/, "")}</div>
+              </div>
+              <div>
+                <div className="text-xs opacity-70">bis</div>
+                <div className="text-[24px] font-semibold leading-tight tracking-tight tabular">{formatCHF(roundTo(total * (1 + tol / 100))).replace(/\.00$/, "")}</div>
+              </div>
             </div>
-            <div>
-              <div className="text-xs opacity-70">bis</div>
-              <div className="text-[24px] font-semibold leading-tight tracking-tight tabular">{formatCHF(roundTo(total * (1 + tol / 100))).replace(/\.00$/, "")}</div>
+            <div className="mt-2 text-sm opacity-80 tabular">Mittelwert {formatCHF(roundTo(total))} · Summe der Rubriken</div>
+          </div>
+          <div className="flex items-center justify-between border-t border-primary-foreground/15 px-5 py-2.5">
+            <span className="text-sm opacity-80">Toleranz</span>
+            <div className="flex items-center gap-1">
+              <button aria-label="Toleranz verringern" onClick={() => saveTol(tol - 5)} className="flex h-9 w-9 items-center justify-center rounded-full bg-primary-foreground/10 active:bg-primary-foreground/20"><Minus className="h-4 w-4" /></button>
+              <label className="flex w-16 items-center justify-center text-base font-semibold tabular">±<input aria-label="Toleranz in Prozent" type="number" inputMode="numeric" value={tol}
+                onChange={(e) => setTolDraft(e.target.value === "" ? 0 : Number(e.target.value))} onBlur={() => tolDraft !== null && saveTol(tolDraft)}
+                className="w-8 bg-transparent text-center outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" />%</label>
+              <button aria-label="Toleranz erhöhen" onClick={() => saveTol(tol + 5)} className="flex h-9 w-9 items-center justify-center rounded-full bg-primary-foreground/10 active:bg-primary-foreground/20"><Plus className="h-4 w-4" /></button>
             </div>
           </div>
-          <div className="mt-2 text-sm opacity-80 tabular">Mittelwert {formatCHF(roundTo(total))} · Summe der Rubriken</div>
-        </div>
-        <div className="flex items-center justify-between border-t border-primary-foreground/15 px-5 py-2.5">
-          <span className="text-sm opacity-80">Toleranz</span>
-          <div className="flex items-center gap-1">
-            <button aria-label="Toleranz verringern" onClick={() => saveTol(tol - 5)} className="flex h-9 w-9 items-center justify-center rounded-full bg-primary-foreground/10 active:bg-primary-foreground/20"><Minus className="h-4 w-4" /></button>
-            <label className="flex w-16 items-center justify-center text-base font-semibold tabular">±<input aria-label="Toleranz in Prozent" type="number" inputMode="numeric" value={tol}
-              onChange={(e) => setTolDraft(e.target.value === "" ? 0 : Number(e.target.value))} onBlur={() => tolDraft !== null && saveTol(tolDraft)}
-              className="w-8 bg-transparent text-center outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" />%</label>
-            <button aria-label="Toleranz erhöhen" onClick={() => saveTol(tol + 5)} className="flex h-9 w-9 items-center justify-center rounded-full bg-primary-foreground/10 active:bg-primary-foreground/20"><Plus className="h-4 w-4" /></button>
-          </div>
-        </div>
-      </section>
+        </section>
 
-      <div className="grid grid-cols-2 gap-2">
-        <button onClick={update} disabled={updating || working} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
-          <RefreshCw className={`h-4 w-4 text-primary ${updating ? "animate-spin" : ""}`} /> Aktualisieren
-        </button>
-        <button onClick={analyzeAndCalc} disabled={working || updating} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
-          <Sparkles className={`h-4 w-4 text-primary ${working ? "animate-pulse" : ""}`} /> {working ? "KI arbeitet…" : "Neu mit KI"}
-        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button onClick={update} disabled={updating || working} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
+            <RefreshCw className={`h-4 w-4 text-primary ${updating ? "animate-spin" : ""}`} /> Aktualisieren
+          </button>
+          <button onClick={analyzeAndCalc} disabled={working || updating} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
+            <Sparkles className={`h-4 w-4 text-primary ${working ? "animate-pulse" : ""}`} /> {working ? "KI arbeitet…" : "Neu mit KI"}
+          </button>
+        </div>
+
+        <section className="space-y-2">
+          <h2 className="section-title px-1">Rubriken · antippen für Details</h2>
+          <div className="list-group">
+            {items.map((it) => <EstimateRow key={it.id} item={it} lines={(lines.data ?? []).filter((l) => l.section === it.section && it.description === it.section)} onChange={refresh} />)}
+            {adding ? (
+              <div className="space-y-2 p-3">
+                <div className="flex flex-wrap gap-1.5">
+                  {ADD_PRESETS.map((p) => (
+                    <button key={p} onClick={() => addItem(p)} className="h-9 rounded-full border border-border bg-muted/50 px-3 text-sm">{p}</button>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <Input className="h-10 flex-1 text-[15px]" placeholder="Eigene Position…" value={custom} onChange={(e) => setCustom(e.target.value)} />
+                  <button disabled={!custom.trim()} onClick={() => addItem(custom.trim())} className="h-10 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50">Hinzufügen</button>
+                </div>
+                <button onClick={() => setAdding(false)} className="h-9 w-full text-sm text-muted-foreground">Abbrechen</button>
+              </div>
+            ) : (
+              <button onClick={() => setAdding(true)} className="flex h-12 w-full items-center justify-center gap-1 text-sm font-medium text-primary active:bg-muted"><Plus className="h-4 w-4" /> Position hinzufügen</button>
+            )}
+          </div>
+          <p className="px-1 text-xs leading-relaxed text-muted-foreground">{ESTIMATE_DISCLAIMER}</p>
+        </section>
       </div>
 
       <JobHints jobId={jobId} stage="grobkosten" snapshot={snapshot} runSignal={reviewRun} />
-
-      <section className="space-y-2">
-        <h2 className="section-title px-1">Rubriken · antippen für Details</h2>
-        <div className="list-group">
-          {items.map((it) => <EstimateRow key={it.id} item={it} lines={(lines.data ?? []).filter((l) => l.section === it.section && it.description === it.section)} onChange={refresh} />)}
-          {adding ? (
-            <div className="space-y-2 p-3">
-              <div className="flex flex-wrap gap-1.5">
-                {ADD_PRESETS.map((p) => (
-                  <button key={p} onClick={() => addItem(p)} className="h-9 rounded-full border border-border bg-muted/50 px-3 text-sm">{p}</button>
-                ))}
-              </div>
-              <div className="flex gap-2">
-                <Input className="h-10 flex-1 text-[15px]" placeholder="Eigene Position…" value={custom} onChange={(e) => setCustom(e.target.value)} />
-                <button disabled={!custom.trim()} onClick={() => addItem(custom.trim())} className="h-10 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50">Hinzufügen</button>
-              </div>
-              <button onClick={() => setAdding(false)} className="h-9 w-full text-sm text-muted-foreground">Abbrechen</button>
-            </div>
-          ) : (
-            <button onClick={() => setAdding(true)} className="flex h-12 w-full items-center justify-center gap-1 text-sm font-medium text-primary active:bg-muted"><Plus className="h-4 w-4" /> Position hinzufügen</button>
-          )}
-        </div>
-        <p className="px-1 text-xs leading-relaxed text-muted-foreground">{ESTIMATE_DISCLAIMER}</p>
-      </section>
 
       {questionBlock}
 
@@ -324,13 +326,13 @@ function EstimateRow({ item, lines, onChange }: { item: { id: string; descriptio
   const amount = Number(item.amount);
   return (
     <div>
-      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-h-12 w-full flex-col gap-1 px-4 py-2.5 text-left active:bg-muted/60">
-        <span className={`w-full text-right text-[15px] font-medium tabular ${amount ? "" : "text-muted-foreground"}`}>{formatCHF(roundTo(amount))}</span>
-        <span className="flex w-full items-center gap-2">
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="grid min-h-12 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-4 py-2.5 text-left active:bg-muted/60">
+        <span className="flex min-w-0 items-center gap-2">
           <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${open ? "" : "-rotate-90"}`} />
-          <span className={`min-w-0 flex-1 text-[15px] ${amount ? "" : "text-muted-foreground"}`}>{item.description}</span>
+          <span title={item.description} className={`min-w-0 flex-1 truncate text-[15px] ${amount ? "" : "text-muted-foreground"}`}>{item.description}</span>
           {lines.length > 0 && <span className="shrink-0 rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground tabular">{lines.length}</span>}
         </span>
+        <span className={`text-right text-[15px] font-medium whitespace-nowrap tabular ${amount ? "" : "text-muted-foreground"}`}>{formatCHF(roundTo(amount))}</span>
       </button>
       {open && (
         <div className="space-y-3 bg-muted/40 px-4 pb-3 pt-1">

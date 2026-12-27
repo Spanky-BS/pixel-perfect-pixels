@@ -1,3 +1,8 @@
+# Kompakte Grobkostenübersicht für Timo
+
+- [x] Schätzung, kompakte Aktionsknöpfe und einzeilige Rubriken oben zusammenhalten; Prüfhilfe und Rest darunter
+- [x] Smartphone-/Desktopdarstellung und bestehende Grobkostenfunktionen ohne Datenänderung prüfen
+
 # Grobkosten vereinfachen (Nachbesserung Auftrag 07)
 
 - [x] Ein Klick auf «Mit KI analysieren» erzeugt direkt die kompakte Grobkostenschätzung, ohne Prüfung einzelner Positionen
