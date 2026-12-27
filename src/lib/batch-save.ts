@@ -9,9 +9,13 @@ export const SAVE_FAILED = "Speichern fehlgeschlagen. Bitte erneut versuchen.";
 export const ALREADY_SAVED = "Bereits gespeichert – es wurde nichts doppelt angelegt.";
 
 export class SaveError extends Error {
-  constructor(readonly detail: string) {
+  constructor(readonly detail: string, readonly code = "") {
     super(SAVE_FAILED);
     this.name = "SaveError";
+  }
+  /** The database rejected the transaction, so nothing of it was stored. */
+  get rejected() {
+    return /^(P0|2[23]|42)/.test(this.code);
   }
 }
 
@@ -21,8 +25,9 @@ export const toJson = (value: unknown) => value as Json;
 export function saveError(error: unknown): SaveError {
   if (error instanceof SaveError) return error;
   const detail = error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+  const code = error && typeof error === "object" && "code" in error ? String(error.code ?? "") : "";
   console.error("Speichern fehlgeschlagen:", detail);
-  return new SaveError(detail);
+  return new SaveError(detail, code);
 }
 
 /** Runs one transactional save. Resolves true when this operation had already been stored. */
@@ -35,6 +40,16 @@ export async function runSave(call: () => PromiseLike<{ data: boolean | null; er
   }
   if (result.error) throw saveError(result.error);
   return result.data === true;
+}
+
+/** Whether an operation was stored. Null when the answer could not be read. */
+export async function operationSaved(operationId: string): Promise<boolean | null> {
+  try {
+    const { data, error } = await supabase.from("save_operations").select("operation_id").eq("operation_id", operationId).maybeSingle();
+    return error ? null : !!data;
+  } catch {
+    return null;
+  }
 }
 
 export type ServiceCaptureSave = {

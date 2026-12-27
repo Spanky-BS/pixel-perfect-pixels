@@ -65,3 +65,5 @@ export function needsBaselineHistory(existingPrices: number[], masterPrice: numb
   if (masterPrice == null || !Number.isFinite(masterPrice)) return false;
   return !existingPrices.some((p) => sameMoney(p, masterPrice));
 }
+
+export const INVOICE_ALREADY_CONFIRMED = "Rechnung bereits bestätigt – das KI-Ergebnis wurde nicht übernommen.";

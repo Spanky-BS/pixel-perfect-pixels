@@ -37,7 +37,17 @@ import {
 } from "@/lib/estimate-offer";
 import { rubricByCode } from "@/lib/rubrics";
 import { positionsSave } from "@/lib/estimate-apply";
-import { ALREADY_SAVED, SAVE_FAILED, newOperationId, saveError, saveProposalDecisions, type ProposalDecision } from "@/lib/batch-save";
+import { ALREADY_SAVED, SAVE_FAILED, SaveError, newOperationId, operationSaved, saveError, saveProposalDecisions, type ProposalDecision } from "@/lib/batch-save";
+
+type PendingProposal = {
+  action: "apply" | "discard" | "adjust";
+  id: string;
+  scope: string;
+  input: string;
+  base?: string;
+  payload: Parameters<typeof saveProposalDecisions>[2];
+  finish: (replayed: boolean) => Promise<void>;
+};
 
 type Payload = Record<string, unknown>;
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -171,12 +181,78 @@ export function EstimateSuggestions({
   const choiceOf = (p: PositionProposal): AcceptChoice => choices[p.key] ?? { key: p.key, keep: p.action === "new" && !dismissedKeys.has(p.key), hours: p.hours, quantity: p.quantity };
 
   const running = useRef(false);
-  const pendingOperation = useRef<{ kind: string; id: string } | null>(null);
-  function operationFor(action: string) {
-    const kind = `${action}:${proposals.map((p) => p.key).sort().join("|")}`;
-    if (pendingOperation.current?.kind !== kind) pendingOperation.current = { kind, id: newOperationId() };
-    return pendingOperation.current.id;
+  const unresolved = useRef<PendingProposal | null>(null);
+  const baseOf = (lab: Array<{ id: string }> | null, mat: Array<{ id: string }> | null) =>
+    JSON.stringify([lab ?? [], mat ?? []].map((rows) => [...rows].sort((a, b) => a.id.localeCompare(b.id))));
+  const inputOf = (action: PendingProposal["action"]) => JSON.stringify([
+    action,
+    jobId,
+    stage,
+    proposals.map((p) => { const c = choiceOf(p); return [p, c.keep, c.hours ?? null, c.quantity ?? null]; }),
+    action === "apply" ? [existingLabour, existingMaterial] : null,
+    action === "adjust" ? instruction.trim() : "",
+  ]);
+
+  async function commit(op: PendingProposal) {
+    unresolved.current = op;
+    let replayed: boolean;
+    try {
+      replayed = await saveProposalDecisions(jobId, op.id, op.payload);
+    } catch (e) {
+      if (e instanceof SaveError && e.rejected) {
+        unresolved.current = null;
+        throw e;
+      }
+      if ((await operationSaved(op.id)) !== true) throw e;
+      replayed = true;
+    }
+    unresolved.current = null;
+    await op.finish(replayed);
   }
+
+  /** Settles an earlier save whose outcome was unknown. True when this click is used up by it. */
+  async function resume(action: PendingProposal["action"]) {
+    const op = unresolved.current;
+    if (!op || op.scope !== `${jobId}:${stage}`) return false;
+    const stored = await operationSaved(op.id);
+    if (stored === null) throw new SaveError("Speicherstand unbekannt");
+    if (stored) {
+      unresolved.current = null;
+      const keys = op.payload.open_keys ?? [];
+      // Already synced away: the proposals shown now are a new set.
+      if (op.action !== "adjust" && keys.length && !proposals.some((p) => keys.includes(p.key))) return false;
+      await op.finish(true);
+      return true;
+    }
+    if (op.action === action && op.input === inputOf(action)) {
+      if (op.base === undefined) {
+        await commit(op);
+        return true;
+      }
+      const [labRead, matRead] = await Promise.all([
+        supabase.from("labour_items").select("*").eq("job_id", jobId),
+        supabase.from("material_requirements").select("*").eq("job_id", jobId),
+      ]);
+      const readError = labRead.error ?? matRead.error;
+      if (readError) throw saveError(readError);
+      if (baseOf(labRead.data, matRead.data) === op.base) {
+        await commit(op);
+        return true;
+      }
+      // Positions changed meanwhile: either this save just landed or the plan is outdated.
+      const landed = await operationSaved(op.id);
+      if (landed === null) throw new SaveError("Speicherstand unbekannt");
+      if (landed) {
+        unresolved.current = null;
+        await op.finish(true);
+        return true;
+      }
+    }
+    unresolved.current = null;
+    return false;
+  }
+
+  const sync = () => Promise.all(["labour", "materials", "ai", "estimates", "estimate-lines"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
   async function guarded(task: () => Promise<unknown>) {
     if (running.current) return;
     running.current = true;
@@ -202,6 +278,7 @@ export function EstimateSuggestions({
     if (loading || !mayChange) return toast.error(mode === "offer" ? "Offertenstatus noch nicht sicher. Bitte kurz warten." : "Daten werden noch geladen.");
     setBusy(true);
     try {
+      if (await resume("apply")) return;
       const [labRead, matRead] = await Promise.all([
         supabase.from("labour_items").select("*").eq("job_id", jobId),
         supabase.from("material_requirements").select("*").eq("job_id", jobId),
@@ -221,7 +298,7 @@ export function EstimateSuggestions({
       if (!wrote && !plan.acceptedKeys.length && !plan.dismissedKeys.length) return toast.message("Keine Positionen ausgewählt.");
       const rate = settingsHourlyRate(settings.data);
       if (plan.labourInserts.length && rate == null) return toast.error("Stundenansatz aus den Einstellungen prüfen");
-      const replayed = await saveProposalDecisions(jobId, operationFor("apply"), {
+      await commit({ action: "apply", id: newOperationId(), scope: `${jobId}:${stage}`, input: inputOf("apply"), base: baseOf(labRead.data, matRead.data), payload: {
         stage,
         ...positionsSave(plan, rate, cats.data ?? []),
         open_keys: [...plan.acceptedKeys, ...plan.dismissedKeys],
@@ -229,11 +306,11 @@ export function EstimateSuggestions({
           ...(plan.acceptedKeys.length ? [decision(plan.acceptedKeys, "uebernommen")] : []),
           ...(plan.dismissedKeys.length ? [decision(plan.dismissedKeys, "verworfen")] : []),
         ],
-      });
-      pendingOperation.current = null;
-      await Promise.all(["labour", "materials", "ai", "estimates", "estimate-lines"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
-      toast.success(replayed ? ALREADY_SAVED : wrote ? (mode === "estimate" ? "Grobkosten übernommen" : "Offerte übernommen") : "Abgewählte Vorschläge bleiben aussen vor.");
-      onApplied?.();
+      }, finish: async (replayed) => {
+        await sync();
+        toast.success(replayed ? ALREADY_SAVED : wrote ? (mode === "estimate" ? "Grobkosten übernommen" : "Offerte übernommen") : "Abgewählte Vorschläge bleiben aussen vor.");
+        onApplied?.();
+      } });
     } catch (e) {
       await Promise.all(["labour", "materials", "ai"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
       toast.error(e instanceof Error ? e.message : SAVE_FAILED);
@@ -246,11 +323,14 @@ export function EstimateSuggestions({
     if (!mayChange) return;
     setBusy(true);
     try {
+      if (await resume("discard")) return;
       const keys = proposals.map((p) => p.key);
-      if (keys.length) await saveProposalDecisions(jobId, operationFor("discard"), { stage, open_keys: keys, decisions: [decision(keys, "verworfen")] });
-      pendingOperation.current = null;
-      await qc.invalidateQueries({ queryKey: ["ai", jobId] });
-      toast.message("Vorschlag verworfen. Die Offerte kann selbst erstellt werden.");
+      const finish = async () => {
+        await qc.invalidateQueries({ queryKey: ["ai", jobId] });
+        toast.message("Vorschlag verworfen. Die Offerte kann selbst erstellt werden.");
+      };
+      if (!keys.length) return await finish();
+      await commit({ action: "discard", id: newOperationId(), scope: `${jobId}:${stage}`, input: inputOf("discard"), payload: { stage, open_keys: keys, decisions: [decision(keys, "verworfen")] }, finish });
     } catch (e) {
       void qc.invalidateQueries({ queryKey: ["ai", jobId] });
       toast.error(e instanceof Error ? e.message : SAVE_FAILED);
@@ -263,6 +343,7 @@ export function EstimateSuggestions({
     if (!mayChange || !instruction.trim()) return;
     setBusy(true);
     try {
+      if (await resume("adjust")) return;
       const prepared = proposalForAdjustment(draft, proposals.map(choiceOf));
       const revised = await revise({ data: {
         jobId,
@@ -291,14 +372,7 @@ export function EstimateSuggestions({
         ...settled.draft.labour.map((row) => ({ kind: "labour", payload: { beschreibung: row.description, stunden: row.hours, notiz: row.note, ziel: "offerte", stand, abgewaehlt: dismissed.has(positionKey("labour", row.description)) } })),
         ...settled.draft.material.map((row) => ({ kind: "material", payload: { beschreibung: row.description, menge: row.quantity, einheit: row.unit, notiz: row.note, kategorie: row.category, marke: row.brand, dimension: row.dimensions, ausfuehrung: row.finish, ziel: "offerte", stand, abgewaehlt: dismissed.has(positionKey("material", row.description)) } })),
       ];
-      await saveProposalDecisions(jobId, operationFor("adjust"), {
-        stage,
-        revisions,
-        decisions: [decision(previousKeys.filter((key) => !nextKeys.has(key)), "verworfen", previousIds)],
-      });
-      pendingOperation.current = null;
-      setInstruction("");
-      setChoices(Object.fromEntries([
+      const nextChoices: Record<string, AcceptChoice> = Object.fromEntries([
         ...settled.draft.labour.map((row) => {
           const key = positionKey("labour", row.description);
           return [key, { key, keep: !dismissed.has(key), hours: row.hours, quantity: null }];
@@ -307,9 +381,24 @@ export function EstimateSuggestions({
           const key = positionKey("material", row.description);
           return [key, { key, keep: !dismissed.has(key), hours: null, quantity: row.quantity }];
         }),
-      ]));
-      await qc.invalidateQueries({ queryKey: ["ai", jobId] });
-      toast.success("Vorschlag angepasst. Bitte prüfen und übernehmen.");
+      ]);
+      await commit({
+        action: "adjust",
+        id: newOperationId(),
+        scope: `${jobId}:${stage}`,
+        input: inputOf("adjust"),
+        payload: {
+          stage,
+          revisions,
+          decisions: [decision(previousKeys.filter((key) => !nextKeys.has(key)), "verworfen", previousIds)],
+        },
+        finish: async () => {
+          await qc.invalidateQueries({ queryKey: ["ai", jobId] });
+          setInstruction("");
+          setChoices(nextChoices);
+          toast.success("Vorschlag angepasst. Bitte prüfen und übernehmen.");
+        },
+      });
     } catch (e) {
       void qc.invalidateQueries({ queryKey: ["ai", jobId] });
       toast.error(e instanceof Error ? e.message : "Anpassung fehlgeschlagen");

@@ -395,6 +395,7 @@ AS $$
 DECLARE
   uid uuid := auth.uid();
   jid uuid;
+  inv public.supplier_invoices%ROWTYPE;
 BEGIN
   SELECT job_id INTO jid FROM public.supplier_invoices WHERE id = p_invoice_id AND user_id = uid;
   IF jid IS NULL THEN
@@ -403,7 +404,14 @@ BEGIN
   IF public.begin_save_operation(jid, p_operation_id, 'invoice_extraction:' || p_invoice_id::text) THEN
     RETURN true;
   END IF;
-  PERFORM 1 FROM public.supplier_invoices WHERE id = p_invoice_id AND user_id = uid FOR UPDATE;
+  SELECT * INTO inv FROM public.supplier_invoices WHERE id = p_invoice_id AND user_id = uid FOR UPDATE;
+  IF inv.id IS NULL THEN
+    RAISE EXCEPTION 'Rechnung nicht gefunden';
+  END IF;
+  -- A late AI result must never replace a confirmed or costed invoice.
+  IF inv.review_status = 'bestaetigt' OR inv.included_in_costs THEN
+    RAISE EXCEPTION 'Rechnung bereits bestätigt';
+  END IF;
 
   DELETE FROM public.supplier_invoice_items WHERE invoice_id = p_invoice_id AND user_id = uid;
   INSERT INTO public.supplier_invoice_items (user_id, invoice_id, sort_order, supplier_article_no, manufacturer,
@@ -579,7 +587,8 @@ BEGIN
   END LOOP;
 
   IF confirming THEN
-    UPDATE public.supplier_invoices SET review_status = 'bestaetigt', included_in_costs = true
+    UPDATE public.supplier_invoices SET review_status = 'bestaetigt', included_in_costs = true,
+      extraction_status = CASE WHEN extraction_status = 'wird_gelesen' THEN 'manuelle_pruefung' ELSE extraction_status END
     WHERE id = p_invoice_id AND user_id = uid;
     FOR e IN SELECT value FROM jsonb_array_elements(COALESCE(p_payload->'matches', '[]'::jsonb)) LOOP
       PERFORM 1 FROM public.supplier_invoice_items WHERE id = (e->>'id')::uuid AND invoice_id = p_invoice_id AND user_id = uid;

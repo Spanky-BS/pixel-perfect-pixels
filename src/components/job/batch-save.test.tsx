@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ db: null as any, run: vi.fn(), toast: { message: vi.fn(), warning: vi.fn(), success: vi.fn(), error: vi.fn(), loading: vi.fn(() => "t") } }));
+const h = vi.hoisted(() => ({ db: null as any, run: vi.fn(), analyse: vi.fn(), toast: { message: vi.fn(), warning: vi.fn(), success: vi.fn(), error: vi.fn(), loading: vi.fn(() => "t") } }));
 vi.mock("@/integrations/supabase/client", async () => {
   const { createBatchDb } = await import("@/test/batch-db");
   h.db = createBatchDb();
@@ -23,7 +23,7 @@ vi.mock("@/components/job/MaterialList", async () => {
   };
 });
 vi.mock("@/components/job/JobHints", () => ({ JobHints: () => null }));
-vi.mock("@/components/job/AiAnalysis", () => ({ useAnalyzeAndApply: () => ({ busy: false, analyze: vi.fn(), run: () => Promise.resolve("ready") }) }));
+vi.mock("@/components/job/AiAnalysis", () => ({ useAnalyzeAndApply: () => ({ busy: false, analyze: vi.fn(), run: (...args: unknown[]) => h.analyse(...args) }) }));
 vi.mock("@/components/job/VoiceRecorder", () => ({
   VoiceRecorder: ({ onSave }: { onSave: (a: Blob, t: string) => Promise<void> }) => (
     <button onClick={() => void onSave(new Blob(["a"]), "Demontage drei Stunden, Montage zwei Stunden")}>Diktat fertig</button>
@@ -49,6 +49,8 @@ const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 60
 beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   h.run.mockReset();
+  h.analyse.mockReset();
+  h.analyse.mockResolvedValue("ready");
   Object.values(h.toast).forEach((f) => f.mockClear());
   db().reset({
     settings: [{ user_id: "u", default_hourly_rate: 130, service_hourly_rate: 130, default_technician: "Timo", estimate_tolerance: 20, estimate_vehicle_per_day: 50, estimate_small_material_pct: 5 }],
@@ -259,18 +261,85 @@ describe("Grobkosten", () => {
     expect(db().rows("cost_estimates")).toHaveLength(1);
   });
 
-  it("legt nach verlorener Antwort keine zweite Schätzung an", async () => {
+  it("legt nach verlorener Antwort keine zweite Schätzung an und überschreibt keine manuelle Korrektur", async () => {
     seedEstimate();
     mount(<CostEstimate jobId={job} onWantsOffer={vi.fn()} onSkipEstimate={vi.fn()} onDeclined={vi.fn()} />);
     await settle();
     db().faults.push({ table: "cost_estimates", op: "insert", lostResponse: true });
     fireEvent.click(screen.getByRole("button", { name: "Mit KI analysieren" }));
     await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(SAVE_FAILED));
+    const item = db().rows("cost_estimate_items").find((r) => r.section === "Arbeitsaufwand");
+    item.amount = 999;
+    db().rows("labour_items")[0].hours = 5;
     fireEvent.click(await screen.findByRole("button", { name: "Neu mit KI" }));
-    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Grobkosten berechnet"));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith(ALREADY_SAVED));
+    expect(h.analyse).toHaveBeenCalledTimes(1);
+    expect(db().calls).toHaveLength(1);
     expect(db().rows("cost_estimates")).toHaveLength(1);
     expect(db().rows("cost_estimate_items")).toHaveLength(10);
-    expect(db().rows("labour_items")).toHaveLength(1);
+    expect(item.amount).toBe(999);
+    expect(db().rows("labour_items")[0].hours).toBe(5);
+
+    // Once settled, the next click is a deliberate new calculation.
+    fireEvent.click(screen.getByRole("button", { name: "Neu mit KI" }));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Grobkosten berechnet"));
+    expect(h.analyse).toHaveBeenCalledTimes(2);
+    expect(db().calls[1]!.args.p_operation_id).not.toBe(db().calls[0]!.args.p_operation_id);
+  });
+
+  it("wiederholt einen nicht angekommenen Speichervorgang mit derselben ID und demselben Inhalt", async () => {
+    seedEstimate();
+    mount(<CostEstimate jobId={job} onWantsOffer={vi.fn()} onSkipEstimate={vi.fn()} onDeclined={vi.fn()} />);
+    await settle();
+    db().faults.push({ table: "cost_estimates", op: "insert" });
+    fireEvent.click(screen.getByRole("button", { name: "Mit KI analysieren" }));
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(SAVE_FAILED));
+    db().faults.push({ table: "save_operations", op: "select" });
+    fireEvent.click(screen.getByRole("button", { name: "Mit KI analysieren" }));
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledTimes(2));
+    expect(db().calls).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Mit KI analysieren" }));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Grobkosten berechnet"));
+    expect(h.analyse).toHaveBeenCalledTimes(1);
+    expect(db().calls).toHaveLength(2);
+    expect(db().calls[1]!.args).toEqual(db().calls[0]!.args);
+    expect(db().rows("cost_estimates")).toHaveLength(1);
+  });
+
+  it("wiederholt «Aktualisieren» ohne eine zwischenzeitliche Korrektur zu überschreiben", async () => {
+    seedEstimate();
+    db().tables.cost_estimates = [{ id: "e1", job_id: job, version: 1, tolerance: 20, notes: "vorher", visibility: "intern" }];
+    db().tables.cost_estimate_items = [{ id: "i1", estimate_id: "e1", section: "Arbeitsaufwand", description: "Arbeitsaufwand", amount: 260, sort_order: 3 }];
+    mount(<CostEstimate jobId={job} onWantsOffer={vi.fn()} onSkipEstimate={vi.fn()} onDeclined={vi.fn()} />);
+    const button = await screen.findByRole("button", { name: "Aktualisieren" });
+    await settle();
+    db().faults.push({ table: "cost_estimates", op: "update", lostResponse: true });
+    fireEvent.click(button);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(SAVE_FAILED));
+    db().rows("cost_estimate_items")[0].amount = 777;
+    fireEvent.click(button);
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith(ALREADY_SAVED));
+    expect(db().rows("cost_estimate_items")[0].amount).toBe(777);
+  });
+
+  it("überschreibt mit einem nicht angekommenen Speichervorgang keine spätere Rubrikkorrektur", async () => {
+    seedEstimate();
+    db().tables.cost_estimates = [{ id: "e1", job_id: job, version: 1, tolerance: 20, notes: "vorher", visibility: "intern" }];
+    db().tables.cost_estimate_items = [{ id: "i1", estimate_id: "e1", section: "Arbeitsaufwand", description: "Arbeitsaufwand", amount: 260, sort_order: 3 }];
+    mount(<CostEstimate jobId={job} onWantsOffer={vi.fn()} onSkipEstimate={vi.fn()} onDeclined={vi.fn()} />);
+    const button = await screen.findByRole("button", { name: "Aktualisieren" });
+    await settle();
+    db().faults.push({ table: "cost_estimates", op: "update" });
+    fireEvent.click(button);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(SAVE_FAILED));
+    db().rows("cost_estimate_items")[0].amount = 777;
+    fireEvent.click(button);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith("Grobkosten wurden inzwischen geändert. Bitte bei Bedarf neu berechnen."));
+    expect(db().calls).toHaveLength(1);
+    expect(db().rows("cost_estimate_items")[0].amount).toBe(777);
+    fireEvent.click(button);
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Grobkosten aktualisiert"));
+    expect(db().calls[1]!.args.p_operation_id).not.toBe(db().calls[0]!.args.p_operation_id);
   });
 
   it("behält eine eigene Position nach einem Fehler und legt sie nur einmal an", async () => {
@@ -305,33 +374,103 @@ describe("KI-Offertenvorschläge", () => {
     expect(meta.payload.offerte).toEqual({ "labour:demontage wc": "uebernommen", "material:wand-wc": "uebernommen" });
   });
 
-  it("übernimmt nach verlorener Antwort nicht doppelt", async () => {
+  it("erkennt eine gespeicherte Übernahme trotz verlorener Antwort", async () => {
     seedEstimate();
-    mount(<EstimateSuggestions jobId={job} mode="offer" />);
+    const applied = vi.fn();
+    mount(<EstimateSuggestions jobId={job} mode="offer" onApplied={applied} />);
     const button = await screen.findByRole("button", { name: "Vorschlag übernehmen" });
     db().faults.push({ table: "labour_items", op: "insert", lostResponse: true });
     fireEvent.click(button);
-    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(SAVE_FAILED));
-    // The stored decisions close the proposal, so it cannot be adopted a second time.
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Vorschlag übernehmen" })).toBeNull());
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith(ALREADY_SAVED));
+    expect(applied).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Vorschlag übernehmen" })).toBeNull();
     expect(db().rows("labour_items")).toHaveLength(1);
     expect(db().rows("material_requirements")).toHaveLength(1);
   });
 
-  it("speichert eine Anpassung und die alten Entscheide gemeinsam", async () => {
+  it("wiederholt eine nicht angekommene Übernahme mit derselben ID und demselben Inhalt", async () => {
+    seedEstimate();
+    mount(<EstimateSuggestions jobId={job} mode="offer" />);
+    const button = await screen.findByRole("button", { name: "Vorschlag übernehmen" });
+    db().faults.push({ table: "labour_items", op: "insert" });
+    fireEvent.click(button);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(SAVE_FAILED));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Vorschlag übernehmen" }));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Offerte übernommen"));
+    expect(db().calls[1]!.args).toEqual(db().calls[0]!.args);
+  });
+
+  it("erkennt ein gespeichertes Verwerfen trotz verlorener Antwort", async () => {
+    seedEstimate();
+    mount(<EstimateSuggestions jobId={job} mode="offer" />);
+    const button = await screen.findByRole("button", { name: "Verwerfen und selbst offerieren" });
+    db().faults.push({ table: "ai_suggestions", op: "update", lostResponse: true });
+    fireEvent.click(button);
+    await waitFor(() => expect(h.toast.message).toHaveBeenCalledWith("Vorschlag verworfen. Die Offerte kann selbst erstellt werden."));
+    expect(h.toast.error).not.toHaveBeenCalled();
+    expect(db().calls).toHaveLength(1);
+  });
+
+  it("wiederholt ein nicht angekommenes Verwerfen mit derselben ID", async () => {
+    seedEstimate();
+    mount(<EstimateSuggestions jobId={job} mode="offer" />);
+    const button = await screen.findByRole("button", { name: "Verwerfen und selbst offerieren" });
+    db().faults.push({ table: "ai_suggestions", op: "update" });
+    fireEvent.click(button);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(SAVE_FAILED));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Verwerfen und selbst offerieren" }));
+    await waitFor(() => expect(h.toast.message).toHaveBeenCalled());
+    expect(db().calls[1]!.args).toEqual(db().calls[0]!.args);
+  });
+
+  async function startAdjust() {
     seedEstimate();
     h.run.mockResolvedValue({ labour: [{ description: "Montage WC", hours: 2, note: null }], material: [] });
     mount(<EstimateSuggestions jobId={job} mode="offer" />);
     const input = await screen.findByPlaceholderText(/Vorschlag anpassen/);
     fireEvent.change(input, { target: { value: "Montage WC 2 Stunden" } });
+    return input;
+  }
+
+  it("speichert eine Anpassung und die alten Entscheide gemeinsam und wiederholt sie ohne neue KI-Anfrage", async () => {
+    await startAdjust();
     db().faults.push({ table: "ai_suggestions", op: "update" });
     fireEvent.click(screen.getByRole("button", { name: "Vorschlag anpassen" }));
     await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(SAVE_FAILED));
     expect(db().rows("ai_suggestions")).toHaveLength(2);
+    await settle();
     fireEvent.click(screen.getByRole("button", { name: "Vorschlag anpassen" }));
     await waitFor(() => expect(h.toast.success).toHaveBeenCalled());
+    expect(h.run).toHaveBeenCalledTimes(1);
+    expect(db().calls[1]!.args).toEqual(db().calls[0]!.args);
     expect(db().rows("ai_suggestions").filter((r) => r.payload.ziel === "offerte")).toHaveLength(1);
     expect(db().rows("ai_suggestions").find((r) => r.id === "s1").payload.entscheid_offerte).toBe("verworfen");
+  });
+
+  it("übernimmt eine gespeicherte Anpassung nach verlorener Antwort in die Oberfläche", async () => {
+    const input = await startAdjust();
+    db().faults.push({ table: "ai_suggestions", op: "insert", lostResponse: true });
+    fireEvent.click(screen.getByRole("button", { name: "Vorschlag anpassen" }));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Vorschlag angepasst. Bitte prüfen und übernehmen."));
+    expect(input).toHaveValue("");
+    expect(screen.getByText("Montage WC")).toBeTruthy();
+    expect(h.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("klärt eine unklare Anpassung beim nächsten Versuch ohne neue KI-Anfrage", async () => {
+    const input = await startAdjust();
+    db().faults.push({ table: "ai_suggestions", op: "insert", lostResponse: true }, { table: "save_operations", op: "select" });
+    fireEvent.click(screen.getByRole("button", { name: "Vorschlag anpassen" }));
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(SAVE_FAILED));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Vorschlag anpassen" }));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Vorschlag angepasst. Bitte prüfen und übernehmen."));
+    expect(input).toHaveValue("");
+    expect(h.run).toHaveBeenCalledTimes(1);
+    expect(db().calls).toHaveLength(1);
+    expect(db().rows("ai_suggestions").filter((r) => r.payload.ziel === "offerte")).toHaveLength(1);
   });
 
   it("legt bei doppeltem Antippen nur einmal an", async () => {

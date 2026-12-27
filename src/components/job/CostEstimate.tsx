@@ -10,7 +10,7 @@ import { ESTIMATE_DISCLAIMER, ESTIMATE_SECTIONS, formatCHF, roundTo } from "@/li
 import { breakdownFromGuide, estimateFromGuide, type GuideLine, type GuideMaterial, type GuideLabour } from "@/lib/price-guide";
 import { useAnalyzeAndApply } from "@/components/job/AiAnalysis";
 import { expectedPositions, prepareEstimate, readPositions, type EstimateLabourRow, type EstimateMaterialRow } from "@/lib/estimate-apply";
-import { SAVE_FAILED, newOperationId, saveCostEstimate, saveError } from "@/lib/batch-save";
+import { ALREADY_SAVED, SAVE_FAILED, SaveError, newOperationId, operationSaved, saveCostEstimate, saveError } from "@/lib/batch-save";
 import { useSaveOperation } from "@/components/job/useSaveOperation";
 import { estimateRows, hasSeparatedEstimate, planEstimateWrite } from "@/lib/estimate-offer";
 import { JobHints } from "@/components/job/JobHints";
@@ -48,6 +48,11 @@ async function hasCaptures(jobId: string) {
   return r.some((x) => (x.count ?? 0) > 0);
 }
 
+type EstimatePayload = Parameters<typeof saveCostEstimate>[2];
+type PendingEstimate = { id: string; payload: EstimatePayload; skipped: string[]; rubrics: string | null };
+const rubricsOf = (est: { id: string; cost_estimate_items: Array<{ id: string; description: string; amount: number }> } | undefined) =>
+  JSON.stringify(est ? [est.id, est.cost_estimate_items.map((i) => [i.id, i.description, Number(i.amount)]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))] : null);
+
 export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, questions }: { jobId: string; onWantsOffer: () => void; onSkipEstimate: () => void; onDeclined: () => void; questions?: React.ReactNode }) {
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
@@ -75,6 +80,48 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
     qc.invalidateQueries({ queryKey: ["estimate-lines", jobId] });
   };
 
+  // An unresolved save keeps its id and payload until its outcome is known.
+  const pendingEstimate = useRef<(PendingEstimate & { jobId: string }) | null>(null);
+  const unresolvedEstimate = () => (pendingEstimate.current?.jobId === jobId ? pendingEstimate.current : null);
+  async function commitEstimate(pending: PendingEstimate) {
+    pendingEstimate.current = { ...pending, jobId };
+    try {
+      const replayed = await saveCostEstimate(jobId, pending.id, pending.payload);
+      pendingEstimate.current = null;
+      refresh();
+      return replayed;
+    } catch (e) {
+      // A rejected transaction stored nothing, so the next attempt may calculate anew.
+      if (e instanceof SaveError && e.rejected) pendingEstimate.current = null;
+      throw e;
+    }
+  }
+
+  /** Finishes an unresolved save with its original id and payload. */
+  async function retryEstimate(pending: PendingEstimate) {
+    const stored = await operationSaved(pending.id);
+    if (stored === null) throw new SaveError("Speicherstand unbekannt");
+    if (stored) {
+      pendingEstimate.current = null;
+      refresh();
+      return true;
+    }
+    if (pending.rubrics !== null) {
+      const { data, error } = await supabase.from("cost_estimates").select("id, cost_estimate_items(id, description, amount)").eq("job_id", jobId).order("version", { ascending: false }).limit(1);
+      if (error) throw saveError(error);
+      if (rubricsOf(data?.[0]) !== pending.rubrics) {
+        // The first attempt may still have been landing; otherwise a manual correction wins.
+        const landed = await operationSaved(pending.id);
+        if (landed === null) throw new SaveError("Speicherstand unbekannt");
+        pendingEstimate.current = null;
+        refresh();
+        if (landed) return true;
+        throw new Error("Grobkosten wurden inzwischen geändert. Bitte bei Bedarf neu berechnen.");
+      }
+    }
+    return commitEstimate(pending);
+  }
+
   async function writeEstimate(prepared?: Awaited<ReturnType<typeof prepareEstimate>>) {
     const current = prepared ?? await readPositions(jobId);
     const changes = prepared ? prepared.changes : { expected: expectedPositions(current.labour, current.material) };
@@ -82,15 +129,19 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
     const amounts = estimateFromGuide([...m], [...l], rates);
     const note = `Berechnet am ${new Date().toLocaleString("de-CH")} aus Begehung (Schweizer Richtwerte)`;
     const plan = planEstimateWrite(null, ESTIMATE_SECTIONS, amounts);
-    await saveCostEstimate(jobId, newOperationId(), {
-      ...changes,
-      estimate: {
-        tolerance: Number(settings.data?.estimate_tolerance ?? 20),
-        notes: note,
-        sections: plan.writes.map((write) => ({ section: write.section, amount: write.amount })),
+    return commitEstimate({
+      id: newOperationId(),
+      skipped: prepared?.skipped ?? [],
+      rubrics: est.data ? rubricsOf(cur) : null,
+      payload: {
+        ...changes,
+        estimate: {
+          tolerance: Number(settings.data?.estimate_tolerance ?? 20),
+          notes: note,
+          sections: plan.writes.map((write) => ({ section: write.section, amount: write.amount })),
+        },
       },
     });
-    refresh();
   }
 
   /** One click: analyse in the background, take the result as Grobkosten and show the estimate. */
@@ -100,6 +151,20 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
     if (!settings.data || !cats.data) return void toast.message("Einstellungen werden noch geladen.");
     analysing.current = true;
     try {
+      const unresolved = unresolvedEstimate();
+      if (unresolved && !force) {
+        setApplying(true);
+        const replayed = await retryEstimate(unresolved);
+        await Promise.all(["labour", "materials", "ai"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
+        toast.success(replayed ? ALREADY_SAVED : "Grobkosten berechnet");
+        if (!replayed) setReviewRun((n) => n + 1);
+        if (!replayed && unresolved.skipped.length) toast.message(`Ohne Stundenangabe nicht eingerechnet: ${unresolved.skipped.join(", ")}`);
+        return;
+      }
+      if (unresolved) {
+        if ((await operationSaved(unresolved.id)) === null) throw new SaveError("Speicherstand unbekannt");
+        pendingEstimate.current = null;
+      }
       const result = await ai.run({ quiet: true, force, onForce: () => void analyzeAndCalc(true) });
       if (result === null || result === "empty") return; // failed or no captures: keep everything untouched
       setApplying(true);
@@ -132,6 +197,13 @@ export function CostEstimate({ jobId, onWantsOffer, onSkipEstimate, onDeclined, 
     analysing.current = true;
     setUpdating(true);
     try {
+      const unresolved = unresolvedEstimate();
+      if (unresolved) {
+        const replayed = await retryEstimate(unresolved);
+        await Promise.all(["labour", "materials", "ai"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
+        toast.success(replayed ? ALREADY_SAVED : "Grobkosten aktualisiert");
+        return;
+      }
       if (!(await hasCaptures(jobId))) {
         toast.message("Keine Aufnahmen – bestehende Grobkosten und Positionen bleiben.");
         return;

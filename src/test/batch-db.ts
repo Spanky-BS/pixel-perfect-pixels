@@ -16,6 +16,7 @@ export function createBatchDb() {
     faults: [] as Fault[],
     writes: [] as Array<{ table: string; op: string }>,
     delay: 0,
+    calls: [] as Array<{ name: string; args: Row }>,
     rows(table: string): Row[] {
       return (db.tables[table] ??= []);
     },
@@ -24,6 +25,7 @@ export function createBatchDb() {
       db.faults = [];
       db.writes = [];
       db.delay = 0;
+      db.calls = [];
     },
     takeFault(table: string, op: string) {
       const i = db.faults.findIndex((f) => f.table === table && (f.op ?? op) === op && (f.op || op !== "select"));
@@ -102,6 +104,7 @@ export function createBatchDb() {
   // Mirrors the transactional functions of migration 0023: a failure leaves every table untouched.
   async function rpc(name: string, args: Row) {
     await new Promise((r) => setTimeout(r, db.delay));
+    db.calls.push({ name, args: structuredClone(args) });
     const before = structuredClone(db.tables);
     let lost = false;
     const touch = (table: string, op: "insert" | "update" | "delete") => {
@@ -192,6 +195,14 @@ export function createBatchDb() {
       },
       save_cost_estimate: () => {
         if (begin(jobId)) return true;
+        if (p.expected) {
+          const labour = db.rows("labour_items").filter((r) => r.job_id === jobId);
+          const material = db.rows("material_requirements").filter((r) => r.job_id === jobId);
+          const changed = labour.length !== p.expected.labour.length || material.length !== p.expected.material.length
+            || p.expected.labour.some((x: Row) => !labour.some((r) => r.id === x.id && r.description === x.description && Number(r.hours) === Number(x.hours)))
+            || p.expected.material.some((x: Row) => !material.some((r) => r.id === x.id && r.description === x.description && Number(r.quantity) === Number(x.quantity)));
+          if (changed) throw new Error("Positionen wurden inzwischen geändert");
+        }
         positions("estimate");
         remove("labour_items", p.labour_deletes ?? []);
         remove("material_requirements", p.material_deletes ?? []);
@@ -229,6 +240,7 @@ export function createBatchDb() {
       save_supplier_invoice_extraction: () => {
         const inv = db.rows("supplier_invoices").find((r) => r.id === args.p_invoice_id)!;
         if (begin(inv.job_id)) return true;
+        if (inv.review_status === "bestaetigt" || inv.included_in_costs) throw new Error("Rechnung bereits bestätigt");
         remove("supplier_invoice_items", db.rows("supplier_invoice_items").filter((r) => r.invoice_id === inv.id).map((r) => r.id));
         args.p_items.forEach((r: Row, i: number) => insert("supplier_invoice_items", { ...r, invoice_id: inv.id, sort_order: i, review_status: "offen" }));
         update("supplier_invoices", inv.id, args.p_header);
@@ -241,7 +253,7 @@ export function createBatchDb() {
         update("supplier_invoices", inv.id, p.header);
         for (const { id, ...r } of p.items ?? []) update("supplier_invoice_items", id, r);
         if (p.confirm) {
-          update("supplier_invoices", inv.id, { review_status: "bestaetigt", included_in_costs: true });
+          update("supplier_invoices", inv.id, { review_status: "bestaetigt", included_in_costs: true, ...(inv.extraction_status === "wird_gelesen" ? { extraction_status: "manuelle_pruefung" } : {}) });
           for (const m of p.matches ?? []) match(m.id, m);
         }
         return false;
@@ -254,7 +266,8 @@ export function createBatchDb() {
       return { data, error: null };
     } catch (e) {
       db.tables = before;
-      return { data: null, error: { message: (e as Error).message } };
+      const message = (e as Error).message;
+      return { data: null, error: message === "connection reset" ? { message } : { message, code: "P0001" } };
     }
   }
 

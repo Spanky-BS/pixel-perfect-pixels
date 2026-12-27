@@ -16,6 +16,7 @@ import { effectiveUnitEk, extractionLabel, fetchJobInvoices, findCostDuplicate, 
 import { ALREADY_SAVED, SAVE_FAILED, applySupplierInvoiceMatch, newOperationId, saveError, saveSupplierInvoiceReview } from "@/lib/batch-save";
 import { useSaveOperation } from "@/components/job/useSaveOperation";
 import { matchInvoiceLine } from "@/lib/invoice-match";
+import { INVOICE_ALREADY_CONFIRMED } from "@/lib/invoice-cost";
 import { productsQuery } from "@/lib/queries";
 import type { Product } from "@/lib/products";
 
@@ -58,6 +59,10 @@ export function SupplierInvoices({ jobId }: { jobId: string }) {
         toast.success("Rechnung erfasst – bitte prüfen", { id: t });
       }
     } catch (e) {
+      if (e instanceof Error && e.message.includes(INVOICE_ALREADY_CONFIRMED)) {
+        toast.message(INVOICE_ALREADY_CONFIRMED, { id: t });
+        return;
+      }
       toast.error(e instanceof Error ? e.message : SAVE_FAILED, {
         id: t,
         duration: 10000,

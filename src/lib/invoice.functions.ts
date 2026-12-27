@@ -7,7 +7,8 @@ import { downloadFile } from "@/lib/ai/inline-images.server";
 import { singleFlight } from "@/lib/ai/dedupe";
 import { invoiceSchema, parseAiAnswer } from "@/lib/ai/validate";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database, Json } from "@/integrations/supabase/types";
+import type { Database, Json, TablesUpdate } from "@/integrations/supabase/types";
+import { INVOICE_ALREADY_CONFIRMED } from "@/lib/invoice-cost";
 
 const INVOICE_SAVE_FAILED = "Rechnungsdaten konnten nicht gespeichert werden. Bitte erneut versuchen.";
 
@@ -95,9 +96,14 @@ export const extractSupplierInvoice = createServerFn({ method: "POST" })
       if (saved === null) throw new Error(INVOICE_SAVE_FAILED);
       if (saved) return stored();
     }
+    if (inv.review_status === "bestaetigt" || inv.included_in_costs) throw new Error(INVOICE_ALREADY_CONFIRMED);
+    // Status writes never touch an invoice that was confirmed or costed in the meantime.
+    const markOpen = (patch: TablesUpdate<"supplier_invoices">) =>
+      sb.from("supplier_invoices").update(patch).eq("id", inv.id).neq("review_status", "bestaetigt").eq("included_in_costs", false);
     const previousStatus = inv.extraction_status === "ausgelesen" ? "ausgelesen" : null;
-    const { error: startErr } = await sb.from("supplier_invoices").update({ extraction_status: "wird_gelesen" }).eq("id", inv.id);
+    const { data: started, error: startErr } = await markOpen({ extraction_status: "wird_gelesen" }).select("id");
     if (startErr) throw new Error(INVOICE_SAVE_FAILED);
+    if (!started?.length) throw new Error(INVOICE_ALREADY_CONFIRMED);
 
     const isPdf = inv.file_type === "pdf" || inv.file_name.toLowerCase().endsWith(".pdf");
     const content: Array<Record<string, unknown>> = [];
@@ -106,17 +112,17 @@ export const extractSupplierInvoice = createServerFn({ method: "POST" })
     if (isPdf) {
       const file = await downloadFile(sb as never, inv.storage_path);
       if (!file.ok) {
-        await sb.from("supplier_invoices").update(previousStatus ? { extraction_status: previousStatus } : { extraction_status: "manuelle_pruefung", notes: "PDF konnte nicht geladen werden." }).eq("id", inv.id);
+        await markOpen(previousStatus ? { extraction_status: previousStatus } : { extraction_status: "manuelle_pruefung", notes: "PDF konnte nicht geladen werden." });
         return { ok: false, manual: true, lines: 0 };
       }
       const bytes = file.bytes;
       const extracted = await extractDocumentBytes(bytes, { fileName: inv.file_name, fileType: "pdf", mimeType: "application/pdf" });
       if (!extracted.ok) {
-        await sb.from("supplier_invoices").update(previousStatus ? { extraction_status: previousStatus } : {
+        await markOpen(previousStatus ? { extraction_status: previousStatus } : {
           extraction_status: "manuelle_pruefung",
           extraction_confidence: "niedrig",
           notes: extracted.reason,
-        }).eq("id", inv.id);
+        });
         return { ok: false, manual: true, lines: 0 };
       }
       truncated = extracted.truncated === true;
@@ -128,16 +134,15 @@ export const extractSupplierInvoice = createServerFn({ method: "POST" })
       const { data: signed } = await sb.storage.from("job-media").createSignedUrl(inv.storage_path, 600);
       const url = signed?.signedUrl;
       if (!url) {
-        await sb.from("supplier_invoices").update({ extraction_status: previousStatus ?? "fehlgeschlagen" }).eq("id", inv.id);
+        await markOpen({ extraction_status: previousStatus ?? "fehlgeschlagen" });
         throw new Error("Datei konnte nicht geladen werden");
       }
       content.push({ type: "text", text: `Bitte diese Lieferantenrechnung auslesen (Bild: ${inv.file_name}).` });
       content.push({ type: "image_url", image_url: { url } });
     }
 
-    const failed = () => sb.from("supplier_invoices")
-      .update({ extraction_status: previousStatus ?? (isPdf ? "manuelle_pruefung" : "fehlgeschlagen") })
-      .eq("id", inv.id).eq("extraction_status", "wird_gelesen");
+    const failed = () => markOpen({ extraction_status: previousStatus ?? (isPdf ? "manuelle_pruefung" : "fehlgeschlagen") })
+      .eq("extraction_status", "wird_gelesen");
 
     let out: ReturnType<typeof parseAiAnswer<typeof invoiceSchema>>;
     try {
@@ -196,6 +201,9 @@ export const extractSupplierInvoice = createServerFn({ method: "POST" })
     if (saveFailure) {
       // The transaction may have landed even though its answer was lost.
       if (await extractionSaved(sb, operationId)) return stored();
+      if (saveFailure && typeof saveFailure === "object" && "message" in saveFailure && String(saveFailure.message).includes("Rechnung bereits bestätigt")) {
+        throw new Error(INVOICE_ALREADY_CONFIRMED);
+      }
       console.error("Lieferantenrechnung speichern fehlgeschlagen:", saveFailure);
       await failed();
       throw new Error(INVOICE_SAVE_FAILED);
