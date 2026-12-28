@@ -16,7 +16,7 @@ import { useTimeEntries } from "@/components/job/Ausfuehrung";
 import { offerNumber } from "@/components/job/Offerte";
 import { customerInvoicesQuery, invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
 import { COMPANY } from "@/lib/company";
-import { PROJECT_STEPS, address, customerName, defaultTechnician, formatCHF, normalizeStatus, type Customer, type Job } from "@/lib/app";
+import { address, customerName, defaultTechnician, formatCHF, type Customer, type Job } from "@/lib/app";
 import { isActiveJob } from "@/lib/lifecycle";
 import { OFFER_NOT_CONFIRMED, computeQuote, hasOfferConfirmation } from "@/lib/project-quote";
 import { groupByRubric } from "@/lib/rubrics";
@@ -27,7 +27,7 @@ import { PdfPreview } from "@/components/job/PdfPreview";
 import { greeting, sendPdfByMail, signature } from "@/lib/mail";
 import {
   addDays, formatISODate, ibanStatus, invoiceLinesFromActuals, invoiceTotals,
-  nextInvoiceNumber, qrBillData, round2, sumLines, todayISO, type InvoiceLine,
+  qrBillData, round2, sumLines, todayISO, type InvoiceLine,
 } from "@/lib/customer-invoice";
 import { documentRateBlockReason, settingsHourlyRate } from "@/lib/money";
 import { customerAddressText, invoiceRecipientAddress } from "@/lib/job-party";
@@ -35,32 +35,43 @@ import {
   INVOICE_AKONTO_CHANGED, INVOICE_INCOMPLETE, INVOICE_MASTER_INCOMPLETE, INVOICE_ORIGINAL_MISSING, INVOICE_RELEASE_CONFLICT,
   STORNO_AKONTO_BLOCKED, akontoBasisChanged, buildInvoiceSnapshot, buildStornoSnapshot,
   historicalOriginalMissing, invoiceEditable, invoiceHasOriginal, invoiceKindLabel, invoiceReleased, invoiceStandChanged, invoiceView,
-  nextCreditNumber, parseInvoiceSnapshot, type InvoiceRecord, type InvoiceSnapshot,
+  parseInvoiceSnapshot, type InvoiceRecord, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
 import { cancelCustomerInvoice, completeInvoicePdf, downloadInvoicePdf, releaseCustomerInvoice } from "@/lib/invoice-release";
+import { useInvoiceCreate } from "@/components/job/useInvoiceCreate";
+import {
+  AKONTO_AFTER_SCHLUSS, BILLING_LOAD_FAILED, INVOICE_ALREADY_EXISTS, loaded, loadedJob, readBillingData, readInvoiceJob, type NewInvoice,
+} from "@/lib/invoice-create";
 import type { Database } from "@/integrations/supabase/types";
 
 type Invoice = Database["public"]["Tables"]["customer_invoices"]["Row"];
 type JobWithCustomer = Job & { customers?: Partial<Customer> | null };
 
-export const BILLING_LOAD_FAILED = "Abrechnungsdaten konnten nicht vollständig geladen werden. Bitte erneut versuchen.";
+export { BILLING_LOAD_FAILED };
+export const AKONTO_BASIS_CHANGED = "Abrechnungsdaten wurden aktualisiert. Bitte prüfen und erneut erstellen.";
 export const LEGACY_OFFER_UNSECURED = "Diese ältere Offerte hat noch keinen festen Stand. Bitte zuerst im Schritt «Offerte» den angezeigten Stand prüfen und sichern.";
 
-async function readBilling(jobId: string) {
-  const [job, quotations, labour, materials, times, invoices, settings] = await Promise.all([
-    supabase.from("jobs").select("*").eq("id", jobId).maybeSingle(),
-    supabase.from("quotations").select("*").eq("job_id", jobId),
-    supabase.from("labour_items").select("*").eq("job_id", jobId),
-    supabase.from("material_requirements").select("*, products(*)").eq("job_id", jobId),
-    supabase.from("labour_time_entries").select("*").eq("job_id", jobId),
-    supabase.from("customer_invoices").select("*").eq("job_id", jobId),
-    supabase.from("settings").select("*").maybeSingle(),
-  ]);
-  if (job.error || !job.data || quotations.error || !quotations.data || labour.error || !labour.data || materials.error || !materials.data
-    || times.error || !times.data || invoices.error || !invoices.data || settings.error || !settings.data) {
-    throw new Error(BILLING_LOAD_FAILED);
-  }
-  return { job: job.data, quotations: quotations.data, labour: labour.data, materials: materials.data, times: times.data, invoices: invoices.data, settings: settings.data };
+function readBilling(jobId: string) {
+  return readBillingData(async () => {
+    const [job, quotations, labour, materials, times, invoices, settings] = await Promise.all([
+      readInvoiceJob(jobId),
+      supabase.from("quotations").select("*").eq("job_id", jobId),
+      supabase.from("labour_items").select("*").eq("job_id", jobId).order("sort_order").order("created_at"),
+      supabase.from("material_requirements").select("*, products(*)").eq("job_id", jobId).order("sort_order").order("created_at"),
+      supabase.from("labour_time_entries").select("*").eq("job_id", jobId),
+      supabase.from("customer_invoices").select("*").eq("job_id", jobId),
+      supabase.from("settings").select("*").maybeSingle(),
+    ]);
+    const fresh = {
+      job: loadedJob(job), quotations: loaded(quotations), labour: loaded(labour), materials: loaded(materials),
+      times: loaded(times), invoices: loaded(invoices), settings: loaded(settings),
+    };
+    // A confirmed version that cannot be read must not fall back to current draft prices.
+    if (fresh.quotations.some((q) => q.status === "Bestätigt" && q.version != null) && !confirmedOffer(fresh.quotations)) {
+      throw new Error(BILLING_LOAD_FAILED);
+    }
+    return fresh;
+  });
 }
 
 /** In-memory only: never calls numbering, storage or status updates. */
@@ -74,11 +85,6 @@ export function invoiceDraft(input: Pick<Invoice, "job_id" | "title" | "lines" |
 
 export function useCustomerInvoices(jobId: string) {
   return useQuery(customerInvoicesQuery(jobId));
-}
-
-async function newNumber() {
-  const { data } = await supabase.from("customer_invoices").select("number");
-  return nextInvoiceNumber((data ?? []).map((r) => r.number), new Date().getFullYear());
 }
 
 export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
@@ -98,7 +104,6 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
     && !quotations.isError && !labour.isError && !materials.isError && !times.isError && !invoices.isError && !settings.isError;
   const billingFailed = quotations.isError || labour.isError || materials.isError || times.isError || invoices.isError || settings.isError;
   const [akontoOpen, setAkontoOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [condOpen, setCondOpen] = useState(false);
 
   const s = settings.data;
@@ -133,16 +138,10 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const refresh = () => {
     void invalidateJobDocuments(qc, jobId);
   };
+  const creator = useInvoiceCreate(jobId, () => invalidateJobDocuments(qc, jobId));
+  const creating = creator.saving;
 
   const reviewHint = `${actual.unreviewedChanges} Materialmenge${actual.unreviewedChanges === 1 ? "" : "n"} aus der Ausführung noch nicht geprüft. Bitte im Schritt «Ausführung» entscheiden, ob die Abweichung vereinbart ist.`;
-
-  async function moveToRechnung(offerConfirmed = confirmed) {
-    const cur = PROJECT_STEPS.indexOf(normalizeStatus(job.job_type, job.status) as (typeof PROJECT_STEPS)[number]);
-    if (offerConfirmed && cur >= 0 && cur < PROJECT_STEPS.indexOf("Rechnung")) {
-      await supabase.from("jobs").update({ status: "Rechnung" }).eq("id", jobId);
-      qc.invalidateQueries({ queryKey: ["jobs"] });
-    }
-  }
 
   const amounts = {
     lines: actual.lines as never,
@@ -164,59 +163,54 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
       setCondOpen(false);
       return refresh();
     }
-    let fresh: Awaited<ReturnType<typeof readBilling>>;
-    try {
-      fresh = await readBilling(jobId);
-    } catch (e) {
-      return toast.error(e instanceof Error ? e.message : BILLING_LOAD_FAILED);
-    }
-    if (!hasOfferConfirmation(fresh.quotations)) return toast.error(OFFER_NOT_CONFIRMED);
-    const freshBasis = confirmedOffer(fresh.quotations);
-    if ((freshBasis?.id ?? null) !== (basis?.id ?? null)) {
-      refresh();
-      return toast.error("Die Offerte wurde inzwischen geändert. Bitte den aktuellen Stand prüfen.");
-    }
-    if (!freshBasis && legacyConfirmation(fresh.quotations)) return toast.error(LEGACY_OFFER_UNSECURED);
-    if (fresh.invoices.some((i) => i.kind === "schluss" && i.status !== "storniert")) {
-      refresh();
-      return toast.error("Es gibt bereits eine Schlussrechnung.");
-    }
-    const freshOffer = freshBasis?.snapshot ?? null;
-    const freshVat = Number(fresh.settings.vat_rate ?? 8.1);
-    const freshMarkup = Number(fresh.settings.default_material_markup ?? 0);
-    const freshPositions = freshOffer
-      ? confirmedPositions(freshOffer, jobId, fresh.labour, fresh.materials)
-      : { labour: fresh.labour, materials: fresh.materials };
-    const freshActual = invoiceLinesFromActuals({
-      labour: freshPositions.labour,
-      times: fresh.times,
-      materials: freshPositions.materials as never,
-      defaultRate: settingsHourlyRate(fresh.settings) ?? 0,
-      markup: freshMarkup,
-      discountPercent: freshOffer ? freshOffer.discount_percent : Number(fresh.job.offer_discount_percent ?? 0),
-      materialChanges: fresh.job.offer_text_rows,
-    });
-    const freshAkontos = fresh.invoices.filter((i) => i.kind === "akonto" && i.status !== "storniert");
-    const freshPreview = invoiceTotals(sumLines(freshActual.lines), freshVat, round2(freshAkontos.reduce((sum, i) => sum + Number(i.total), 0)));
-    const freshVatChanged = !!freshOffer && freshOffer.vat_rate !== freshVat;
-    const freshVatHint = freshOffer && freshVatChanged ? `Die Offerte wurde mit ${freshOffer.vat_rate}% MWST bestätigt. Die Rechnung verwendet den aktuellen Satz von ${freshVat}%.` : "";
-    const freshReview = `${freshActual.unreviewedChanges} Materialmenge${freshActual.unreviewedChanges === 1 ? "" : "n"} aus der Ausführung noch nicht geprüft. Bitte im Schritt «Ausführung» entscheiden, ob die Abweichung vereinbart ist.`;
-    if (freshVatChanged && !confirm(`${freshVatHint} Trotzdem erstellen?`)) return;
-    if (freshActual.unreviewedChanges > 0) return toast.error(freshReview);
-    const blocked = documentRateBlockReason(freshActual.unresolvedRates, freshActual.invalidQuantities);
-    if (blocked) return toast.error(blocked);
-    if (!freshActual.lines.length) return toast.error("Noch keine Stunden oder kein Material erfasst");
-    if (freshActual.unpriced && !confirm(`${freshActual.unpriced} Material ohne Preis wird nicht verrechnet. Trotzdem erstellen?`)) return;
-    setCreating(true);
-    try {
-      const { error } = await supabase.from("customer_invoices").insert({
-        job_id: jobId,
+    await creator.create("Schlussrechnung erstellt", async (): Promise<NewInvoice | null> => {
+      const stop = (message: string) => { toast.error(message); return null; };
+      const fresh = await readBilling(jobId);
+      if (!hasOfferConfirmation(fresh.quotations)) return stop(OFFER_NOT_CONFIRMED);
+      const freshBasis = confirmedOffer(fresh.quotations);
+      if ((freshBasis?.id ?? null) !== (basis?.id ?? null)) {
+        refresh();
+        return stop("Die Offerte wurde inzwischen geändert. Bitte den aktuellen Stand prüfen.");
+      }
+      if (!freshBasis && legacyConfirmation(fresh.quotations)) return stop(LEGACY_OFFER_UNSECURED);
+      if (fresh.invoices.some((i) => i.kind === "schluss" && i.status !== "storniert")) {
+        refresh();
+        return stop(INVOICE_ALREADY_EXISTS);
+      }
+      const freshOffer = freshBasis?.snapshot ?? null;
+      const freshVat = Number(fresh.settings.vat_rate ?? 8.1);
+      const freshMarkup = Number(fresh.settings.default_material_markup ?? 0);
+      const freshPositions = freshOffer
+        ? confirmedPositions(freshOffer, jobId, fresh.labour, fresh.materials)
+        : { labour: fresh.labour, materials: fresh.materials };
+      const freshActual = invoiceLinesFromActuals({
+        labour: freshPositions.labour,
+        times: fresh.times,
+        materials: freshPositions.materials as never,
+        defaultRate: settingsHourlyRate(fresh.settings) ?? 0,
+        markup: freshMarkup,
+        discountPercent: freshOffer ? freshOffer.discount_percent : Number(fresh.job.offer_discount_percent ?? 0),
+        materialChanges: fresh.job.offer_text_rows,
+      });
+      const freshAkontos = fresh.invoices.filter((i) => i.kind === "akonto" && i.status !== "storniert");
+      const freshPreview = invoiceTotals(sumLines(freshActual.lines), freshVat, round2(freshAkontos.reduce((sum, i) => sum + Number(i.total), 0)));
+      const freshVatChanged = !!freshOffer && freshOffer.vat_rate !== freshVat;
+      const freshVatHint = freshOffer && freshVatChanged ? `Die Offerte wurde mit ${freshOffer.vat_rate}% MWST bestätigt. Die Rechnung verwendet den aktuellen Satz von ${freshVat}%.` : "";
+      const freshReview = `${freshActual.unreviewedChanges} Materialmenge${freshActual.unreviewedChanges === 1 ? "" : "n"} aus der Ausführung noch nicht geprüft. Bitte im Schritt «Ausführung» entscheiden, ob die Abweichung vereinbart ist.`;
+      if (freshVatChanged && !confirm(`${freshVatHint} Trotzdem erstellen?`)) return null;
+      if (freshActual.unreviewedChanges > 0) return stop(freshReview);
+      const blocked = documentRateBlockReason(freshActual.unresolvedRates, freshActual.invalidQuantities);
+      if (blocked) return stop(blocked);
+      if (!freshActual.lines.length) return stop("Noch keine Stunden oder kein Material erfasst");
+      if (freshActual.unpriced && !confirm(`${freshActual.unpriced} Material ohne Preis wird nicht verrechnet. Trotzdem erstellen?`)) return null;
+      const seenAddress = customerAddressText(job.customers);
+      const otherAddress = cond.billing_address && cond.billing_address !== seenAddress ? cond.billing_address : null;
+      return {
         kind: "schluss",
-        number: await newNumber(),
         ...cond,
-        billing_address: cond.billing_address || customerAddressText(job.customers) || null,
+        billing_address: otherAddress || customerAddressText(fresh.job.customers) || null,
         title: freshOffer?.title ?? fresh.job.title,
-        rubric_texts: (freshOffer ? freshOffer.rubric_texts : fresh.job.offer_rubric_texts ?? {}) as never,
+        rubric_texts: freshOffer ? freshOffer.rubric_texts : fresh.job.offer_rubric_texts ?? {},
         lines: freshActual.lines,
         net: freshPreview.net,
         vat_rate: freshVat,
@@ -224,16 +218,8 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         total: freshPreview.total,
         akonto_deducted: freshPreview.akontoDeducted,
         amount_due: freshPreview.amountDue,
-        released_at: null,
-      });
-      if (error) return toast.error(error.message);
-      await moveToRechnung(true);
-      toast.success("Schlussrechnung erstellt");
-      setCondOpen(false);
-      refresh();
-    } finally {
-      setCreating(false);
-    }
+      };
+    }, () => setCondOpen(false));
   }
 
   async function recalc() {
@@ -323,7 +309,10 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
           {list.map((inv) => <InvoiceRow key={inv.id} inv={inv} job={job} onChange={refresh} />)}
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <button onClick={() => setAkontoOpen(true)} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium" style={{ boxShadow: "var(--shadow-card)" }}>
+          <button onClick={() => {
+            if (schluss && invoiceReleased(schluss)) return toast.error(AKONTO_AFTER_SCHLUSS);
+            setAkontoOpen(true);
+          }} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium" style={{ boxShadow: "var(--shadow-card)" }}>
             <Plus className="h-4 w-4 text-primary" /> Akontorechnung
           </button>
           {schlussEditable ? (
@@ -364,7 +353,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         onSave={(c) => void saveSchluss(c)}
         draft={invoiceDraft({ job_id: job.id, title: offer?.title ?? job.title, ...amounts })}
       />
-      <AkontoSheet confirmed={offer} open={akontoOpen} onClose={() => setAkontoOpen(false)} job={job} count={akontos.length} onCreated={async () => { await moveToRechnung(); refresh(); }} />
+      <AkontoSheet confirmed={offer} open={akontoOpen} onClose={() => setAkontoOpen(false)} job={job} count={akontos.length} />
     </div>
   );
 }
@@ -457,12 +446,14 @@ function ConditionsSheet({ open, onClose, job, invoice, defaultDays, busy, onSav
   );
 }
 
-function AkontoSheet({ confirmed, open, onClose, job, count, onCreated }: { confirmed: OfferSnapshot | null; open: boolean; onClose: () => void; job: JobWithCustomer; count: number; onCreated: () => Promise<void> }) {
+function AkontoSheet({ confirmed, open, onClose, job, count }: { confirmed: OfferSnapshot | null; open: boolean; onClose: () => void; job: JobWithCustomer; count: number }) {
+  const qc = useQueryClient();
+  const creator = useInvoiceCreate(job.id, () => invalidateJobDocuments(qc, job.id));
   const settings = useQuery(settingsQuery());
   const labour = useLabour(job.id);
   const materials = useMaterials(job.id);
   const [amount, setAmount] = useState("");
-  const [busy, setBusy] = useState(false);
+  const busy = creator.saving;
   const vatRate = Number(settings.data?.vat_rate ?? 8.1);
   const days = Number(settings.data?.akonto_payment_days ?? 14);
   const offer = confirmed?.totals ?? computeQuote(labour.data, materials.data, vatRate, Number(settings.data?.default_material_markup ?? 0), Number(job.offer_discount_percent));
@@ -470,27 +461,38 @@ function AkontoSheet({ confirmed, open, onClose, job, count, onCreated }: { conf
   const t = invoiceTotals(net, vatRate);
 
   async function create() {
-    const blocked = documentRateBlockReason(offer.unresolvedRates, offer.invalidQuantities);
-    if (blocked) return toast.error(blocked);
-    if (!(net > 0)) return toast.error("Betrag eingeben");
-    setBusy(true);
-    try {
+    await creator.create("Akontorechnung erstellt", async (): Promise<NewInvoice | null> => {
+      const stop = (message: string) => { toast.error(message); return null; };
+      const fresh = await readBilling(job.id);
+      if (fresh.invoices.some((i) => i.kind === "schluss" && i.status !== "storniert" && invoiceReleased(i))) {
+        void invalidateJobDocuments(qc, job.id);
+        onClose();
+        return stop(AKONTO_AFTER_SCHLUSS);
+      }
+      const freshVat = Number(fresh.settings.vat_rate ?? 8.1);
+      const freshDays = Number(fresh.settings.akonto_payment_days ?? 14);
+      const markup = Number(fresh.settings.default_material_markup ?? 0);
+      const freshOffer = confirmedOffer(fresh.quotations)?.snapshot ?? null;
+      const basis = freshOffer?.totals ?? computeQuote(fresh.labour, fresh.materials, freshVat, markup, Number(fresh.job.offer_discount_percent));
+      const blocked = documentRateBlockReason(basis.unresolvedRates, basis.invalidQuantities);
+      if (blocked) return stop(blocked);
+      if (!(net > 0)) return stop("Betrag eingeben");
+      if (freshVat !== vatRate || freshDays !== days || canonical(basis) !== canonical(offer)) {
+        // Create only from the basis shown in this sheet.
+        void Promise.all(["settings", "labour", "materials"].map((key) => qc.invalidateQueries({ queryKey: [key] })));
+        void invalidateJobDocuments(qc, job.id);
+        return stop(AKONTO_BASIS_CHANGED);
+      }
+      const totals = invoiceTotals(net, freshVat);
       const date = todayISO();
-      const nr = count + 1;
-      const line: InvoiceLine = { kind: "akonto", description: `Akontozahlung ${nr} gemäss Offerte ${offerNumber(job)}`, qty: 1, unit: "", price: t.net, amount: t.net };
-      const { error } = await supabase.from("customer_invoices").insert({
-        job_id: job.id, kind: "akonto", number: await newNumber(), invoice_date: date, due_date: addDays(date, days),
-        title: `Akontozahlung ${nr} – ${job.title}`, lines: [line], net: t.net, vat_rate: vatRate, vat: t.vat, total: t.total, amount_due: t.total,
-        billing_address: customerAddressText(job.customers) || null, released_at: null,
-      });
-      if (error) return toast.error(error.message);
-      toast.success("Akontorechnung erstellt");
-      setAmount("");
-      await onCreated();
-      onClose();
-    } finally {
-      setBusy(false);
-    }
+      const nr = fresh.invoices.filter((i) => i.kind === "akonto" && i.status !== "storniert").length + 1;
+      const line: InvoiceLine = { kind: "akonto", description: `Akontozahlung ${nr} gemäss Offerte ${offerNumber(fresh.job)}`, qty: 1, unit: "", price: totals.net, amount: totals.net };
+      return {
+        kind: "akonto", invoice_date: date, due_date: addDays(date, freshDays),
+        title: `Akontozahlung ${nr} – ${fresh.job.title}`, lines: [line], net: totals.net, vat_rate: freshVat, vat: totals.vat, total: totals.total, amount_due: totals.total,
+        billing_address: customerAddressText(fresh.job.customers) || null,
+      };
+    }, () => { setAmount(""); onClose(); });
   }
 
   return (
@@ -691,8 +693,8 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
     }
     setBusy(true);
     try {
-      const { data } = await supabase.from("customer_invoices").select("number");
-      const creditNumber = nextCreditNumber((data ?? []).map((r) => r.number), new Date().getFullYear());
+      // The database assigns the GS number when it stores the credit note.
+      const creditNumber = `GS-${new Date().getFullYear()}-000`;
       const original = parseInvoiceSnapshot(inv.snapshot) ?? invoiceView(inv as InvoiceRecord, view);
       const snapshot = buildStornoSnapshot(original, creditNumber, text, todayISO());
       const credit = await cancelCustomerInvoice(inv as InvoiceRecord, text, creditNumber, snapshot);

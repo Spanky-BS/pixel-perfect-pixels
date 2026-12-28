@@ -184,13 +184,6 @@ export function invoiceKindLabel(kind: string) {
   return INVOICE_KIND_LABEL[kind as "akonto" | "schluss"] ?? "Rechnung";
 }
 
-/** GS-2026-001, eigene Nummernreihe für Storno-/Gutschriftbelege. */
-export function nextCreditNumber(existing: string[], year: number) {
-  const prefix = `GS-${year}-`;
-  const max = existing.filter((n) => n.startsWith(prefix)).reduce((m, n) => Math.max(m, Number(n.slice(prefix.length)) || 0), 0);
-  return `${prefix}${String(max + 1).padStart(3, "0")}`;
-}
-
 export function parseInvoiceSnapshot(value: unknown): InvoiceSnapshot | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const s = value as InvoiceSnapshot;
