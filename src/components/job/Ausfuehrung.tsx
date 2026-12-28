@@ -16,8 +16,8 @@ import { useMaterials } from "@/components/job/MaterialList";
 import { ProductSearch } from "@/components/job/ProductSearch";
 import { useLabour } from "@/components/job/LabourList";
 import { extractProjectExecution } from "@/lib/ai.functions";
-import { customerInvoicesQuery, quotationsQuery, saveMaterialChange, settingsQuery } from "@/lib/queries";
-import { billedOfferQuantity, materialChangeEntry, materialChangeState, type MaterialChangeDecision } from "@/lib/material-change";
+import { MATERIAL_CHANGE_CONFLICT, customerInvoicesQuery, quotationsQuery, saveMaterialChange, settingsQuery } from "@/lib/queries";
+import { agreedMaterialChange, billedOfferQuantity, materialChange, materialChangeState, storedMaterialChange, type MaterialChangeDecision, type MaterialChangeEntry } from "@/lib/material-change";
 import {
   EXECUTION_SOURCE,
   isOfferMaterial,
@@ -83,11 +83,8 @@ export function AusfuehrungWorkspace({
   const [searchOpen, setSearchOpen] = useState(false);
   const [actualQty, setActualQty] = useState<Record<string, string>>({});
   const [productFor, setProductFor] = useState<Material | null>(null);
-  const stateOf = (m: Material) => {
-    const state = materialChangeState(m, materialChanges);
-    // While a change is being saved, the two stored values can briefly disagree.
-    return state === "unreviewed" && actualQty[m.id] != null ? "agreed" : state;
-  };
+  const stateOf = (m: Material) => materialChangeState(m, materialChanges);
+  const savingQty = useRef(new Set<string>());
 
   async function removeExtraLabour(id: string) {
     if (!confirm("Zusatzarbeit inkl. gebuchter Stunden entfernen?")) return;
@@ -118,41 +115,46 @@ export function AusfuehrungWorkspace({
       return toast.error(qtyErr);
     }
     const n = Number(String(raw).replace(",", "."));
-    const offer = isOfferMaterial(m);
+    if (isOfferMaterial(m)) return saveAgreedQty(m, n);
+    const { error } = await supabase.from("material_requirements").update({ actual_quantity: n }).eq("id", m.id);
+    if (error) {
+      dropDraft(m.id);
+      return toast.error(error.message);
+    }
+    await qc.invalidateQueries({ queryKey: ["materials", jobId] });
+    dropDraft(m.id);
+    toast.success("Menge gespeichert");
+  }
+
+  async function storeChange(m: Material, entry: MaterialChangeEntry | null) {
+    const rows = await saveMaterialChange(jobId, m.id, entry, { entry: storedMaterialChange(materialChanges, m.id), actual: m.actual_quantity ?? null });
+    qc.setQueryData(["job", jobId], (old: object | null | undefined) => (old ? { ...old, offer_text_rows: rows } : old));
+    await qc.invalidateQueries({ queryKey: ["job", jobId] });
+  }
+
+  async function saveAgreedQty(m: Material, n: number) {
+    if (savingQty.current.has(m.id)) return;
     const offered = Number(m.quantity);
-    const next = offer && n === offered ? null : n;
-    const entry = offer ? materialChangeEntry(m, materialChanges) : undefined;
-    // An earlier internal quantity stays stored; a later agreed change is kept beside it.
-    const keepInternal = !!entry && (entry.decision === "internal" || entry.billed != null);
-    if (offer && !confirm(next == null
+    if (!confirm(n === offered
       ? `«${m.description}» wieder mit der offerierten Menge ${offered} ${m.unit} verrechnen?`
       : `Vereinbarte Änderung für «${m.description}» speichern?\nVerrechnet werden ${n} ${m.unit} statt offeriert ${offered} ${m.unit}.`)) {
       dropDraft(m.id);
       return;
     }
-    const decide = async (decision: MaterialChangeDecision | null, quantity = 0, billed?: number) => {
-      const rows = await saveMaterialChange(jobId, m.id, decision, quantity, billed);
-      qc.setQueryData(["job", jobId], (old: object | null | undefined) => (old ? { ...old, offer_text_rows: rows } : old));
-    };
+    savingQty.current.add(m.id);
     try {
-      if (keepInternal) {
-        const kept = Number(m.actual_quantity);
-        await (next == null ? decide("internal", kept) : decide("agreed", kept, next));
-      } else {
-        // The decision goes first: without it the new quantity would only count as unreviewed.
-        if (offer && next != null) await decide("agreed", next);
-        const { error } = await supabase.from("material_requirements").update({ actual_quantity: next }).eq("id", m.id);
-        if (error) throw new Error(error.message);
-        if (offer && next == null) await decide(null);
-      }
-    } catch (e) {
-      await Promise.all([qc.invalidateQueries({ queryKey: ["materials", jobId] }), qc.invalidateQueries({ queryKey: ["job", jobId] })]);
+      await storeChange(m, agreedMaterialChange(m, n));
       dropDraft(m.id);
-      return toast.error(e instanceof Error ? e.message : SAVE_FAILED);
+      toast.success("Vereinbarte Mengenänderung gespeichert");
+    } catch (e) {
+      const message = e instanceof Error ? e.message : SAVE_FAILED;
+      await Promise.all([qc.invalidateQueries({ queryKey: ["materials", jobId] }), qc.invalidateQueries({ queryKey: ["job", jobId] })]);
+      // The draft stays for another attempt unless someone else changed this position.
+      if (message === MATERIAL_CHANGE_CONFLICT) dropDraft(m.id);
+      toast.error(message);
+    } finally {
+      savingQty.current.delete(m.id);
     }
-    await Promise.all([qc.invalidateQueries({ queryKey: ["materials", jobId] }), offer ? qc.invalidateQueries({ queryKey: ["job", jobId] }) : null]);
-    dropDraft(m.id);
-    toast.success(offer ? "Vereinbarte Mengenänderung gespeichert" : "Menge gespeichert");
   }
 
   const quotedHours = quoted.reduce((s, l) => s + Number(l.hours), 0);
@@ -166,14 +168,17 @@ export function AusfuehrungWorkspace({
     const actual = Number(m.actual_quantity);
     const qtyErr = quantityError(actual);
     if (decision === "agreed" && qtyErr) return toast.error(qtyErr);
+    if (savingQty.current.has(m.id)) return;
+    savingQty.current.add(m.id);
     setReviewing(m.id);
     try {
-      await saveMaterialChange(jobId, m.id, decision, actual);
-      await qc.invalidateQueries({ queryKey: ["job", jobId] });
+      await storeChange(m, materialChange(m.id, decision, actual, decision === "agreed" ? actual : undefined));
       toast.success(decision === "agreed" ? "Als vereinbarte Änderung übernommen" : "Offertmenge bleibt massgebend");
     } catch (e) {
+      await Promise.all([qc.invalidateQueries({ queryKey: ["materials", jobId] }), qc.invalidateQueries({ queryKey: ["job", jobId] })]);
       toast.error(e instanceof Error ? e.message : SAVE_FAILED);
     } finally {
+      savingQty.current.delete(m.id);
       setReviewing(null);
     }
   }

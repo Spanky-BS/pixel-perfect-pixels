@@ -175,7 +175,6 @@ export function OfferteWorkspace({
       <OfferRubrics
         jobId={jobId}
         rows={rows}
-        storedTextRows={job.offer_text_rows}
         texts={texts}
         locked={locked}
         rate={rate}

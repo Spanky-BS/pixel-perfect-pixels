@@ -3,8 +3,8 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import type { JobWithCustomer } from "@/components/JobCard";
 import { isOfferLocked } from "@/lib/app";
-import { hasOfferBillingMark, withOfferBillingMark } from "@/lib/offer-editor";
-import { withMaterialChange, type MaterialChangeDecision } from "@/lib/material-change";
+import { hasOfferBillingMark, storedOfferTextRows, withOfferBillingMark, type OfferTextRow } from "@/lib/offer-editor";
+import { sameMaterialChange, storedMaterialChange, withMaterialChangeEntry, type MaterialChangeEntry } from "@/lib/material-change";
 
 export const customerInvoicesQueryKey = (jobId: string) => ["customer_invoices", jobId] as const;
 export const quotationsQueryKey = (jobId: string) => ["quotations", jobId] as const;
@@ -29,28 +29,103 @@ export const quotationsQuery = (jobId: string) =>
     },
   });
 
+const OFFER_STATUS_FAILED = "Offertstatus konnte nicht geprüft werden. Bitte erneut versuchen.";
+const OFFER_TEXT_FAILED = "Offerttext konnte nicht gespeichert werden. Bitte erneut versuchen.";
+const MATERIAL_CHANGE_FAILED = "Mengenänderung konnte nicht gespeichert werden. Bitte erneut versuchen.";
+export const MATERIAL_CHANGE_CONFLICT = "Diese Menge wurde inzwischen geändert. Bitte den aktuellen Stand prüfen.";
+
 /**
  * Remembers the current billing wording before an offer is issued for the first time.
  * Already issued offers are left untouched. Throws when the state cannot be read or stored.
  */
 export async function rememberOfferBillingText(jobId: string) {
-  const [job, quotes] = await Promise.all([
-    supabase.from("jobs").select("status, offer_text_rows").eq("id", jobId).maybeSingle(),
-    supabase.from("quotations").select("id").eq("job_id", jobId),
-  ]);
-  if (job.error || quotes.error || !job.data) throw new Error("Offertstatus konnte nicht geprüft werden. Bitte erneut versuchen.");
-  if (hasOfferBillingMark(job.data.offer_text_rows) || (quotes.data ?? []).length > 0 || isOfferLocked(job.data.status)) return;
-  const { error } = await supabase.from("jobs").update({ offer_text_rows: withOfferBillingMark(job.data.offer_text_rows) as NonNullable<Json> }).eq("id", jobId);
-  if (error) throw new Error("Offerttext konnte nicht gespeichert werden. Bitte erneut versuchen.");
+  const quotes = await supabase.from("quotations").select("id").eq("job_id", jobId);
+  if (quotes.error) throw new Error(OFFER_STATUS_FAILED);
+  await updateOfferTextRows(jobId, (rows, status) => {
+    if (hasOfferBillingMark(rows) || (quotes.data ?? []).length > 0 || isOfferLocked(status)) return null;
+    return withOfferBillingMark(rows);
+  }, { read: OFFER_STATUS_FAILED, write: OFFER_TEXT_FAILED });
 }
 
-export async function saveMaterialChange(jobId: string, materialId: string, decision: MaterialChangeDecision | null, quantity = 0, billed?: number) {
-  const { data, error } = await supabase.from("jobs").select("offer_text_rows").eq("id", jobId).maybeSingle();
-  if (error || !data) throw new Error("Mengenänderung konnte nicht gespeichert werden. Bitte erneut versuchen.");
-  const next = withMaterialChange(data.offer_text_rows, materialId, decision, quantity, billed);
-  const saved = await supabase.from("jobs").update({ offer_text_rows: next as NonNullable<Json> }).eq("id", jobId);
-  if (saved.error) throw new Error("Mengenänderung konnte nicht gespeichert werden. Bitte erneut versuchen.");
-  return next;
+/** Stable JSON text, because jsonb returns keys in its own order. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+async function readOfferTextRows(jobId: string) {
+  try {
+    const { data, error } = await supabase.from("jobs").select("status, offer_text_rows, updated_at").eq("id", jobId).maybeSingle();
+    return error ? null : data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Changes jobs.offer_text_rows in one conditional update. The write only lands while the job is
+ * unchanged since it was read (updated_at); otherwise the change is applied to the newer state.
+ * `change` returns null when nothing needs to be stored.
+ */
+async function updateOfferTextRows(
+  jobId: string,
+  change: (rows: unknown, status: string) => unknown[] | null,
+  failed: { read: string; write: string },
+): Promise<unknown> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const job = await readOfferTextRows(jobId);
+    if (!job) throw new Error(failed.read);
+    const next = change(job.offer_text_rows, job.status);
+    if (next == null || canonical(next) === canonical(job.offer_text_rows)) return job.offer_text_rows;
+    let saved: { data: Array<{ offer_text_rows: unknown }> | null; error: unknown };
+    try {
+      saved = await supabase.from("jobs").update({ offer_text_rows: next as NonNullable<Json> })
+        .eq("id", jobId).eq("updated_at", job.updated_at).select("offer_text_rows");
+    } catch (error) {
+      saved = { data: null, error };
+    }
+    if (saved.error) {
+      // The response may have been lost after the write landed.
+      const after = await readOfferTextRows(jobId);
+      if (after && canonical(after.offer_text_rows) === canonical(next)) return after.offer_text_rows;
+      throw new Error(failed.write);
+    }
+    if (saved.data?.length) return saved.data[0]!.offer_text_rows;
+  }
+  throw new Error(failed.write);
+}
+
+/** Stores the visible offer text rows and keeps the hidden entries currently stored. */
+export function saveOfferTextRows(jobId: string, rows: OfferTextRow[]) {
+  return updateOfferTextRows(jobId, (current) => storedOfferTextRows(rows, current), { read: OFFER_TEXT_FAILED, write: OFFER_TEXT_FAILED });
+}
+
+/**
+ * Stores decision and agreed quantity of one offer position in a single write.
+ * `seen` is the state the user saw; a different stored state is not overwritten.
+ * Repeating the same change is harmless.
+ */
+export async function saveMaterialChange(jobId: string, materialId: string, entry: MaterialChangeEntry | null, seen: { entry: MaterialChangeEntry | null; actual: number | string | null }) {
+  let material: { actual_quantity: number | null } | null = null;
+  try {
+    const { data, error } = await supabase.from("material_requirements").select("actual_quantity").eq("id", materialId).eq("job_id", jobId).maybeSingle();
+    if (!error) material = data;
+  } catch {
+    material = null;
+  }
+  if (!material) throw new Error(MATERIAL_CHANGE_FAILED);
+  const actual = material.actual_quantity == null ? null : Number(material.actual_quantity);
+  if (actual !== (seen.actual == null ? null : Number(seen.actual))) throw new Error(MATERIAL_CHANGE_CONFLICT);
+  return updateOfferTextRows(jobId, (rows) => {
+    const current = storedMaterialChange(rows, materialId);
+    if (sameMaterialChange(current, entry)) return null;
+    if (!sameMaterialChange(current, seen.entry)) throw new Error(MATERIAL_CHANGE_CONFLICT);
+    return withMaterialChangeEntry(rows, materialId, entry);
+  }, { read: MATERIAL_CHANGE_FAILED, write: MATERIAL_CHANGE_FAILED });
 }
 
 /** Nach Kundenzuordnung, Offertenversand, Bestätigung und Rechnungsausstellung dieselben Beleg-Caches aktualisieren. */

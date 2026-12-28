@@ -45,8 +45,8 @@ import { InvoiceRow, RechnungWorkspace, invoiceDraft } from "./Rechnung";
 import { invoiceLinesFromActuals, invoiceTotals, sumLines } from "@/lib/customer-invoice";
 import { computeQuote, offerReleaseBlockReason } from "@/lib/project-quote";
 import { LEGACY_OFFER_BILLING_TEXT, OFFER_BILLING_TEXT, hasOfferBillingMark, parseOfferTextRows, storedOfferTextRows, withOfferBillingMark } from "@/lib/offer-editor";
-import { rememberOfferBillingText } from "@/lib/queries";
-import { materialChangeEntries, materialChangeState, withMaterialChange } from "@/lib/material-change";
+import { MATERIAL_CHANGE_CONFLICT, rememberOfferBillingText, saveMaterialChange, saveOfferTextRows } from "@/lib/queries";
+import { agreedMaterialChange, materialChange, materialChangeEntries, materialChangeState, storedMaterialChange, withMaterialChange } from "@/lib/material-change";
 import { documentRateBlockReason } from "@/lib/money";
 import { serviceBill, serviceInvoiceLines } from "@/lib/service-billing";
 import { planInvoiceMatches } from "@/lib/invoices";
@@ -160,8 +160,8 @@ describe("Auftrag 13: Projektabrechnung", () => {
     const input = await screen.findByLabelText("Verrechnete Menge WC");
     fireEvent.change(input, { target: { value: "1" } });
     fireEvent.blur(input);
-    await waitFor(() => expect(db().rows("material_requirements")[0].actual_quantity).toBe(1));
-    expect(db().rows("material_requirements")[0].quantity).toBe(2);
+    await waitFor(() => expect(materialChangeEntries(db().rows("jobs")[0].offer_text_rows)).toHaveLength(1));
+    expect(db().rows("material_requirements")[0]).toMatchObject({ quantity: 2, actual_quantity: null });
     const r = billed();
     expect(r.offerGross).toBe(500);
     expect(r.extraNet).toBe(60);
@@ -170,7 +170,6 @@ describe("Auftrag 13: Projektabrechnung", () => {
     await settle();
     fireEvent.change(input, { target: { value: "2" } });
     fireEvent.blur(input);
-    await waitFor(() => expect(db().rows("material_requirements")[0].actual_quantity).toBeNull());
     await waitFor(() => expect(materialChangeEntries(db().rows("jobs")[0].offer_text_rows)).toEqual([]));
   });
 
@@ -460,5 +459,98 @@ describe("Auftrag 13: Bestätigung und historische Ist-Mengen", () => {
     expect(db().writes).toEqual([]);
     expect(db().tables.customer_invoices).toEqual(before.customer_invoices);
     expect(db().tables.material_requirements).toEqual(before.material_requirements);
+  });
+});
+
+describe("Auftrag 13: Speichersicherheit vereinbarter Materialmengen", () => {
+  const rows = () => db().rows("jobs")[0].offer_text_rows;
+  const stored = (id = "m1") => storedMaterialChange(rows(), id);
+  const none = { entry: null, actual: null };
+
+  it("behält eine gespeicherte Änderung bei einem Speicherfehler und erlaubt einen erneuten Versuch", async () => {
+    confirmOffer();
+    const before = agreedMaterialChange(material(), 1)!;
+    db().rows("jobs")[0].offer_text_rows = [before];
+    mount(<LiveExecution />);
+    const input = await screen.findByLabelText("Verrechnete Menge WC") as HTMLInputElement;
+    expect(input.value).toBe("1");
+    db().faults.push({ table: "jobs", op: "update" });
+    fireEvent.change(input, { target: { value: "3" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(expect.stringContaining("erneut versuchen")));
+    expect(stored()).toEqual(before);
+    expect(billed().offerGross).toBe(500);
+    expect(input.value).toBe("3");
+
+    fireEvent.blur(input);
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Vereinbarte Mengenänderung gespeichert"));
+    expect(billed().offerGross).toBe(1500);
+    expect(materialChangeEntries(rows())).toHaveLength(1);
+    expect(db().writes.every((w) => w.table === "jobs")).toBe(true);
+  });
+
+  it("erkennt eine gespeicherte Änderung trotz verlorener Antwort und speichert Wiederholungen nur einmal", async () => {
+    const entry = agreedMaterialChange(material(), 1)!;
+    db().faults.push({ table: "jobs", op: "update", lostResponse: true });
+    await saveMaterialChange("job", "m1", entry, none);
+    expect(stored()).toEqual(entry);
+    db().writes = [];
+    await saveMaterialChange("job", "m1", entry, none);
+    expect(db().writes).toEqual([]);
+    expect(materialChangeEntries(rows())).toEqual([entry]);
+  });
+
+  it("überschreibt bei parallelen Änderungen keine bestehenden Vermerke", async () => {
+    db().rows("material_requirements").push(material({ id: "m2", description: "Rohr", actual_quantity: 5 }));
+    const text = { id: "t1", rubric: "250", text: "Hinweis", style: "text" as const, sort_order: 5 };
+    await Promise.all([
+      saveMaterialChange("job", "m1", agreedMaterialChange(material(), 1), none),
+      saveMaterialChange("job", "m2", materialChange("m2", "internal", 5), { entry: null, actual: 5 }),
+      rememberOfferBillingText("job"),
+      saveOfferTextRows("job", [text]),
+    ]);
+    expect(materialChangeEntries(rows()).map((e) => e.material_id).sort()).toEqual(["m1", "m2"]);
+    expect(hasOfferBillingMark(rows())).toBe(true);
+    expect(parseOfferTextRows(rows())).toEqual([text]);
+    expect(db().rows("material_requirements")[1].actual_quantity).toBe(5);
+  });
+
+  it("überschreibt keine inzwischen geänderte Entscheidung derselben Position", async () => {
+    const first = agreedMaterialChange(material(), 1)!;
+    await saveMaterialChange("job", "m1", first, none);
+    await expect(saveMaterialChange("job", "m1", agreedMaterialChange(material(), 4), none)).rejects.toThrow(MATERIAL_CHANGE_CONFLICT);
+    expect(stored()).toEqual(first);
+    db().rows("material_requirements")[0].actual_quantity = 7;
+    await expect(saveMaterialChange("job", "m1", null, { entry: first, actual: null })).rejects.toThrow(MATERIAL_CHANGE_CONFLICT);
+    expect(stored()).toEqual(first);
+  });
+
+  it("erhält historische Ist-Mengen auch beim Zurücksetzen auf die Offertmenge", async () => {
+    confirmOffer();
+    db().rows("material_requirements")[0].actual_quantity = 1;
+    db().rows("jobs")[0].offer_text_rows = withMaterialChange([], "m1", "agreed", 1);
+    mount(<LiveExecution />);
+    const input = await screen.findByLabelText("Verrechnete Menge WC") as HTMLInputElement;
+    expect(input.value).toBe("1");
+    fireEvent.change(input, { target: { value: "2" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(stored()?.decision).toBe("internal"));
+    expect(db().rows("material_requirements")[0].actual_quantity).toBe(1);
+    expect(billed()).toMatchObject({ offerGross: 1000, unreviewedChanges: 0 });
+  });
+
+  it("lässt eine fehlgeschlagene Prüfung erneut zu", async () => {
+    confirmOffer();
+    db().rows("material_requirements")[0].actual_quantity = 1;
+    mount(<LiveExecution />);
+    const button = await screen.findByRole("button", { name: "Vereinbart" });
+    db().faults.push({ table: "jobs", op: "update" });
+    fireEvent.click(button);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalled());
+    expect(stored()).toBeNull();
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(billed().offerGross).toBe(500));
+    expect(db().rows("material_requirements")[0].actual_quantity).toBe(1);
   });
 });
