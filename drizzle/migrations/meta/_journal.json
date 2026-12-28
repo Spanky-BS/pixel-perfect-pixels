@@ -204,6 +204,13 @@
       "when": 1798480989947,
       "tag": "0028_protect_customer_invoices_applied",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798488265036,
+      "tag": "0029_delete_job_with_draft_invoices",
+      "breakpoints": true
     }
   ]
 }
