@@ -276,6 +276,14 @@ describe("Auftrag 15: Rechnungen sichern", () => {
     expect(credit.number).toMatch(/^GS-/);
     expect(credit.cancels_invoice_id).toBe(original.id);
     expect(credit.pdf_path).toBeTruthy();
+    expect(Number(credit.amount_due)).toBe(-Number(original.amount_due));
+    expect(Number(credit.total)).toBe(-Number(original.total));
+    expect(Number(credit.vat)).toBe(-Number(original.vat));
+    expect(Number(credit.akonto_deducted)).toBe(-Number(original.akonto_deducted));
+    expect(credit.snapshot.qr).toBeNull();
+    expect(credit.invoice_date).toBe(new Date().toLocaleDateString("en-CA"));
+    expect(pdfText()).toMatch(/Stornobetrag/);
+    expect(pdfText()).not.toMatch(/Zu bezahlen|QR-Einzahlungsschein|Zahlbar innert/);
     cleanup();
     await openInvoice();
     expect(screen.getByRole("button", { name: "Schlussrechnung" })).toBeTruthy();
@@ -335,6 +343,81 @@ describe("Auftrag 15: Rechnungen sichern", () => {
   it("16: Originalpfad enthält die Benutzerkennung", () => {
     expect(invoicePdfPath("user-a", "job", "inv", "x")).toBe("user-a/job/inv/x.pdf");
     expect(invoicePdfPath("user-b", "job", "inv", "x")).not.toContain("user-a");
+  });
+
+  it("zeigt vor der Freigabe keine Zahlung und sperrt Akontos nach der Schlussfreigabe", async () => {
+    await openInvoice();
+    fireEvent.click(screen.getByRole("button", { name: "Akontorechnung" }));
+    fireEvent.change(await screen.findByPlaceholderText("z.B. 5000"), { target: { value: "500" } });
+    fireEvent.click(screen.getByRole("button", { name: "Akontorechnung erstellen" }));
+    await waitFor(() => expect(invoices()).toHaveLength(1));
+    await settle();
+    expect(screen.queryByRole("button", { name: "Als bezahlt markieren" })).toBeNull();
+    const unpaid = await supabase.from("customer_invoices").update({ status: "bezahlt" }).eq("id", invoices()[0].id);
+    expect(unpaid.error?.message).toMatch(/Freigabe/);
+    expect(invoices()[0].status).toBe("offen");
+    fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Schlussrechnung erstellen" }));
+    await waitFor(() => expect(invoices().some((i) => i.kind === "schluss")).toBe(true));
+    await settle();
+    const schluss = invoices().find((i) => i.kind === "schluss")!;
+    fireEvent.click(within(invoiceCard(schluss.number)).getByRole("button", { name: "PDF" }));
+    await waitFor(() => expect(invoices().find((i) => i.id === schluss.id)?.released_at).toBeTruthy());
+    await settle();
+    const akonto = invoices().find((i) => i.kind === "akonto")!;
+    expect(within(invoiceCard(akonto.number)).queryByRole("button", { name: "Konditionen" })).toBeNull();
+    const changed = await supabase.from("customer_invoices").update({ terms_text: "nachträglich" }).eq("id", akonto.id);
+    expect(changed.error?.message).toMatch(/Schlussrechnung/);
+    const removed = await supabase.from("customer_invoices").delete().eq("id", akonto.id);
+    expect(removed.error?.message).toMatch(/Schlussrechnung/);
+    expect(invoices().some((i) => i.id === akonto.id)).toBe(true);
+  });
+
+  it("bricht die Freigabe ab, wenn die Rechnung inzwischen geändert wurde", async () => {
+    await createSchluss();
+    const before = structuredClone(invoices()[0]);
+    invoices()[0].invoice_date = "2026-12-20";
+    invoices()[0].terms_text = "neu";
+    fireEvent.click(screen.getByRole("button", { name: "PDF" }));
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalled());
+    expect(invoices()[0].released_at).toBeNull();
+    expect(invoices()[0]).toMatchObject({ invoice_date: "2026-12-20", terms_text: "neu", number: before.number });
+  });
+
+  it("gibt die Rechnung nicht frei, solange die Stammdaten fehlen", async () => {
+    await createSchluss();
+    db().tables.settings = [];
+    cleanup();
+    await openInvoice();
+    expect(screen.getByRole("button", { name: "PDF" })).toBeDisabled();
+    expect(invoices()[0].released_at).toBeNull();
+  });
+
+  it("lässt stornierte Regierechnungen und den Korrekturbeleg samt PDF-Sicherung abrufbar", async () => {
+    db().reset({
+      settings: [{ user_id: "u", company_name: "Firma A", iban: "CH9300762011623852957", vat_rate: 8.1, invoice_payment_days: 30, default_technician: "T" }],
+      jobs: [{ id: "job", title: "Ventil", job_type: "service", status: "Erledigt", report_number: "RR-1", created_at: "2026-12-01T10:00:00Z", street: "Weg 1", zip: "4051", city: "Basel", customers: { company_name: "Muster AG", street: "Weg 1", zip: "4051", city: "Basel", email: "a@example.com" } }],
+      service_labour_entries: [{ id: "s1", job_id: "job", description: "Ventil", hours: 2, hourly_rate: 130 }],
+      service_material_entries: [],
+      service_additional_costs: [],
+      customer_invoices: [
+        { id: "old", user_id: "u", job_id: "job", kind: "schluss", number: "RE-2026-010", status: "storniert", cancelled_at: "2026-12-20T10:00:00Z", cancel_reason: "falsch",
+          invoice_date: "2026-12-10", due_date: "2026-12-20", title: "Ventil", lines: [], net: 260, vat_rate: 8.1, vat: 21.06, total: 281.05, akonto_deducted: 0, amount_due: 281.05,
+          released_at: "2026-12-10T10:00:00Z", pdf_path: "u/job/old/a.pdf", snapshot: { schema: 1, number: "RE-2026-010", kind: "schluss", lines: [], company: { name: "Firma A", logo_url: "" }, recipient: {}, qr: null } },
+        { id: "gs", user_id: "u", job_id: "job", kind: "storno", number: "GS-2026-010", status: "offen", invoice_date: "2026-12-20", due_date: "2026-12-20", title: "Storno RE-2026-010",
+          lines: [], net: -260, vat_rate: 8.1, vat: -21.06, total: -281.05, akonto_deducted: 0, amount_due: -281.05, cancels_invoice_id: "old", cancel_reason: "falsch",
+          released_at: "2026-12-20T10:00:00Z", pdf_path: null, snapshot: { schema: 1, number: "GS-2026-010", kind: "storno", lines: [], company: { name: "Firma A", logo_url: "" }, recipient: {}, qr: null, cancels_number: "RE-2026-010", amount_due: -281.05, net: -260, vat: -21.06, total: -281.05, vat_rate: 8.1, invoice_date: "2026-12-20", due_date: "2026-12-20", title: "Storno RE-2026-010", billing_address: "", akonto_deducted: 0, rounding: 0 } },
+      ],
+    });
+    db().files["invoice-pdfs:u/job/old/a.pdf"] = new Blob(["pdf"], { type: "application/pdf" });
+    mount(<ServiceBilling job={job()} />);
+    expect(await screen.findByText("RE-2026-010")).toBeTruthy();
+    expect(screen.getByText("GS-2026-010")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /QR-Rechnung erstellen/ })).toBeTruthy();
+    fireEvent.click(within(invoiceCard("GS-2026-010")).getByRole("button", { name: "PDF" }));
+    await waitFor(() => expect(invoices().find((i) => i.id === "gs")?.pdf_path).toBeTruthy());
+    fireEvent.click(within(invoiceCard("RE-2026-010")).getByRole("button", { name: "PDF" }));
+    await waitFor(() => expect(h.download).toHaveBeenCalled());
   });
 
   it("lässt eine noch nicht freigegebene Rechnung neu berechnen und löschen", async () => {

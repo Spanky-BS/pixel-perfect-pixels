@@ -9,18 +9,57 @@ function invoiceLocked(row: Row) {
   return row.released_at === undefined && !!row.number && row.number !== "ENTWURF";
 }
 
-function protectInvoiceUpdate(row: Row, patch: Row) {
+function akontoLocked(db: { rows(table: string): Row[] }, row: Row) {
+  return row.kind === "akonto" && db.rows("customer_invoices").some((inv) => inv.job_id === row.job_id && inv.kind === "schluss" && invoiceLocked(inv) && inv.status !== "storniert");
+}
+
+function invoicePdfReady(db: { files: Record<string, Blob> }, row: Row, path: string) {
+  const prefix = `u/${row.job_id}/${row.id}/`;
+  return !!path && path.startsWith(prefix) && path.endsWith(".pdf") && !path.slice(prefix.length, -4).includes("/") && !!db.files[`invoice-pdfs:${path}`];
+}
+
+function sameStand(row: Row, snapshot: Row) {
+  return snapshot?.number === row.number && snapshot?.kind === row.kind
+    && snapshot?.invoice_date === row.invoice_date && snapshot?.due_date === row.due_date
+    && String(snapshot?.title ?? "") === String(row.title ?? "")
+    && Number(snapshot?.net) === Number(row.net) && Number(snapshot?.vat_rate) === Number(row.vat_rate)
+    && Number(snapshot?.vat) === Number(row.vat) && Number(snapshot?.total) === Number(row.total)
+    && Number(snapshot?.akonto_deducted) === Number(row.akonto_deducted) && Number(snapshot?.amount_due) === Number(row.amount_due)
+    && (!String(row.billing_address ?? "") || String(snapshot?.billing_address ?? "") === String(row.billing_address ?? ""))
+    && String(snapshot?.terms_text ?? "") === String(row.terms_text ?? "")
+    && JSON.stringify(snapshot?.lines ?? null) === JSON.stringify(row.lines ?? null)
+    && JSON.stringify(snapshot?.rubric_texts ?? {}) === JSON.stringify(row.rubric_texts ?? {});
+}
+
+function negateLines(lines: unknown) {
+  return Array.isArray(lines) ? lines.map((line) => line && typeof line === "object" ? { ...line, price: -Number((line as Row).price ?? 0), amount: -Number((line as Row).amount ?? 0) } : line) : [];
+}
+
+function protectInvoiceInsert(row: Row) {
+  if (row.kind === "storno" || row.released_at || row.snapshot || row.pdf_path || row.cancels_invoice_id || row.status === "storniert" || row.status === "bezahlt") {
+    return "Neue Rechnungen werden unfreigegeben und offen angelegt";
+  }
+  return null;
+}
+
+function protectInvoiceUpdate(db: { rows(table: string): Row[] }, row: Row, patch: Row) {
   if (invoiceLocked(row)) {
     if (INVOICE_CONTENT.some((key) => key in patch && JSON.stringify(patch[key]) !== JSON.stringify(row[key]))) {
       return "Freigegebene Rechnungen können nicht verändert werden";
     }
-    if ("pdf_path" in patch && row.pdf_path && patch.pdf_path !== row.pdf_path) return "Das Original-PDF kann nicht überschrieben oder gelöscht werden";
-    if (patch.status && patch.status !== row.status && !["offen", "bezahlt", "storniert"].includes(patch.status)) return "Ungültiger Statuswechsel der Rechnung";
+    if ("pdf_path" in patch && patch.pdf_path !== row.pdf_path) return "Das Original-PDF kann nicht überschrieben oder gelöscht werden";
+    if (patch.status === "storniert") return "Stornierung nur zusammen mit dem Korrekturbeleg";
+    if (patch.status && patch.status !== row.status && !["offen", "bezahlt"].includes(patch.status)) return "Ungültiger Statuswechsel der Rechnung";
     if (row.status === "storniert" && patch.status && patch.status !== "storniert") return "Ungültiger Statuswechsel der Rechnung";
     return null;
   }
   if (patch.released_at || patch.snapshot || patch.pdf_path) return "Die Freigabe erfolgt nur über die vorgesehene Funktion";
+  if (patch.status === "storniert" || patch.cancelled_at || patch.cancel_reason) return "Eine nicht freigegebene Rechnung wird nicht storniert";
+  if (patch.status === "bezahlt" || (patch.paid_at && !row.paid_at)) return "Zahlung erst nach Freigabe der Rechnung";
   if (patch.number && patch.number !== row.number) return "Rechnungsnummer und Zuordnung können nicht verändert werden";
+  if (akontoLocked(db, row) && INVOICE_CONTENT.some((key) => key !== "snapshot" && key !== "released_at" && key in patch && JSON.stringify(patch[key]) !== JSON.stringify(row[key]))) {
+    return "In der Schlussrechnung berücksichtigte Akontorechnungen können nicht verändert oder gelöscht werden";
+  }
   return null;
 }
 
@@ -85,15 +124,19 @@ export function createBatchDb() {
           return { data: null, error: { code: "23505", message: "duplicate key" }, count: null };
         }
         hit = list.map((r: Row) => ({
-          id: db.nextId(table), created_at: db.stamp(),
-          ...(table === "customer_invoices" ? { released_at: null, snapshot: null, pdf_path: null, cancelled_at: null, cancel_reason: null, cancels_invoice_id: null } : {}),
+          id: r.id ?? db.nextId(table), created_at: db.stamp(),
+          ...(table === "customer_invoices" ? { user_id: "u", released_at: null, snapshot: null, pdf_path: null, cancelled_at: null, cancel_reason: null, cancels_invoice_id: null, status: "offen", akonto_deducted: 0, rubric_texts: {}, terms_text: null } : {}),
           ...structuredClone(r),
         }));
+        if (table === "customer_invoices") {
+          const blocked = hit.map((r: Row) => protectInvoiceInsert(r)).find(Boolean);
+          if (blocked) return { data: null, error: { message: blocked }, count: null };
+        }
         db.rows(table).push(...hit);
       } else if (op === "update") {
         for (const r of hit) {
           if (table === "customer_invoices") {
-            const blocked = protectInvoiceUpdate(r, payload);
+            const blocked = protectInvoiceUpdate(db, r, payload);
             if (blocked) return { data: null, error: { message: blocked }, count: null };
           }
           Object.assign(r, structuredClone(payload));
@@ -103,6 +146,9 @@ export function createBatchDb() {
       } else if (op === "delete") {
         if (table === "customer_invoices" && hit.some((r) => invoiceLocked(r))) {
           return { data: null, error: { message: "Freigegebene Rechnungen können nicht gelöscht werden" }, count: null };
+        }
+        if (table === "customer_invoices" && hit.some((r) => akontoLocked(db, r))) {
+          return { data: null, error: { message: "In der Schlussrechnung berücksichtigte Akontorechnungen können nicht verändert oder gelöscht werden" }, count: null };
         }
         if (table === "jobs") {
           const ids = hit.map((r) => r.id);
@@ -219,23 +265,20 @@ export function createBatchDb() {
         const inv = db.rows("customer_invoices").find((r) => r.id === args.p_invoice_id);
         if (!inv) throw new Error("Rechnung nicht gefunden");
         if (inv.released_at) return structuredClone(inv);
-        if (!args.p_snapshot || args.p_snapshot.number !== inv.number || !args.p_pdf_path) throw new Error("Rechnungsstand unvollständig");
-        update("customer_invoices", inv.id, {
-          snapshot: args.p_snapshot, pdf_path: args.p_pdf_path, released_at: db.stamp(),
-          title: args.p_snapshot.title ?? inv.title, invoice_date: args.p_snapshot.invoice_date ?? inv.invoice_date,
-          due_date: args.p_snapshot.due_date ?? inv.due_date, billing_address: args.p_snapshot.billing_address ?? inv.billing_address,
-          terms_text: args.p_snapshot.terms_text ?? null, lines: args.p_snapshot.lines ?? inv.lines,
-          rubric_texts: args.p_snapshot.rubric_texts ?? inv.rubric_texts, net: args.p_snapshot.net ?? inv.net,
-          vat_rate: args.p_snapshot.vat_rate ?? inv.vat_rate, vat: args.p_snapshot.vat ?? inv.vat, total: args.p_snapshot.total ?? inv.total,
-          akonto_deducted: args.p_snapshot.akonto_deducted ?? inv.akonto_deducted, amount_due: args.p_snapshot.amount_due ?? inv.amount_due,
-        });
+        if (!args.p_snapshot || !sameStand(inv, args.p_snapshot)) throw new Error("Rechnung wurde inzwischen geändert");
+        if (inv.kind === "schluss") {
+          const sum = db.rows("customer_invoices").filter((r) => r.job_id === inv.job_id && r.kind === "akonto" && r.status !== "storniert").reduce((total, r) => total + Number(r.total), 0);
+          if (Math.abs(sum - Number(inv.akonto_deducted)) >= 0.01) throw new Error("Die Akontorechnungen haben sich geändert");
+        }
+        if (!invoicePdfReady(db, inv, args.p_pdf_path)) throw new Error("Original-PDF fehlt oder ist der Rechnung nicht zugeordnet");
+        update("customer_invoices", inv.id, { snapshot: args.p_snapshot, pdf_path: args.p_pdf_path, released_at: db.stamp() });
         return structuredClone(db.rows("customer_invoices").find((r) => r.id === inv.id));
       },
       complete_invoice_pdf: () => {
         const inv = db.rows("customer_invoices").find((r) => r.id === args.p_invoice_id);
         if (!inv) throw new Error("Rechnung nicht gefunden");
         if (inv.pdf_path) return structuredClone(inv);
-        if (!inv.released_at || !args.p_pdf_path) throw new Error("Original-PDF fehlt");
+        if (!inv.released_at || !invoicePdfReady(db, inv, args.p_pdf_path)) throw new Error("Original-PDF fehlt oder ist der Rechnung nicht zugeordnet");
         update("customer_invoices", inv.id, { pdf_path: args.p_pdf_path });
         return structuredClone(db.rows("customer_invoices").find((r) => r.id === inv.id));
       },
@@ -251,12 +294,23 @@ export function createBatchDb() {
         if (inv.kind === "akonto" && db.rows("customer_invoices").some((r) => r.job_id === inv.job_id && r.kind === "schluss" && r.released_at && r.status !== "storniert")) {
           throw new Error("Akonto zuerst über die Schlussrechnung klären");
         }
+        const issued = new Date().toLocaleDateString("en-CA");
+        const lines = negateLines(inv.lines);
+        const base = inv.snapshot && typeof inv.snapshot === "object" ? inv.snapshot : (args.p_snapshot ?? {});
+        const snapshot = {
+          ...base, schema: 1, number: args.p_credit_number, kind: "storno", job_id: inv.job_id,
+          invoice_date: issued, due_date: issued, title: `Storno ${inv.number}`, lines,
+          net: -Number(inv.net), vat_rate: Number(inv.vat_rate), vat: -Number(inv.vat),
+          rounding: -Number(base.rounding ?? (Number(inv.total) - Number(inv.net) - Number(inv.vat))),
+          total: -Number(inv.total), akonto_deducted: -Number(inv.akonto_deducted), amount_due: -Number(inv.amount_due),
+          qr: null, cancels_number: inv.number, cancel_reason: reason,
+        };
         const credit = insert("customer_invoices", {
-          job_id: inv.job_id, kind: "storno", number: args.p_credit_number, invoice_date: args.p_snapshot.invoice_date, due_date: args.p_snapshot.due_date,
-          title: args.p_snapshot.title, lines: args.p_snapshot.lines, net: args.p_snapshot.net, vat_rate: args.p_snapshot.vat_rate, vat: args.p_snapshot.vat,
-          total: args.p_snapshot.total, akonto_deducted: 0, amount_due: args.p_snapshot.amount_due, status: "offen",
-          billing_address: args.p_snapshot.billing_address, terms_text: args.p_snapshot.terms_text, rubric_texts: args.p_snapshot.rubric_texts ?? {},
-          snapshot: args.p_snapshot, released_at: db.stamp(), cancels_invoice_id: inv.id, cancel_reason: reason,
+          user_id: "u", job_id: inv.job_id, kind: "storno", number: args.p_credit_number, invoice_date: issued, due_date: issued,
+          title: `Storno ${inv.number}`, lines, net: -Number(inv.net), vat_rate: inv.vat_rate, vat: -Number(inv.vat),
+          total: -Number(inv.total), akonto_deducted: -Number(inv.akonto_deducted), amount_due: -Number(inv.amount_due), status: "offen",
+          billing_address: inv.billing_address, terms_text: inv.terms_text, rubric_texts: inv.rubric_texts ?? {},
+          snapshot, released_at: db.stamp(), cancels_invoice_id: inv.id, cancel_reason: reason, pdf_path: null,
         });
         update("customer_invoices", inv.id, { status: "storniert", cancelled_at: db.stamp(), cancel_reason: reason });
         return structuredClone(credit);

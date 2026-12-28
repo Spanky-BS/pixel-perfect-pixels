@@ -108,8 +108,54 @@ export function invoiceReleased(inv: Pick<InvoiceRecord, "number" | "released_at
   return false;
 }
 
-export function invoiceEditable(inv: Pick<InvoiceRecord, "number" | "released_at" | "status" | "kind">) {
-  return inv.number !== "ENTWURF" && !invoiceReleased(inv) && inv.status !== "storniert" && inv.kind !== "storno";
+export function akontoLockedBySchluss(
+  inv: Pick<InvoiceRecord, "kind">,
+  invoices: Array<Pick<InvoiceRecord, "kind" | "status" | "released_at" | "number">> | null | undefined,
+) {
+  return inv.kind === "akonto" && (invoices ?? []).some((row) => row.kind === "schluss" && invoiceReleased(row) && row.status !== "storniert");
+}
+
+export function invoiceEditable(
+  inv: Pick<InvoiceRecord, "number" | "released_at" | "status" | "kind">,
+  invoices?: Array<Pick<InvoiceRecord, "kind" | "status" | "released_at" | "number">> | null,
+) {
+  return inv.number !== "ENTWURF" && !invoiceReleased(inv) && inv.status !== "storniert" && inv.kind !== "storno" && !akontoLockedBySchluss(inv, invoices);
+}
+
+const STAND_KEYS = ["number", "kind", "invoice_date", "due_date", "title", "net", "vat_rate", "vat", "total", "akonto_deducted", "amount_due"] as const;
+
+function standText(value: unknown) {
+  return value == null ? "" : String(value);
+}
+
+function standJson(value: unknown) {
+  return JSON.stringify(value ?? null);
+}
+
+/** True when the stored invoice stand no longer matches the stand the user is releasing. */
+export function invoiceStandChanged(current: InvoiceRecord, seen: InvoiceRecord) {
+  if (STAND_KEYS.some((key) => standText(current[key]) !== standText(seen[key]))) return true;
+  if (standText(current.billing_address) !== standText(seen.billing_address) || standText(current.terms_text) !== standText(seen.terms_text)) return true;
+  return standJson(current.lines) !== standJson(seen.lines) || standJson(current.rubric_texts ?? {}) !== standJson(seen.rubric_texts ?? {});
+}
+
+export function invoiceSnapshotMatches(inv: InvoiceRecord, snapshot: Pick<InvoiceSnapshot, "number" | "kind" | "invoice_date" | "due_date" | "title" | "lines" | "net" | "vat_rate" | "vat" | "total" | "akonto_deducted" | "amount_due" | "billing_address" | "terms_text" | "rubric_texts">) {
+  return snapshot.number === inv.number && snapshot.kind === inv.kind
+    && snapshot.invoice_date === inv.invoice_date && snapshot.due_date === inv.due_date
+    && standText(snapshot.title) === standText(inv.title)
+    && Number(snapshot.net) === Number(inv.net) && Number(snapshot.vat_rate) === Number(inv.vat_rate)
+    && Number(snapshot.vat) === Number(inv.vat) && Number(snapshot.total) === Number(inv.total)
+    && Number(snapshot.akonto_deducted) === Number(inv.akonto_deducted) && Number(snapshot.amount_due) === Number(inv.amount_due)
+    && (!standText(inv.billing_address) || standText(snapshot.billing_address) === standText(inv.billing_address))
+    && standText(snapshot.terms_text) === standText(inv.terms_text)
+    && standJson(snapshot.lines) === standJson(inv.lines)
+    && standJson(snapshot.rubric_texts ?? {}) === standJson(inv.rubric_texts ?? {});
+}
+
+export function akontoBasisChanged(inv: Pick<InvoiceRecord, "kind" | "akonto_deducted">, invoices: Array<Pick<InvoiceRecord, "kind" | "status" | "total">>) {
+  if (inv.kind !== "schluss") return false;
+  const sum = invoices.filter((row) => row.kind === "akonto" && row.status !== "storniert").reduce((total, row) => total + Number(row.total), 0);
+  return Math.abs(sum - Number(inv.akonto_deducted)) >= 0.01;
 }
 
 export function invoiceHasOriginal(inv: Pick<InvoiceRecord, "pdf_path">) {
@@ -126,6 +172,9 @@ export function releasedJobInvoices(invoices: Array<Pick<InvoiceRecord, "release
 
 export const JOB_DELETE_BLOCKED = "Dieser Auftrag hat eine freigegebene Rechnung und kann deshalb nicht gelöscht werden.";
 export const INVOICE_RELEASE_FAILED = "Rechnung konnte nicht freigegeben werden. Bitte erneut versuchen.";
+export const INVOICE_RELEASE_CONFLICT = "Die Rechnung wurde inzwischen geändert. Bitte den aktuellen Stand prüfen.";
+export const INVOICE_AKONTO_CHANGED = "Die Akontorechnungen haben sich geändert. Bitte die Schlussrechnung neu berechnen.";
+export const INVOICE_MASTER_INCOMPLETE = "Abrechnungsdaten konnten nicht vollständig geladen werden. Bitte erneut versuchen.";
 export const INVOICE_ORIGINAL_MISSING = "Für diese ältere Rechnung ist kein gesichertes Original-PDF vorhanden.";
 export const INVOICE_INCOMPLETE = "Die Rechnung ist noch nicht vollständig gesichert. Bitte die Sicherung erneut versuchen.";
 export const STORNO_AKONTO_BLOCKED = "Diese Akontorechnung ist bereits in einer Schlussrechnung berücksichtigt. Bitte zuerst die Schlussrechnung stornieren.";
@@ -176,6 +225,7 @@ export function buildInvoiceSnapshot(input: {
     debtor: customer ? { name: customerName(customer as Customer), street: customer.street, zip: customer.zip, city: customer.city } : null,
   }) : null;
   const kind = (invoice.kind === "storno" || invoice.kind === "akonto" ? invoice.kind : "schluss") as InvoiceKind;
+  const payable = kind !== "storno" && Number(invoice.amount_due) > 0;
   return {
     schema: 1,
     number: invoice.number,
@@ -221,7 +271,7 @@ export function buildInvoiceSnapshot(input: {
     offer_version: input.offer?.version ?? null,
     quotation_id: input.offer?.id ?? null,
     report_number: job.report_number ?? null,
-    qr: qr ? {
+    qr: payable && qr ? {
       iban: qr.creditor.account,
       amount: Number(qr.amount ?? invoice.amount_due),
       creditor_name: qr.creditor.name,
@@ -273,6 +323,29 @@ export function invoiceView(inv: InvoiceRecord, fallback?: Partial<InvoiceSnapsh
     qr: null,
     cancels_number: fallback?.cancels_number ?? null,
     cancel_reason: inv.cancel_reason ?? null,
+  };
+}
+
+/** Korrekturbeleg hebt die ursprüngliche Forderung auf und fordert keine neue Zahlung. */
+export function buildStornoSnapshot(original: InvoiceSnapshot, creditNumber: string, reason: string, issuedOn: string): InvoiceSnapshot {
+  const flip = (n: number) => round2(-Number(n));
+  return {
+    ...original,
+    number: creditNumber,
+    kind: "storno",
+    invoice_date: issuedOn,
+    due_date: issuedOn,
+    title: `Storno ${original.number}`,
+    lines: original.lines.map((line) => ({ ...line, price: flip(line.price), amount: flip(line.amount) })),
+    net: flip(original.net),
+    vat: flip(original.vat),
+    rounding: flip(original.rounding),
+    total: flip(original.total),
+    akonto_deducted: flip(original.akonto_deducted),
+    amount_due: flip(original.amount_due),
+    qr: null,
+    cancels_number: original.number,
+    cancel_reason: reason,
   };
 }
 

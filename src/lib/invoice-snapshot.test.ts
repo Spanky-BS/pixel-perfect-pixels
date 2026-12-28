@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildInvoiceSnapshot, historicalOriginalMissing, invoiceEditable, invoiceReleased, nextCreditNumber, releasedJobInvoices } from "./invoice-snapshot";
+import { round2 } from "./money";
+import { buildInvoiceSnapshot, buildStornoSnapshot, historicalOriginalMissing, invoiceEditable, invoiceReleased, nextCreditNumber, releasedJobInvoices } from "./invoice-snapshot";
 
 const invoice = {
   id: "inv", job_id: "job", kind: "schluss", number: "RE-2026-001", invoice_date: "2026-12-01", due_date: "2026-12-31",
@@ -41,5 +42,20 @@ describe("invoice snapshot", () => {
 
   it("vergibt eigene Stornonummern", () => {
     expect(nextCreditNumber(["RE-2026-001", "GS-2026-001"], 2026)).toBe("GS-2026-002");
+  });
+
+  it("hebt beim Storno Beträge, MWST und Akonto auf und lässt den QR-Zahlteil weg", () => {
+    const original = buildInvoiceSnapshot({
+      invoice: { ...invoice, akonto_deducted: 50, amount_due: 166.2, total: 216.2 },
+      job: { id: "job", title: "Bad", job_type: "project", customers: { company_name: "Muster AG", street: "Weg 1", zip: "4051", city: "Basel" } },
+      settings: { company_name: "Firma A", iban: "CH9300762011623852957" },
+    });
+    const credit = buildStornoSnapshot(original, "GS-2026-001", "Betrag falsch", "2026-12-28");
+    expect(credit).toMatchObject({
+      kind: "storno", number: "GS-2026-001", invoice_date: "2026-12-28", due_date: "2026-12-28",
+      net: -200, vat: -16.2, total: -216.2, akonto_deducted: -50, amount_due: -166.2, qr: null, cancels_number: "RE-2026-001",
+    });
+    expect(credit.lines[0]).toMatchObject({ amount: -200, price: -100 });
+    expect(round2(credit.total - credit.akonto_deducted)).toBe(credit.amount_due);
   });
 });

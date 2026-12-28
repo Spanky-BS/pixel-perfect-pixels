@@ -2,9 +2,15 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { requireUserId } from "@/lib/app";
 import {
-  INVOICE_PDF_BUCKET, INVOICE_RELEASE_FAILED, JOB_DELETE_BLOCKED, invoicePdfPath, parseInvoiceSnapshot,
-  releasedJobInvoices, snapshotJson, type InvoiceRecord, type InvoiceSnapshot,
+  INVOICE_AKONTO_CHANGED, INVOICE_PDF_BUCKET, INVOICE_RELEASE_CONFLICT, INVOICE_RELEASE_FAILED, JOB_DELETE_BLOCKED,
+  invoicePdfPath, parseInvoiceSnapshot, releasedJobInvoices, snapshotJson, type InvoiceRecord, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
+
+function releaseError(message: string) {
+  if (/inzwischen geändert/.test(message)) return INVOICE_RELEASE_CONFLICT;
+  if (/Akontorechnungen haben sich geändert/.test(message)) return INVOICE_AKONTO_CHANGED;
+  return message || INVOICE_RELEASE_FAILED;
+}
 
 export async function uploadInvoicePdf(jobId: string, invoiceId: string, file: File) {
   const uid = await requireUserId();
@@ -32,18 +38,18 @@ export async function releaseCustomerInvoice(invoice: InvoiceRecord, snapshot: I
   let path = "";
   try {
     path = await uploadInvoicePdf(invoice.job_id, invoice.id, file);
-    const { data, error } = await supabase.rpc("release_customer_invoice", {
-      p_invoice_id: invoice.id,
-      p_snapshot: snapshotJson(snapshot),
-      p_pdf_path: path,
-    });
-    if (!error && data) return data as InvoiceRecord;
   } catch {
-    // Die Antwort kann nach erfolgreicher Freigabe verloren gegangen sein.
+    throw new Error(INVOICE_RELEASE_FAILED);
   }
+  const { data, error } = await supabase.rpc("release_customer_invoice", {
+    p_invoice_id: invoice.id,
+    p_snapshot: snapshotJson(snapshot),
+    p_pdf_path: path,
+  });
+  if (!error && data) return data as InvoiceRecord;
   const landed = await readInvoice(invoice.id);
   if (landed.released_at && landed.pdf_path) return landed;
-  throw new Error(INVOICE_RELEASE_FAILED);
+  throw new Error(releaseError(error?.message || ""));
 }
 
 export async function completeInvoicePdf(invoice: InvoiceRecord, file: File): Promise<InvoiceRecord> {
