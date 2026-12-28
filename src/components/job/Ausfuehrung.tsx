@@ -346,7 +346,7 @@ export function AusfuehrungWorkspace({
             {offerMaterials.map((m) => (
               <li key={m.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
                 <span className="min-w-0 flex-1 text-sm">{m.description || "–"}<span className="block text-xs text-muted-foreground">Offerte {Number(m.quantity)} {m.unit}{stateOf(m) === "agreed" ? ` · vereinbart ${Number(shownQty(m))} ${m.unit}` : stateOf(m) === "internal" ? ` · intern ${Number(m.actual_quantity)} ${m.unit}` : stateOf(m) === "unreviewed" ? ` · erfasst ${Number(m.actual_quantity)} ${m.unit}` : ""}</span></span>
-                {offerConfirmed && stateOf(m) !== "unreviewed" && (!confirmedRows || materials.data?.some((x) => x.id === m.id)) && qtyEditor(m)}
+                {offerConfirmed && !!materials.data && stateOf(m) !== "unreviewed" && qtyEditor(m)}
                 {active && invoiced && stateOf(m) === "unreviewed" && (
                   <div className="grid w-full grid-cols-2 gap-2">
                     <Button variant="outline" className="h-10" disabled={reviewing != null} onClick={() => void review(m, "internal")}>Nur intern</Button>

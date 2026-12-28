@@ -43,7 +43,8 @@ import { AusfuehrungWorkspace } from "./Ausfuehrung";
 import { RechnungWorkspace } from "./Rechnung";
 import { invoiceLinesFromActuals, invoiceTotals, sumLines } from "@/lib/customer-invoice";
 import { OFFER_BILLING_TEXT } from "@/lib/offer-editor";
-import { withMaterialChange } from "@/lib/material-change";
+import { agreedMaterialChange, storedMaterialChange, withMaterialChange } from "@/lib/material-change";
+import { saveMaterialChange } from "@/lib/queries";
 import { buildOfferSnapshot, confirmedOffer, confirmedPositions, offerVersions } from "@/lib/offer-snapshot";
 import { OFFER_RELEASE_CONFLICT, OFFER_RELEASE_FAILED, releaseOffer } from "@/lib/offer-release";
 import { supabase } from "@/integrations/supabase/client";
@@ -344,5 +345,137 @@ describe("Auftrag 14: Offertversionen", () => {
     await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(OFFER_RELEASE_CONFLICT));
     expect(onConfirmed).not.toHaveBeenCalled();
     expect(quotes()).toHaveLength(0);
+  });
+
+  it("A: eine bestätigte Vorversion verrechnet vereinbarte Mengen auch ohne Entwurfsposition", async () => {
+    await openOffer();
+    await send();
+    cleanup();
+    db().tables.material_requirements = [];
+    const v1 = versions()[0]!;
+    await releaseOffer({ jobId: "job", action: "confirm", expectedVersion: 1, quotationId: v1.id });
+    job().status = "Ausführung";
+    mount(<Live view="execution" />);
+    const input = await screen.findByLabelText("Verrechnete Menge Wand-WC") as HTMLInputElement;
+    expect(input.value).toBe("2");
+    fireEvent.change(input, { target: { value: "3" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(storedMaterialChange(job().offer_text_rows, "m1")).toMatchObject({ decision: "agreed", billed: 3 }));
+    expect(db().rows("material_requirements")).toHaveLength(0);
+    const billedNow = bill(confirmedOffer(quotes())!.snapshot);
+    expect(billedNow.lines.find((l) => l.kind === "material")).toMatchObject({ description: "Wand-WC", qty: 3, price: 500, amount: 1500 });
+  });
+
+  it("A: eine fehlende Position ausserhalb der bestätigten Offerte wird nicht gespeichert", async () => {
+    await confirmDirect();
+    await expect(saveMaterialChange("job", "gone", agreedMaterialChange({ id: "gone", quantity: 1, actual_quantity: null }, 2), { entry: null, actual: null }))
+      .rejects.toThrow(/nicht gespeichert/);
+    expect(storedMaterialChange(job().offer_text_rows, "gone")).toBeNull();
+    expect(db().rows("material_requirements").some((m) => m.id === "gone")).toBe(false);
+  });
+
+  it("B: PDF, Versionsnummer und gespeicherter Snapshot stimmen überein", async () => {
+    const first = await openOffer();
+    expect(first.pdf()).toContain("OF-2026-JOB · Version 1");
+    await send();
+    await send();
+    expect(versions()).toHaveLength(1);
+    expect(versions()[0]!.snapshot.version).toBe(1);
+    expect(first.pdf()).toContain("Version 1");
+    cleanup();
+    mat().quantity = 3;
+    const second = await openOffer();
+    await send();
+    expect(versions()[0]).toMatchObject({ version: 2 });
+    expect(versions()[0]!.snapshot.version).toBe(2);
+    expect(second.pdf()).toContain("OF-2026-JOB · Version 2");
+    fireEvent.click(screen.getByRole("button", { name: /Version 1/ }));
+    await settle();
+    fireEvent.click(screen.getAllByRole("button", { name: "Vorschau" })[0]!);
+    await waitFor(() => expect(h.pdf.mock.calls.at(-1)![0].textContent).toContain("OF-2026-JOB · Version 1"));
+  });
+
+  it("B: verlorene Antworten und parallele Freigaben behalten dieselbe Versionsnummer", async () => {
+    const s = draft();
+    db().faults.push({ table: "quotations", op: "insert", lostResponse: true });
+    const stored = await releaseOffer({ jobId: "job", action: "send", expectedVersion: 0, snapshot: s });
+    expect(stored.version).toBe(1);
+    expect(stored.snapshot).toMatchObject({ version: 1, number: s.number });
+    await Promise.all([1, 2].map(() => releaseOffer({ jobId: "job", action: "send", expectedVersion: 0, snapshot: { ...s, issued_at: "2027-01-01T00:00:00Z" } })));
+    expect(quotes()).toHaveLength(1);
+    job().status = "Offerte";
+    const view = await openOffer();
+    expect(view.pdf()).toContain("OF-2026-JOB · Version 1");
+    expect(versions()[0]!.snapshot.version).toBe(1);
+  });
+
+  it("C: eine Alt-Offerte ohne Snapshot erzeugt keine Schlussrechnung aus aktuellen Preisen", async () => {
+    job().status = "Ausführung";
+    db().tables.quotations = [{ id: "old", job_id: "job", status: "Bestätigt", total: 1900, created_at: "2026-10-01T10:00:00Z" }];
+    const old = structuredClone(quotes()[0]);
+    mat().products.purchase_price = 900;
+    await openInvoice();
+    expect(screen.getByText(/Damals bestätigt wurden/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
+    expect(h.toast.error).toHaveBeenCalledWith(expect.stringContaining("prüfen und sichern"));
+    expect(screen.queryByRole("button", { name: "Schlussrechnung erstellen" })).toBeNull();
+    expect(db().rows("customer_invoices")).toHaveLength(0);
+    expect(quotes()[0]).toEqual(old);
+    cleanup();
+    await openOffer();
+    expect(screen.getByText(/Damals bestätigt wurden/)).toBeTruthy();
+    expect(screen.getByText(/weicht davon ab/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Angezeigten Stand sichern" }));
+    await waitFor(() => expect(confirmedOffer(quotes())?.snapshot.origin).toBe("legacy"));
+    expect(quotes()[0]).toEqual(old);
+    cleanup();
+    await openInvoice();
+    fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Schlussrechnung erstellen" }));
+    await waitFor(() => expect(db().rows("customer_invoices")).toHaveLength(1));
+  });
+
+  it("C: eine bereits ausgestellte Schlussrechnung bleibt bei einer Alt-Offerte unverändert", async () => {
+    job().status = "Rechnung";
+    db().tables.quotations = [{ id: "old", job_id: "job", status: "Bestätigt", total: 1900, created_at: "2026-10-01T10:00:00Z" }];
+    const issued = { id: "inv", job_id: "job", kind: "schluss", number: "RE-2026-001", status: "offen", title: "Bad", lines: [], net: 1900, vat_rate: 8.1, vat: 153.9, total: 2053.9, amount_due: 2053.9, akonto_deducted: 0, invoice_date: "2026-11-01", due_date: "2026-12-01", created_at: "2026-11-01T10:00:00Z" };
+    db().tables.customer_invoices = [issued];
+    await openInvoice();
+    expect(screen.getByRole("button", { name: "Konditionen" })).toBeTruthy();
+    expect(db().rows("customer_invoices")[0]).toMatchObject({ id: "inv", total: 2053.9, net: 1900 });
+    expect(db().writes).toEqual([]);
+  });
+
+  it("D: ein Ladefehler der Akontos verhindert eine unvollständige Schlussrechnung", async () => {
+    await confirmDirect();
+    db().tables.customer_invoices = [{ id: "a1", job_id: "job", kind: "akonto", number: "RE-2026-001", status: "offen", total: 500, amount_due: 500, created_at: "2026-12-10T10:00:00Z", lines: [], net: 462, vat_rate: 8.1, vat: 38, akonto_deducted: 0, invoice_date: "2026-12-10", due_date: "2026-12-24" }];
+    db().faults.push({ table: "customer_invoices", op: "select" });
+    mount(<Live view="invoice" />);
+    await waitFor(() => expect(screen.getByText(/nicht vollständig geladen/)).toBeTruthy());
+    const button = screen.getByRole("button", { name: "Schlussrechnung" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(db().rows("customer_invoices").filter((i) => i.kind === "schluss")).toHaveLength(0);
+  });
+
+  it("D: ein Ladefehler zwischen Vorschau und Speichern erstellt keine Schlussrechnung", async () => {
+    await confirmDirect();
+    db().tables.customer_invoices = [{ id: "a1", job_id: "job", kind: "akonto", number: "RE-2026-001", status: "offen", total: 500, amount_due: 500, created_at: "2026-12-10T10:00:00Z", lines: [], net: 462, vat_rate: 8.1, vat: 38, akonto_deducted: 0, invoice_date: "2026-12-10", due_date: "2026-12-24" }];
+    await openInvoice();
+    fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
+    const create = await screen.findByRole("button", { name: "Schlussrechnung erstellen" });
+    db().faults.push({ table: "labour_time_entries", op: "select" });
+    fireEvent.click(create);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(expect.stringContaining("nicht vollständig geladen")));
+    expect(db().rows("customer_invoices").filter((i) => i.kind === "schluss")).toHaveLength(0);
+  });
+
+  it("D: eine neue Offerte mit Snapshot braucht keine zusätzliche Sicherung", async () => {
+    await confirmDirect();
+    await openInvoice();
+    fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Schlussrechnung erstellen" }));
+    await waitFor(() => expect(db().rows("customer_invoices")).toHaveLength(1));
+    expect(db().rows("customer_invoices")[0]).toMatchObject({ kind: "schluss", akonto_deducted: 0 });
   });
 });

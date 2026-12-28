@@ -36,6 +36,26 @@ import type { Database } from "@/integrations/supabase/types";
 type Invoice = Database["public"]["Tables"]["customer_invoices"]["Row"];
 type JobWithCustomer = Job & { customers?: Partial<Customer> | null };
 
+export const BILLING_LOAD_FAILED = "Abrechnungsdaten konnten nicht vollständig geladen werden. Bitte erneut versuchen.";
+export const LEGACY_OFFER_UNSECURED = "Diese ältere Offerte hat noch keinen festen Stand. Bitte zuerst im Schritt «Offerte» den angezeigten Stand prüfen und sichern.";
+
+async function readBilling(jobId: string) {
+  const [job, quotations, labour, materials, times, invoices, settings] = await Promise.all([
+    supabase.from("jobs").select("*").eq("id", jobId).maybeSingle(),
+    supabase.from("quotations").select("*").eq("job_id", jobId),
+    supabase.from("labour_items").select("*").eq("job_id", jobId),
+    supabase.from("material_requirements").select("*, products(*)").eq("job_id", jobId),
+    supabase.from("labour_time_entries").select("*").eq("job_id", jobId),
+    supabase.from("customer_invoices").select("*").eq("job_id", jobId),
+    supabase.from("settings").select("*").maybeSingle(),
+  ]);
+  if (job.error || !job.data || quotations.error || !quotations.data || labour.error || !labour.data || materials.error || !materials.data
+    || times.error || !times.data || invoices.error || !invoices.data || settings.error || !settings.data) {
+    throw new Error(BILLING_LOAD_FAILED);
+  }
+  return { job: job.data, quotations: quotations.data, labour: labour.data, materials: materials.data, times: times.data, invoices: invoices.data, settings: settings.data };
+}
+
 /** In-memory only: never calls numbering, storage or status updates. */
 export function invoiceDraft(input: Pick<Invoice, "job_id" | "title" | "lines" | "net" | "vat_rate" | "vat" | "total" | "amount_due"> & Partial<Invoice>): Invoice {
   return { id: "draft", user_id: "", kind: "schluss", number: "ENTWURF", status: "offen", created_at: "", invoice_date: todayISO(), due_date: addDays(todayISO(), 30), akonto_deducted: 0, billing_address: null, terms_text: null, rubric_texts: {}, sent_at: null, paid_at: null, ...input };
@@ -63,6 +83,9 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const basis = confirmedOffer(quotations.data);
   const offer = basis?.snapshot ?? null;
   const legacy = legacyConfirmation(quotations.data);
+  const billingReady = !!quotations.data && !!labour.data && !!materials.data && !!times.data && !!invoices.data && settings.data != null
+    && !quotations.isError && !labour.isError && !materials.isError && !times.isError && !invoices.isError && !settings.isError;
+  const billingFailed = quotations.isError || labour.isError || materials.isError || times.isError || invoices.isError || settings.isError;
   const [akontoOpen, setAkontoOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [condOpen, setCondOpen] = useState(false);
@@ -130,19 +153,49 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
       setCondOpen(false);
       return refresh();
     }
-    const fresh = await supabase.from("quotations").select("*").eq("job_id", jobId);
-    if (fresh.error) return toast.error("Offertstatus konnte nicht geprüft werden. Bitte erneut versuchen.");
-    if (!hasOfferConfirmation(fresh.data)) return toast.error(OFFER_NOT_CONFIRMED);
-    if ((confirmedOffer(fresh.data)?.id ?? null) !== (basis?.id ?? null)) {
+    let fresh: Awaited<ReturnType<typeof readBilling>>;
+    try {
+      fresh = await readBilling(jobId);
+    } catch (e) {
+      return toast.error(e instanceof Error ? e.message : BILLING_LOAD_FAILED);
+    }
+    if (!hasOfferConfirmation(fresh.quotations)) return toast.error(OFFER_NOT_CONFIRMED);
+    const freshBasis = confirmedOffer(fresh.quotations);
+    if ((freshBasis?.id ?? null) !== (basis?.id ?? null)) {
       refresh();
       return toast.error("Die Offerte wurde inzwischen geändert. Bitte den aktuellen Stand prüfen.");
     }
-    if (vatChanged && !confirm(`${vatHint} Trotzdem erstellen?`)) return;
-    if (actual.unreviewedChanges > 0) return toast.error(reviewHint);
-    const blocked = documentRateBlockReason(actual.unresolvedRates, actual.invalidQuantities);
+    if (!freshBasis && legacyConfirmation(fresh.quotations)) return toast.error(LEGACY_OFFER_UNSECURED);
+    if (fresh.invoices.some((i) => i.kind === "schluss" && i.status !== "storniert")) {
+      refresh();
+      return toast.error("Es gibt bereits eine Schlussrechnung.");
+    }
+    const freshOffer = freshBasis?.snapshot ?? null;
+    const freshVat = Number(fresh.settings.vat_rate ?? 8.1);
+    const freshMarkup = Number(fresh.settings.default_material_markup ?? 0);
+    const freshPositions = freshOffer
+      ? confirmedPositions(freshOffer, jobId, fresh.labour, fresh.materials)
+      : { labour: fresh.labour, materials: fresh.materials };
+    const freshActual = invoiceLinesFromActuals({
+      labour: freshPositions.labour,
+      times: fresh.times,
+      materials: freshPositions.materials as never,
+      defaultRate: settingsHourlyRate(fresh.settings) ?? 0,
+      markup: freshMarkup,
+      discountPercent: freshOffer ? freshOffer.discount_percent : Number(fresh.job.offer_discount_percent ?? 0),
+      materialChanges: fresh.job.offer_text_rows,
+    });
+    const freshAkontos = fresh.invoices.filter((i) => i.kind === "akonto" && i.status !== "storniert");
+    const freshPreview = invoiceTotals(sumLines(freshActual.lines), freshVat, round2(freshAkontos.reduce((sum, i) => sum + Number(i.total), 0)));
+    const freshVatChanged = !!freshOffer && freshOffer.vat_rate !== freshVat;
+    const freshVatHint = freshOffer && freshVatChanged ? `Die Offerte wurde mit ${freshOffer.vat_rate}% MWST bestätigt. Die Rechnung verwendet den aktuellen Satz von ${freshVat}%.` : "";
+    const freshReview = `${freshActual.unreviewedChanges} Materialmenge${freshActual.unreviewedChanges === 1 ? "" : "n"} aus der Ausführung noch nicht geprüft. Bitte im Schritt «Ausführung» entscheiden, ob die Abweichung vereinbart ist.`;
+    if (freshVatChanged && !confirm(`${freshVatHint} Trotzdem erstellen?`)) return;
+    if (freshActual.unreviewedChanges > 0) return toast.error(freshReview);
+    const blocked = documentRateBlockReason(freshActual.unresolvedRates, freshActual.invalidQuantities);
     if (blocked) return toast.error(blocked);
-    if (!actual.lines.length) return toast.error("Noch keine Stunden oder kein Material erfasst");
-    if (actual.unpriced && !confirm(`${actual.unpriced} Material ohne Preis wird nicht verrechnet. Trotzdem erstellen?`)) return;
+    if (!freshActual.lines.length) return toast.error("Noch keine Stunden oder kein Material erfasst");
+    if (freshActual.unpriced && !confirm(`${freshActual.unpriced} Material ohne Preis wird nicht verrechnet. Trotzdem erstellen?`)) return;
     setCreating(true);
     try {
       const { error } = await supabase.from("customer_invoices").insert({
@@ -151,15 +204,15 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         number: await newNumber(),
         ...cond,
         billing_address: cond.billing_address || customerAddressText(job.customers) || null,
-        title: offer?.title ?? job.title,
-        rubric_texts: amounts.rubric_texts,
-        lines: actual.lines,
-        net: preview.net,
-        vat_rate: vatRate,
-        vat: preview.vat,
-        total: preview.total,
-        akonto_deducted: preview.akontoDeducted,
-        amount_due: preview.amountDue,
+        title: freshOffer?.title ?? fresh.job.title,
+        rubric_texts: (freshOffer ? freshOffer.rubric_texts : fresh.job.offer_rubric_texts ?? {}) as never,
+        lines: freshActual.lines,
+        net: freshPreview.net,
+        vat_rate: freshVat,
+        vat: freshPreview.vat,
+        total: freshPreview.total,
+        akonto_deducted: freshPreview.akontoDeducted,
+        amount_due: freshPreview.amountDue,
       });
       if (error) return toast.error(error.message);
       await moveToRechnung(true);
@@ -173,6 +226,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
 
   async function recalc() {
     if (!schluss) return;
+    if (!billingReady) return toast.error(BILLING_LOAD_FAILED);
     if (actual.unreviewedChanges > 0) return toast.error(reviewHint);
     const blocked = documentRateBlockReason(actual.unresolvedRates, actual.invalidQuantities);
     if (blocked) return toast.error(blocked);
@@ -212,10 +266,10 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
           <p>{vatHint}</p>
         </div>
       )}
-      {!schluss && legacy && isOfferLocked(job.status) && isActiveJob(job) && invoices.data && (
-        <p className="px-1 text-xs text-muted-foreground">Ältere Offerte ohne festen Offertstand: Die Beträge stammen aus den aktuellen Daten. Im Schritt «Offerte» lässt sich der Stand prüfen und sichern.</p>
+      {!schluss && legacy && isActiveJob(job) && invoices.data && (
+        <p className="px-1 text-xs text-muted-foreground">Ältere Offerte ohne festen Offertstand: Die Beträge stammen aus den aktuellen Daten{legacy.total != null ? `. Damals bestätigt wurden ${formatCHF(Number(legacy.total))}` : ""}. Vor der Schlussrechnung den Stand im Schritt «Offerte» prüfen und sichern.</p>
       )}
-      {quotations.isError && <p className="px-1 text-xs text-destructive">Offertstatus konnte nicht geladen werden. Bitte Seite neu laden.</p>}
+      {billingFailed && <p className="px-1 text-xs text-destructive">{quotations.isError ? "Offertstatus konnte nicht geladen werden. Bitte Seite neu laden." : BILLING_LOAD_FAILED}</p>}
       {!schluss && isActiveJob(job) && actual.unreviewedChanges > 0 && (
         <div className="flex gap-2.5 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
@@ -263,11 +317,13 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
           <button
             data-workflow-target="project-invoice"
             onClick={() => {
+              if (!schluss && !billingReady) return toast.error(billingFailed ? BILLING_LOAD_FAILED : "Abrechnungsdaten werden noch geladen.");
               if (!schluss && quotations.data && !confirmed) return toast.error(OFFER_NOT_CONFIRMED);
+              if (!schluss && legacy && !offer) return toast.error(LEGACY_OFFER_UNSECURED);
               if (!schluss && actual.unreviewedChanges > 0) return toast.error(reviewHint);
               setCondOpen(true);
             }}
-            disabled={creating || (!schluss && (!actual.lines.length || !quotations.data))}
+            disabled={creating || (!schluss && (!billingReady || !actual.lines.length))}
             className="flex h-12 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-50"
           >
             {schluss ? <><Pencil className="h-4 w-4" /> Konditionen</> : <><Receipt className="h-4 w-4" /> Schlussrechnung</>}

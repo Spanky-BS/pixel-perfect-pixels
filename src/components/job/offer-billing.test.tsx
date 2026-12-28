@@ -43,6 +43,7 @@ import { AusfuehrungWorkspace } from "./Ausfuehrung";
 import { MaterialEditor } from "./MaterialList";
 import { InvoiceRow, RechnungWorkspace, invoiceDraft } from "./Rechnung";
 import { invoiceLinesFromActuals, invoiceTotals, sumLines } from "@/lib/customer-invoice";
+import { buildOfferSnapshot } from "@/lib/offer-snapshot";
 import { computeQuote, offerReleaseBlockReason } from "@/lib/project-quote";
 import { LEGACY_OFFER_BILLING_TEXT, OFFER_BILLING_TEXT, hasOfferBillingMark, parseOfferTextRows, storedOfferTextRows, withOfferBillingMark } from "@/lib/offer-editor";
 import { MATERIAL_CHANGE_CONFLICT, rememberOfferBillingText, saveMaterialChange, saveOfferTextRows } from "@/lib/queries";
@@ -82,7 +83,11 @@ function LiveExecution() {
   if (!job.data) return null;
   return <AusfuehrungWorkspace jobId="job" materialChanges={job.data.offer_text_rows} onAddPhoto={() => {}} onEditMaterial={() => {}} onPhotoFiles={() => {}} />;
 }
-const confirmOffer = () => { db().tables.quotations = [{ id: "q1", job_id: "job", status: "Bestätigt", total: 2162, created_at: "2026-12-02" }]; };
+const confirmOffer = () => {
+  const j = db().rows("jobs")[0];
+  const snapshot = buildOfferSnapshot({ job: j, labour: db().rows("labour_items"), materials: db().rows("material_requirements"), settings: db().rows("settings")[0], billingText: OFFER_BILLING_TEXT });
+  db().tables.quotations = [{ id: "q1", job_id: "job", status: "Bestätigt", total: snapshot.totals.total, created_at: "2026-12-02", version: 1, snapshot, confirmed_at: "2026-12-02T10:00:00Z", sent_at: null }];
+};
 const billed = () => invoice({ materials: db().rows("material_requirements"), materialChanges: db().rows("jobs")[0].offer_text_rows });
 
 const pdfText = () => h.pdf.mock.calls.at(-1)?.[0].textContent as string;

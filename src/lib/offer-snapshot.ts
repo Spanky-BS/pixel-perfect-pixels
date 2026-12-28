@@ -58,6 +58,11 @@ export function offerNumber(job: Pick<Job, "id" | "created_at">) {
   return `OF-${new Date(job.created_at).getFullYear()}-${job.id.slice(0, 6).toUpperCase()}`;
 }
 
+/** Offer number with the stored version, for PDF and other printed copies. */
+export function offerDocumentNumber(doc: Pick<OfferSnapshot, "number" | "version">) {
+  return doc.version > 0 ? `${doc.number} · Version ${doc.version}` : doc.number;
+}
+
 /** Stable JSON text, because jsonb returns keys in its own order. */
 export function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;

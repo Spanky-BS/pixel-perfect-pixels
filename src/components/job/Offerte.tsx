@@ -29,7 +29,7 @@ import { round5 } from "@/lib/customer-invoice";
 import { documentRateBlockReason, isBillableQuantity, settingsHourlyRate } from "@/lib/money";
 import { ExclusionsSection, OfferRubrics } from "@/components/job/OfferRubrics";
 import { OFFER_BILLING_TEXT, hasOfferBillingMark, offerBillingText, offerRows } from "@/lib/offer-editor";
-import { buildOfferSnapshot, confirmedOffer, legacyConfirmation, offerNumber, offerVersions, sameOfferContent, snapshotRows, type OfferSnapshot, type OfferVersion } from "@/lib/offer-snapshot";
+import { buildOfferSnapshot, confirmedOffer, legacyConfirmation, offerDocumentNumber, offerNumber, offerVersions, sameOfferContent, snapshotRows, type OfferSnapshot, type OfferVersion } from "@/lib/offer-snapshot";
 import { OFFER_RELEASE_CONFLICT, offerInputsCurrent, releaseOffer } from "@/lib/offer-release";
 import { groupByRubric, rubricByCode } from "@/lib/rubrics";
 import { JobHints } from "@/components/job/JobHints";
@@ -151,7 +151,9 @@ export function OfferteWorkspace({
     if (!ready) return toast.error("Offertpositionen werden noch geladen.");
     const blocked = offerReleaseBlockReason(draft.totals);
     if (blocked) return toast.error(blocked);
-    if (confirm(`Den angezeigten Stand von ${formatCHF(draft.totals.total)} als verbindliche Offerte sichern?`)) void decide("secure", { ...draft, origin: "legacy" });
+    const previous = legacy?.total != null ? ` Damals bestätigt wurden ${formatCHF(Number(legacy.total))}.` : "";
+    const differs = legacy?.total != null && Math.abs(Number(legacy.total) - draft.totals.total) >= 0.01 ? " Der angezeigte Betrag weicht davon ab." : "";
+    if (confirm(`Den angezeigten Stand von ${formatCHF(draft.totals.total)} als verbindliche Offerte sichern?${previous}${differs}`)) void decide("secure", { ...draft, origin: "legacy" });
   }
   const unpricedNames = rows.flatMap((r) => (r.kind === "material" && r.amount == null && isBillableQuantity(r.row.quantity) ? [r.description || "Material"] : []));
 
@@ -205,7 +207,7 @@ export function OfferteWorkspace({
       {versions.length > 1 && <OfferVersionList versions={versions} />}
       {legacy && statusLocked && isActiveJob(job) && noFinalInvoice && (
         <div className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
-          <p>Für diese ältere Offerte ist kein fester Offertstand gespeichert. Angezeigt werden die aktuellen Daten{legacy.total != null ? `, damals bestätigt wurden ${formatCHF(Number(legacy.total))}` : ""}.</p>
+          <p>Für diese ältere Offerte ist kein fester Offertstand gespeichert. Angezeigt werden die aktuellen Daten{legacy.total != null ? `. Damals bestätigt wurden ${formatCHF(Number(legacy.total))}` : ""}{legacy.total != null && ready && Math.abs(Number(legacy.total) - draft.totals.total) >= 0.01 ? ". Der angezeigte Betrag weicht davon ab" : ""}.</p>
           <button type="button" disabled={releasing || !ready} onClick={secureLegacy} className="mt-2 h-10 rounded-lg border border-border bg-card px-3 text-sm font-medium disabled:opacity-60">Angezeigten Stand sichern</button>
         </div>
       )}
@@ -402,7 +404,7 @@ const pdfFilename = (doc: OfferSnapshot) => `Offerte_${doc.number}${doc.version 
 
 /** Renders an offer exclusively from one snapshot. */
 function OfferDocument({ doc, pageRef }: { doc: OfferSnapshot; pageRef: React.RefObject<HTMLDivElement | null> }) {
-  const { company: co, customer: c, totals, rubric_texts: texts, exclusions, itemized, vat_rate: vatRate, valid_days: validDays, discount_percent: discountPercent, billing_text: billingText, number: nr } = doc;
+  const { company: co, customer: c, totals, rubric_texts: texts, exclusions, itemized, vat_rate: vatRate, valid_days: validDays, discount_percent: discountPercent, billing_text: billingText } = doc;
   const company = co.name;
   const today = formatDate(doc.issued_at);
   const contact = c ? [c.first_name, c.last_name].filter(Boolean).join(" ") : "";
@@ -434,7 +436,7 @@ function OfferDocument({ doc, pageRef }: { doc: OfferSnapshot; pageRef: React.Re
             <div className="sr-box">
               <h3>Offerte</h3>
               <dl>
-                <dt>Offertnummer:</dt><dd>{nr}</dd>
+                <dt>Offertnummer:</dt><dd>{offerDocumentNumber(doc)}</dd>
                 <dt>Datum:</dt><dd>{today}</dd>
                 <dt>Objekt:</dt><dd>{doc.site || "–"}</dd>
                 <dt>Gültig:</dt><dd>{validDays} Tage</dd>
@@ -492,7 +494,7 @@ function OfferDocument({ doc, pageRef }: { doc: OfferSnapshot; pageRef: React.Re
             <div><div className="sr-sig-empty" /><div className="sr-line">Ort / Datum / Unterschrift Kunde</div></div>
             <div><div className="sr-sig-empty" /><div className="sr-line">{company}</div></div>
           </div>
-          <footer className="sr-foot"><span>{company}</span><span>{nr}</span></footer>
+          <footer className="sr-foot"><span>{company}</span><span>{offerDocumentNumber(doc)}</span></footer>
         </div>
     </div>
   );
