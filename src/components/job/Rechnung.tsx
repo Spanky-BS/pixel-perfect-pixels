@@ -68,7 +68,7 @@ export function invoiceDraft(input: Pick<Invoice, "job_id" | "title" | "lines" |
   return {
     id: "draft", user_id: "", kind: "schluss", number: "ENTWURF", status: "offen", created_at: "", invoice_date: todayISO(),
     due_date: addDays(todayISO(), 30), akonto_deducted: 0, billing_address: null, terms_text: null, rubric_texts: {}, sent_at: null, paid_at: null,
-    snapshot: null, pdf_path: null, released_at: null, cancelled_at: null, cancel_reason: null, cancels_invoice_id: null, ...input,
+    snapshot: null, pdf_path: null, released_at: null, cancelled_at: null, cancel_reason: null, cancels_invoice_id: null, invoice_akonto_locked: null, ...input,
   };
 }
 
