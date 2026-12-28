@@ -2,6 +2,28 @@
 /** In-memory Supabase stand-in for batch-save tests, with injectable write failures. */
 import { releaseOfferInDb } from "./offer-release-db";
 
+const INVOICE_CONTENT = ["number", "kind", "job_id", "invoice_date", "due_date", "title", "lines", "net", "vat_rate", "vat", "total", "akonto_deducted", "amount_due", "billing_address", "terms_text", "rubric_texts", "snapshot", "released_at"] as const;
+
+function invoiceLocked(row: Row) {
+  if (row.released_at) return true;
+  return row.released_at === undefined && !!row.number && row.number !== "ENTWURF";
+}
+
+function protectInvoiceUpdate(row: Row, patch: Row) {
+  if (invoiceLocked(row)) {
+    if (INVOICE_CONTENT.some((key) => key in patch && JSON.stringify(patch[key]) !== JSON.stringify(row[key]))) {
+      return "Freigegebene Rechnungen können nicht verändert werden";
+    }
+    if ("pdf_path" in patch && row.pdf_path && patch.pdf_path !== row.pdf_path) return "Das Original-PDF kann nicht überschrieben oder gelöscht werden";
+    if (patch.status && patch.status !== row.status && !["offen", "bezahlt", "storniert"].includes(patch.status)) return "Ungültiger Statuswechsel der Rechnung";
+    if (row.status === "storniert" && patch.status && patch.status !== "storniert") return "Ungültiger Statuswechsel der Rechnung";
+    return null;
+  }
+  if (patch.released_at || patch.snapshot || patch.pdf_path) return "Die Freigabe erfolgt nur über die vorgesehene Funktion";
+  if (patch.number && patch.number !== row.number) return "Rechnungsnummer und Zuordnung können nicht verändert werden";
+  return null;
+}
+
 export type Row = any;
 
 export type Fault = {
@@ -15,6 +37,7 @@ export function createBatchDb() {
   let seq = 0;
   const db = {
     tables: {} as any,
+    files: {} as Record<string, Blob>,
     faults: [] as Fault[],
     writes: [] as Array<{ table: string; op: string }>,
     delay: 0,
@@ -24,6 +47,7 @@ export function createBatchDb() {
     },
     reset(tables: Record<string, Row[]> = {}) {
       db.tables = structuredClone(tables);
+      db.files = {};
       db.faults = [];
       db.writes = [];
       db.delay = 0;
@@ -60,15 +84,33 @@ export function createBatchDb() {
         if (list.some((r: Row) => r.id && db.rows(table).some((x) => x.id === r.id))) {
           return { data: null, error: { code: "23505", message: "duplicate key" }, count: null };
         }
-        hit = list.map((r: Row) => ({ id: db.nextId(table), created_at: db.stamp(), ...structuredClone(r) }));
+        hit = list.map((r: Row) => ({
+          id: db.nextId(table), created_at: db.stamp(),
+          ...(table === "customer_invoices" ? { released_at: null, snapshot: null, pdf_path: null, cancelled_at: null, cancel_reason: null, cancels_invoice_id: null } : {}),
+          ...structuredClone(r),
+        }));
         db.rows(table).push(...hit);
       } else if (op === "update") {
         for (const r of hit) {
+          if (table === "customer_invoices") {
+            const blocked = protectInvoiceUpdate(r, payload);
+            if (blocked) return { data: null, error: { message: blocked }, count: null };
+          }
           Object.assign(r, structuredClone(payload));
           // Mirrors the touch_updated_at trigger on jobs.
           if (table === "jobs") r.updated_at = db.stamp();
         }
       } else if (op === "delete") {
+        if (table === "customer_invoices" && hit.some((r) => invoiceLocked(r))) {
+          return { data: null, error: { message: "Freigegebene Rechnungen können nicht gelöscht werden" }, count: null };
+        }
+        if (table === "jobs") {
+          const ids = hit.map((r) => r.id);
+          if (db.rows("customer_invoices").some((inv) => ids.includes(inv.job_id) && invoiceLocked(inv))) {
+            return { data: null, error: { message: "Auftrag mit freigegebener Rechnung kann nicht gelöscht werden" }, count: null };
+          }
+          db.tables.customer_invoices = db.rows("customer_invoices").filter((inv) => !ids.includes(inv.job_id));
+        }
         db.tables[table] = db.rows(table).filter((r) => !hit.includes(r));
       } else {
         if (order) {
@@ -173,6 +215,52 @@ export function createBatchDb() {
       return false;
     };
     const handlers: Record<string, () => any> = {
+      release_customer_invoice: () => {
+        const inv = db.rows("customer_invoices").find((r) => r.id === args.p_invoice_id);
+        if (!inv) throw new Error("Rechnung nicht gefunden");
+        if (inv.released_at) return structuredClone(inv);
+        if (!args.p_snapshot || args.p_snapshot.number !== inv.number || !args.p_pdf_path) throw new Error("Rechnungsstand unvollständig");
+        update("customer_invoices", inv.id, {
+          snapshot: args.p_snapshot, pdf_path: args.p_pdf_path, released_at: db.stamp(),
+          title: args.p_snapshot.title ?? inv.title, invoice_date: args.p_snapshot.invoice_date ?? inv.invoice_date,
+          due_date: args.p_snapshot.due_date ?? inv.due_date, billing_address: args.p_snapshot.billing_address ?? inv.billing_address,
+          terms_text: args.p_snapshot.terms_text ?? null, lines: args.p_snapshot.lines ?? inv.lines,
+          rubric_texts: args.p_snapshot.rubric_texts ?? inv.rubric_texts, net: args.p_snapshot.net ?? inv.net,
+          vat_rate: args.p_snapshot.vat_rate ?? inv.vat_rate, vat: args.p_snapshot.vat ?? inv.vat, total: args.p_snapshot.total ?? inv.total,
+          akonto_deducted: args.p_snapshot.akonto_deducted ?? inv.akonto_deducted, amount_due: args.p_snapshot.amount_due ?? inv.amount_due,
+        });
+        return structuredClone(db.rows("customer_invoices").find((r) => r.id === inv.id));
+      },
+      complete_invoice_pdf: () => {
+        const inv = db.rows("customer_invoices").find((r) => r.id === args.p_invoice_id);
+        if (!inv) throw new Error("Rechnung nicht gefunden");
+        if (inv.pdf_path) return structuredClone(inv);
+        if (!inv.released_at || !args.p_pdf_path) throw new Error("Original-PDF fehlt");
+        update("customer_invoices", inv.id, { pdf_path: args.p_pdf_path });
+        return structuredClone(db.rows("customer_invoices").find((r) => r.id === inv.id));
+      },
+      cancel_customer_invoice: () => {
+        const inv = db.rows("customer_invoices").find((r) => r.id === args.p_invoice_id);
+        const reason = String(args.p_reason ?? "").trim();
+        if (!inv) throw new Error("Rechnung nicht gefunden");
+        if (!reason) throw new Error("Stornogrund fehlt");
+        if (!inv.released_at) throw new Error("Nur freigegebene Rechnungen können storniert werden");
+        if (inv.status === "storniert" || inv.kind === "storno" || db.rows("customer_invoices").some((r) => r.cancels_invoice_id === inv.id)) {
+          throw new Error("Rechnung ist bereits storniert");
+        }
+        if (inv.kind === "akonto" && db.rows("customer_invoices").some((r) => r.job_id === inv.job_id && r.kind === "schluss" && r.released_at && r.status !== "storniert")) {
+          throw new Error("Akonto zuerst über die Schlussrechnung klären");
+        }
+        const credit = insert("customer_invoices", {
+          job_id: inv.job_id, kind: "storno", number: args.p_credit_number, invoice_date: args.p_snapshot.invoice_date, due_date: args.p_snapshot.due_date,
+          title: args.p_snapshot.title, lines: args.p_snapshot.lines, net: args.p_snapshot.net, vat_rate: args.p_snapshot.vat_rate, vat: args.p_snapshot.vat,
+          total: args.p_snapshot.total, akonto_deducted: 0, amount_due: args.p_snapshot.amount_due, status: "offen",
+          billing_address: args.p_snapshot.billing_address, terms_text: args.p_snapshot.terms_text, rubric_texts: args.p_snapshot.rubric_texts ?? {},
+          snapshot: args.p_snapshot, released_at: db.stamp(), cancels_invoice_id: inv.id, cancel_reason: reason,
+        });
+        update("customer_invoices", inv.id, { status: "storniert", cancelled_at: db.stamp(), cancel_reason: reason });
+        return structuredClone(credit);
+      },
       release_offer: () => structuredClone(releaseOfferInDb(db.rows("quotations"), args, {
         insert: (row) => insert("quotations", row), update: (id, patch) => update("quotations", id, patch), stamp: db.stamp,
       })),
@@ -284,10 +372,24 @@ export function createBatchDb() {
     from,
     rpc,
     storage: {
-      from: () => ({
+      from: (bucket = "job-media") => ({
         createSignedUrl: async () => ({ data: { signedUrl: "https://example.test/x" }, error: null }),
         createSignedUrls: async () => ({ data: [], error: null }),
-        download: async () => ({ data: null, error: { message: "none" } }),
+        upload: async (path: string, file: Blob) => {
+          const fault = db.takeFault(bucket, "insert");
+          if (fault) return { data: null, error: { message: "upload failed" } };
+          db.files[`${bucket}:${path}`] = file;
+          db.writes.push({ table: bucket, op: "insert" });
+          return { data: { path }, error: null };
+        },
+        download: async (path: string) => {
+          const file = db.files[`${bucket}:${path}`] ?? db.files[path];
+          return file ? { data: file, error: null } : { data: null, error: { message: "none" } };
+        },
+        remove: async (paths: string[]) => {
+          for (const path of paths) delete db.files[`${bucket}:${path}`];
+          return { data: paths, error: null };
+        },
       }),
     },
   };

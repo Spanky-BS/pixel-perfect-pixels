@@ -456,7 +456,8 @@ describe("Auftrag 14: Offertversionen", () => {
     const issued = { id: "inv", job_id: "job", kind: "schluss", number: "RE-2026-001", status: "offen", title: "Bad", lines: [], net: 1900, vat_rate: 8.1, vat: 153.9, total: 2053.9, amount_due: 2053.9, akonto_deducted: 0, invoice_date: "2026-11-01", due_date: "2026-12-01", created_at: "2026-11-01T10:00:00Z" };
     db().tables.customer_invoices = [issued];
     await openInvoice();
-    expect(screen.getByRole("button", { name: "Konditionen" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Konditionen" })).toBeNull();
+    expect(screen.getByText(/kein gesichertes Original-PDF/)).toBeTruthy();
     expect(db().rows("customer_invoices")[0]).toMatchObject({ id: "inv", total: 2053.9, net: 1900 });
     expect(db().writes).toEqual([]);
   });
