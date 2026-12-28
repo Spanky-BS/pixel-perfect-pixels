@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Field } from "@/components/CustomerForm";
 import { StatusBadge } from "@/components/Brand";
 import { categoriesQuery } from "@/lib/queries";
-import { MATERIAL_STATUSES, unitOptions, displayMaterialStatus, type Material } from "@/lib/app";
+import { EXECUTION_SOURCE, MATERIAL_STATUSES, unitOptions, displayMaterialStatus, type Material } from "@/lib/app";
 import { quantityError } from "@/lib/money";
 import { candidateText, priceBasisChange } from "@/lib/product-match";
 import { linkedProduct } from "@/lib/project-quote";
@@ -34,6 +34,8 @@ export function MaterialEditor({ draft, onClose }: { draft: Draft | null; onClos
   const cats = useQuery(categoriesQuery());
   const [d, setD] = useState<Draft | null>(draft);
   const cur = d;
+  // Extra material is billed by actual_quantity; its offer quantity stays 0.
+  const qtyField = cur?.source === EXECUTION_SOURCE && cur.actual_quantity != null ? "actual_quantity" : "quantity";
   const basisOf = (m: Draft | null) => ({
     unit: m?.unit ?? "Stk",
     description: [m?.description, m?.dimensions, m?.finish].filter((v) => v?.trim()).join(" "),
@@ -77,7 +79,7 @@ export function MaterialEditor({ draft, onClose }: { draft: Draft | null; onClos
             </Field>
             <Field label="Beschreibung"><Input autoFocus className="h-12 text-base" value={cur.description ?? ""} onChange={(e) => set("description", e.target.value)} /></Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Menge"><Input className="h-12 text-base" inputMode="decimal" type="number" step="any" value={cur.quantity ?? 1} onChange={(e) => set("quantity", Number(e.target.value))} /></Field>
+              <Field label="Menge"><Input className="h-12 text-base" inputMode="decimal" type="number" step="any" value={cur[qtyField] ?? 1} onChange={(e) => set(qtyField, Number(e.target.value))} /></Field>
               <Field label="Einheit">
                 <select value={cur.unit ?? "Stk"} onChange={(e) => set("unit", e.target.value)} className="h-12 w-full rounded-md border border-input bg-card px-3 text-base">
                   {unitOptions(cur.unit).map((u) => <option key={u}>{u}</option>)}

@@ -1,6 +1,6 @@
 import { isOfferMaterial, isQuotedLabour, type Labour, type Material } from "@/lib/app";
 import { discountPercent, discountedAmount } from "@/lib/discount";
-import { classifyHourlyRate, discountAmount, documentTotals, isBillablePrice, isBillableQuantity, lineAmount, sumAmounts } from "@/lib/money";
+import { classifyHourlyRate, discountAmount, documentRateBlockReason, documentTotals, isBillablePrice, isBillableQuantity, lineAmount, sumAmounts } from "@/lib/money";
 import { unitSalesPrice, type Product } from "@/lib/products";
 
 export function linkedProduct(row: { products?: Product | Product[] | null }): Product | null {
@@ -100,6 +100,26 @@ export function computeQuote(
     incomplete: unpriced > 0 || unresolvedRates > 0 || invalidQuantities > 0,
   };
 }
+
+/**
+ * Reason why a project offer may not be sent or confirmed yet. An explicit CHF 0 is a valid price.
+ * Drafts and PDF previews stay possible.
+ */
+export function offerReleaseBlockReason(totals: Pick<QuoteTotals, "unpriced" | "unresolvedRates" | "invalidQuantities">): string | null {
+  const rates = documentRateBlockReason(totals.unresolvedRates, totals.invalidQuantities);
+  if (rates) return rates;
+  if (totals.unpriced > 0) {
+    return `${totals.unpriced} Materialposition${totals.unpriced === 1 ? "" : "en"} ohne Preis. Bitte Preis ergänzen (CHF 0 für kostenloses Material) oder die Position löschen.`;
+  }
+  return null;
+}
+
+/** Only a recorded customer confirmation counts; the project status alone proves nothing. */
+export function hasOfferConfirmation(quotations: Array<{ status?: string | null }> | null | undefined) {
+  return (quotations ?? []).some((q) => q.status === "Bestätigt");
+}
+
+export const OFFER_NOT_CONFIRMED = "Die Offerte ist noch nicht bestätigt. Bitte zuerst im Schritt «Offerte» die Kundenzusage bestätigen.";
 
 export function quoteDiscountPercent(job: { offer_discount_percent?: number | null }) {
   return discountPercent(job.offer_discount_percent);

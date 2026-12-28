@@ -6,12 +6,12 @@ export function projectGuidance(step: string, offerConfirmed: boolean, invoiceCr
     case "Begehung": return { label: "Weiter zu Grobkosten", hint: "Aufnahmen auswerten und Kosten prüfen.", next: "Grobkosten" };
     case "Grobkosten": return { label: "Weiter zur Offerte", hint: "Grobkosten sind optional. Es wird nichts automatisch bestätigt.", next: "Offerte" };
     case "Offerte": return offerConfirmed
-      ? { label: "Weiter zur Ausführung", hint: "Die Offerte ist bestätigt.", next: "Ausführung" }
+      ? { label: "Weiter zur Ausführung", hint: "Die Offerte ist bestätigt und bildet die Grundlage der Abrechnung.", next: "Ausführung" }
       : { label: "Offerte prüfen & bestätigen", hint: "PDF prüfen / senden. Nur nach Kundenzusage bestätigen.", target: "offer-decision" };
-    case "Ausführung": return { label: "Weiter zur Abrechnung", hint: "Arbeitszeiten und verrechenbare Zusätze erfasst?", next: "Rechnung" };
+    case "Ausführung": return { label: "Weiter zur Abrechnung", hint: "Interne Arbeitszeiten und vereinbarte Zusätze erfasst?", next: "Rechnung" };
     case "Rechnung": return invoiceCreated
       ? { label: "Weiter zum Abschluss", hint: "Rechnungs-PDF prüfen und senden, dann abschliessen.", next: "Abgeschlossen" }
-      : { label: "Zur Schlussrechnung", hint: "Beträge und Konditionen prüfen, dann Rechnung erstellen.", target: "project-invoice" };
+      : { label: "Zur Schlussrechnung", hint: "Offerte, vereinbarte Zusätze und Konditionen prüfen, dann Rechnung erstellen.", target: "project-invoice" };
     default: return { label: "Abschluss prüfen", hint: "Das Projekt wird erst mit deiner Bestätigung abgeschlossen.", target: "project-complete" };
   }
 }

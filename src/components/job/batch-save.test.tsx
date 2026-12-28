@@ -232,6 +232,10 @@ describe("Projekt: Arbeitszeit und Zusatzarbeiten", () => {
     fireEvent.change(screen.getByPlaceholderText(/Demontage drei Stunden/), { target: { value: "x" } });
     fireEvent.click(screen.getByRole("button", { name: "Auswerten" }));
     const button = await screen.findByRole("button", { name: "Übernehmen" });
+    const boxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes.map((b) => b.checked)).toEqual([true, false, false]);
+    fireEvent.click(boxes[1]!);
+    fireEvent.click(boxes[2]!);
     db().faults.push({ table: "material_requirements", op: "update" });
     fireEvent.click(button);
     await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(SAVE_FAILED));

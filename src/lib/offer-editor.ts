@@ -1,4 +1,5 @@
 import type { Labour, Material } from "@/lib/app";
+import { materialChangeEntries } from "@/lib/material-change";
 import { labourQuoteAmount, linkedProduct } from "@/lib/project-quote";
 import { isBillablePrice, isBillableQuantity, lineAmount } from "@/lib/money";
 import { unitSalesPrice } from "@/lib/products";
@@ -30,6 +31,42 @@ export function parseOfferTextRows(value: unknown): OfferTextRow[] {
     const order = Number(r["sort_order"]);
     return [{ id: r["id"], rubric: r["rubric"], text: r["text"], style: r["style"], sort_order: Number.isFinite(order) ? order : 0 }];
   });
+}
+
+export const OFFER_BILLING_TEXT = "Die Abrechnung erfolgt gemäss bestätigter Offerte. Vereinbarte Änderungen und Zusatzleistungen werden separat berücksichtigt.";
+export const LEGACY_OFFER_BILLING_TEXT = "Verrechnet wird nach effektivem Aufwand.";
+
+/**
+ * Hidden entry in jobs.offer_text_rows, written when a new offer is first sent or confirmed.
+ * Offers issued before this entry existed keep their original wording. Full versioning follows later.
+ */
+const BILLING_MARK = { style: "billing", version: "offer" } as const;
+
+function isBillingMark(entry: unknown) {
+  if (!entry || typeof entry !== "object") return false;
+  const e = entry as Record<string, unknown>;
+  return e["style"] === BILLING_MARK.style && e["version"] === BILLING_MARK.version;
+}
+
+export function hasOfferBillingMark(value: unknown) {
+  return Array.isArray(value) && value.some(isBillingMark);
+}
+
+/** Adds the mark and keeps every stored entry. */
+export function withOfferBillingMark(value: unknown): unknown[] {
+  const list = Array.isArray(value) ? value : [];
+  return hasOfferBillingMark(list) ? list : [...list, { ...BILLING_MARK }];
+}
+
+/** Text rows to store; hidden entries survive edits. */
+export function storedOfferTextRows(rows: OfferTextRow[], previous: unknown): unknown[] {
+  const list = [...rows, ...materialChangeEntries(previous)];
+  return hasOfferBillingMark(previous) ? withOfferBillingMark(list) : list;
+}
+
+export function offerBillingText(input: { textRows: unknown; issued: boolean }) {
+  if (hasOfferBillingMark(input.textRows)) return OFFER_BILLING_TEXT;
+  return input.issued ? LEGACY_OFFER_BILLING_TEXT : OFFER_BILLING_TEXT;
 }
 
 export function offerRows(labour: Labour[], materials: Material[], markup: number, textRowsValue: unknown = []): OfferRow[] {

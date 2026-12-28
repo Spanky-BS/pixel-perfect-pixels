@@ -61,7 +61,11 @@ export function createBatchDb() {
         hit = list.map((r: Row) => ({ id: db.nextId(table), created_at: db.stamp(), ...structuredClone(r) }));
         db.rows(table).push(...hit);
       } else if (op === "update") {
-        for (const r of hit) Object.assign(r, structuredClone(payload));
+        for (const r of hit) {
+          Object.assign(r, structuredClone(payload));
+          // Mirrors the touch_updated_at trigger on jobs.
+          if (table === "jobs") r.updated_at = db.stamp();
+        }
       } else if (op === "delete") {
         db.tables[table] = db.rows(table).filter((r) => !hit.includes(r));
       } else {
