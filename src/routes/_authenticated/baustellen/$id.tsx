@@ -13,7 +13,7 @@ import { nextSiteOnCustomerChange, partyChangeBlockReason, siteFromCustomer, sit
 import { DocumentList, NotesList, PhotoAssignSheet, PhotoGallery, SourceFilesSheet, classifyUpload, useCaptureSheets, useDocumentUpload, useFileInputs, usePhotoUpload } from "@/components/job/CaptureSection";
 import { MaterialEditor, MaterialList, useMaterials } from "@/components/job/MaterialList";
 import { LabourEditor, LabourList, useLabour } from "@/components/job/LabourList";
-import { customerInvoicesQuery, customersQuery, invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, customersQuery, invalidateJobDocuments, quotationsQuery, rememberOfferBillingText, settingsQuery } from "@/lib/queries";
 import { StatusStepper } from "@/components/job/StatusStepper";
 import { ProjectWorkflowGuide } from "@/components/job/ProjectWorkflowGuide";
 import { OpenQuestions } from "@/components/job/AiAnalysis";
@@ -25,9 +25,9 @@ import { ServiceJobView } from "@/components/job/ServiceJob";
 import { OfferteWorkspace } from "@/components/job/Offerte";
 import { AusfuehrungWorkspace } from "@/components/job/Ausfuehrung";
 import { RechnungWorkspace, useCustomerInvoices } from "@/components/job/Rechnung";
-import { DEFAULT_SERVICE_PHOTO_CATEGORY, JOB_TYPE_LABEL, PROJECT_STEPS, address, customerName, displayServiceStatus, formatDate, normalizeStatus, type Customer, type Job, type Labour, type Material } from "@/lib/app";
-import { computeQuote } from "@/lib/project-quote";
-import { documentRateBlockReason, settingsHourlyRate } from "@/lib/money";
+import { DEFAULT_SERVICE_PHOTO_CATEGORY, JOB_TYPE_LABEL, PROJECT_STEPS, address, customerName, displayServiceStatus, formatDate, isOfferLocked, normalizeStatus, type Customer, type Job, type Labour, type Material } from "@/lib/app";
+import { computeQuote, offerReleaseBlockReason } from "@/lib/project-quote";
+import { settingsHourlyRate } from "@/lib/money";
 import { StatusBadge } from "@/components/Brand";
 import { cancelJob, completeJob, isActiveJob, lifecycleLabel, lifecycleOf } from "@/lib/lifecycle";
 import { unitSalesPrice } from "@/lib/products";
@@ -156,8 +156,12 @@ function JobPage() {
               {!service && (
                 <>
                   <DropdownMenuItem onClick={files.openUpload}><FileUp className="mr-2 h-4 w-4" />Unterlage hochladen</DropdownMenuItem>
-                  <DropdownMenuItem onClick={addMaterial}><Package className="mr-2 h-4 w-4" />Material manuell</DropdownMenuItem>
-                  <DropdownMenuItem onClick={addLabour}><Wrench className="mr-2 h-4 w-4" />Arbeit manuell</DropdownMenuItem>
+                  {!isOfferLocked(j.status) && (
+                    <>
+                      <DropdownMenuItem onClick={addMaterial}><Package className="mr-2 h-4 w-4" />Material manuell</DropdownMenuItem>
+                      <DropdownMenuItem onClick={addLabour}><Wrench className="mr-2 h-4 w-4" />Arbeit manuell</DropdownMenuItem>
+                    </>
+                  )}
                   <DropdownMenuSeparator />
                 </>
               )}
@@ -247,11 +251,20 @@ function JobPage() {
           onPhotoFiles={photos}
           onConfirmOffer={async () => {
             const vatRate = Number(settings.data?.vat_rate ?? 8.1);
-            const { data: lab } = await supabase.from("labour_items").select("*").eq("job_id", id);
-            const { data: mat } = await supabase.from("material_requirements").select("*, products(*)").eq("job_id", id);
-            const totals = computeQuote(lab ?? [], mat ?? [], vatRate, Number(settings.data?.default_material_markup ?? 0), Number(j.offer_discount_percent));
-            const blocked = documentRateBlockReason(totals.unresolvedRates, totals.invalidQuantities);
+            const [{ data: lab, error: labErr }, { data: mat, error: matErr }] = await Promise.all([
+              supabase.from("labour_items").select("*").eq("job_id", id),
+              supabase.from("material_requirements").select("*, products(*)").eq("job_id", id),
+            ]);
+            if (labErr || matErr || !lab || !mat) { toast.error("Offertpositionen konnten nicht geprüft werden. Bitte erneut versuchen."); return; }
+            const totals = computeQuote(lab, mat, vatRate, Number(settings.data?.default_material_markup ?? 0), Number(j.offer_discount_percent));
+            const blocked = offerReleaseBlockReason(totals);
             if (blocked) { toast.error(blocked); return; }
+            try {
+              await rememberOfferBillingText(id);
+            } catch (e) {
+              toast.error(e instanceof Error ? e.message : "Offerttext konnte nicht gespeichert werden.");
+              return;
+            }
             const { error: qErr } = await supabase.from("quotations").insert({
               job_id: id,
               status: "Bestätigt",
@@ -422,6 +435,7 @@ function ProjectStepContent({
       return (
         <AusfuehrungWorkspace
           jobId={jobId}
+          offerConfirmed={isOfferLocked(job.status)}
           onAddPhoto={onAddPhoto}
           onEditMaterial={onEditMaterial}
           onPhotoFiles={onPhotoFiles}

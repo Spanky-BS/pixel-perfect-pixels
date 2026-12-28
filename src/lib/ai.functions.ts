@@ -216,7 +216,7 @@ export const extractServiceCapture = createServerFn({ method: "POST" })
 
 const PROJECT_EXEC_SYSTEM = `Du erfasst die Ausführung eines Sanitär-Projekts in der Schweiz (Haustechnik Nordwestschweiz).
 Der Techniker beschreibt die erledigte Arbeit frei (Sprache oder Text). Du ordnest IST-Stunden den bestehenden Offertpositionen zu.
-Erfinde KEINE Offertpositionen. Wenn etwas nicht zur Offerte passt, ist es Zusatzarbeit.
+Erfinde KEINE Offertpositionen. zusatz nur auf true setzen, wenn der Techniker die Arbeit ausdrücklich als zusätzlich oder vereinbarten Nachtrag beschreibt. Sonst ist es interne Arbeitszeit.
 Material nur, wenn ausdrücklich erwähnt. Keine Preise erfinden.
 Arbeitsstunden nur übernehmen, wenn genannt; sonst stunden weglassen. Keine Stunden erfinden und nicht auf Viertelstunden runden.
 Antworte auf Deutsch (Schweiz, ohne ß).`;
@@ -335,7 +335,7 @@ export const extractProjectExecution = createServerFn({ method: "POST" })
             description: hit?.description ?? description,
             hours: typeof a.stunden === "number" && Number.isFinite(a.stunden) && a.stunden > 0 ? a.stunden : null,
             note: String(a.notiz ?? "").trim(),
-            extra: extra || !hit,
+            extra,
           };
         }),
     );

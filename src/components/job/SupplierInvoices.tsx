@@ -473,6 +473,7 @@ function MatchCard({
           <p className="text-sm">Bisheriger EK: {oldP != null ? formatCHF(oldP) : "–"}</p>
           <p className="text-sm">Neuer EK: {newP != null ? formatCHF(newP) : "–"}</p>
           {pct != null && <p className="text-sm font-semibold">Änderung: {pct > 0 ? "+" : ""}{pct} %</p>}
+          {product.sales_price == null && <p className="text-xs text-muted-foreground">«Neuen Preis übernehmen» ändert den Bibliothekspreis und damit auch Offertpositionen, deren Verkaufspreis aus diesem EK berechnet wird.</p>}
           <Button className="h-12 w-full font-semibold" onClick={() => void finish({ product_id: product.id, price_decision: "apply" }, false, true)}>Neuen Preis übernehmen</Button>
           <Button variant="outline" className="h-12 w-full" onClick={() => void finish({ product_id: product.id, price_decision: "keep" })}>Alten Preis beibehalten</Button>
           <Button variant="outline" className="h-12 w-full" onClick={() => void finish({ product_id: product.id, price_decision: "project_only" })}>Nur für dieses Projekt verwenden</Button>

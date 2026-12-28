@@ -40,7 +40,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Textarea } from "@/components/ui/textarea";
 import { formatCHF, type Labour, type Material } from "@/lib/app";
 import { hoursError, isBillableQuantity, quantityError } from "@/lib/money";
-import { moveOfferRow, type OfferRow, type OfferTextRow, type OfferTextStyle } from "@/lib/offer-editor";
+import { moveOfferRow, storedOfferTextRows, type OfferRow, type OfferTextRow, type OfferTextStyle } from "@/lib/offer-editor";
 import { RUBRICS, groupByRubric, rubricOf } from "@/lib/rubrics";
 import { addCatalogHitToOffer } from "@/lib/suppliers/add-to-offer";
 import { SupplierSearch } from "./SupplierSearch";
@@ -68,6 +68,7 @@ function serializedTextRows(rows: OfferRow[]): OfferTextRow[] {
 export function OfferRubrics({
   jobId,
   rows,
+  storedTextRows,
   texts,
   locked,
   rate,
@@ -77,6 +78,7 @@ export function OfferRubrics({
 }: {
   jobId: string;
   rows: OfferRow[];
+  storedTextRows?: unknown;
   texts: Record<string, string>;
   locked: boolean;
   rate: number | null;
@@ -104,8 +106,10 @@ export function OfferRubrics({
     qc.invalidateQueries({ queryKey: ["job", jobId] });
   };
 
+  const toStore = (next: OfferRow[]) => storedOfferTextRows(serializedTextRows(next), storedTextRows) as OfferTextRow[];
+
   async function saveTextRows(next: OfferRow[]) {
-    const { error } = await supabase.from("jobs").update({ offer_text_rows: serializedTextRows(next) }).eq("id", jobId);
+    const { error } = await supabase.from("jobs").update({ offer_text_rows: toStore(next) }).eq("id", jobId);
     if (error) {
       toast.error(error.message);
       return false;
@@ -124,7 +128,7 @@ export function OfferRubrics({
       supabase.from(table(r) as "labour_items").update({ rubric: r.rubric, sort_order: r.sort_order }).eq("id", r.id),
     );
     if (JSON.stringify(serializedTextRows(rows)) !== JSON.stringify(serializedTextRows(next))) {
-      operations.push(supabase.from("jobs").update({ offer_text_rows: serializedTextRows(next) }).eq("id", jobId) as never);
+      operations.push(supabase.from("jobs").update({ offer_text_rows: toStore(next) }).eq("id", jobId) as never);
     }
     const results = await Promise.all(operations);
     const error = results.find((result) => result?.error)?.error;

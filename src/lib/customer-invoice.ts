@@ -17,7 +17,8 @@ type MaterialIn = { description: string; rubric?: string | null; unit: string; q
 /**
  * Project invoice: offered work is billed as offered (offer hours); only extra work recorded in
  * Ausführung (source "execution") is billed by its booked hours. Daily work time without a position
- * is internal (Nachkalkulation only). Material: Ist-Menge, else Offerte-Menge.
+ * is internal (Nachkalkulation only). Material: offered quantity, unless an agreed change was
+ * deliberately stored in actual_quantity. Extra material (source "execution") is billed on top.
  */
 export function invoiceLinesFromActuals(input: {
   labour: LabourIn[];

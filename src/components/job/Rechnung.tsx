@@ -14,7 +14,7 @@ import { useLabour } from "@/components/job/LabourList";
 import { useMaterials } from "@/components/job/MaterialList";
 import { useTimeEntries } from "@/components/job/Ausfuehrung";
 import { offerNumber } from "@/components/job/Offerte";
-import { customerInvoicesQuery, invalidateJobDocuments, settingsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, invalidateJobDocuments, rememberOfferBillingText, settingsQuery } from "@/lib/queries";
 import { COMPANY } from "@/lib/company";
 import { PROJECT_STEPS, address, customerName, defaultTechnician, formatCHF, normalizeStatus, type Customer, type Job } from "@/lib/app";
 import { computeQuote } from "@/lib/project-quote";
@@ -88,6 +88,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   async function moveToRechnung() {
     const cur = PROJECT_STEPS.indexOf(normalizeStatus(job.job_type, job.status) as (typeof PROJECT_STEPS)[number]);
     if (cur >= 0 && cur < PROJECT_STEPS.indexOf("Rechnung")) {
+      if (cur < PROJECT_STEPS.indexOf("Ausführung")) await rememberOfferBillingText(jobId).catch(() => toast.error("Offerttext konnte nicht gespeichert werden."));
       await supabase.from("jobs").update({ status: "Rechnung" }).eq("id", jobId);
       qc.invalidateQueries({ queryKey: ["jobs"] });
     }
@@ -185,10 +186,11 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         </div>
       )}
 
+      <p className="px-1 text-sm text-muted-foreground">Abgerechnet wird gemäss bestätigter Offerte, zuzüglich vereinbarter Änderungen und Zusatzleistungen. Erfasste Arbeitszeit dient nur der internen Kontrolle.</p>
       <section className="list-group">
         <SumRow label="Bestätigte Offerte" hint={quote.discountTotal > 0 ? `inkl. Rabatt ${formatCHF(quote.discountTotal)}` : undefined} value={offerNet} />
-        {Math.abs(changes) >= 0.01 && <SumRow label="Mengenänderungen Material" hint="Ist-Mengen aus der Ausführung" value={changes} />}
-        <SumRow label="Nachverrechnung aus Ausführung" hint="Zusatzarbeit & Zusatzmaterial" value={actual.extraNet} />
+        {Math.abs(changes) >= 0.01 && <SumRow label="Mengenänderungen Material" hint="Vereinbarte Änderungen aus der Ausführung" value={changes} />}
+        <SumRow label="Nachverrechnung aus Ausführung" hint="Vereinbarte Zusatzarbeit & Zusatzmaterial" value={actual.extraNet} />
         <SumRow label={`MWST ${vatRate}%`} value={preview.vat} />
         {preview.roundingDiff !== 0 && <SumRow label="Rundungsdifferenz" value={preview.roundingDiff} />}
         {akontoSum > 0 && <SumRow label="Bereits verrechnete Akontos" value={-akontoSum} />}

@@ -1,6 +1,9 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import type { Json } from "@/integrations/supabase/types";
 import type { JobWithCustomer } from "@/components/JobCard";
+import { isOfferLocked } from "@/lib/app";
+import { hasOfferBillingMark, withOfferBillingMark } from "@/lib/offer-editor";
 
 export const customerInvoicesQueryKey = (jobId: string) => ["customer_invoices", jobId] as const;
 export const quotationsQueryKey = (jobId: string) => ["quotations", jobId] as const;
@@ -24,6 +27,21 @@ export const quotationsQuery = (jobId: string) =>
       return data;
     },
   });
+
+/**
+ * Remembers the current billing wording before an offer is issued for the first time.
+ * Already issued offers are left untouched. Throws when the state cannot be read or stored.
+ */
+export async function rememberOfferBillingText(jobId: string) {
+  const [job, quotes] = await Promise.all([
+    supabase.from("jobs").select("status, offer_text_rows").eq("id", jobId).maybeSingle(),
+    supabase.from("quotations").select("id").eq("job_id", jobId),
+  ]);
+  if (job.error || quotes.error || !job.data) throw new Error("Offertstatus konnte nicht geprüft werden. Bitte erneut versuchen.");
+  if (hasOfferBillingMark(job.data.offer_text_rows) || (quotes.data ?? []).length > 0 || isOfferLocked(job.data.status)) return;
+  const { error } = await supabase.from("jobs").update({ offer_text_rows: withOfferBillingMark(job.data.offer_text_rows) as NonNullable<Json> }).eq("id", jobId);
+  if (error) throw new Error("Offerttext konnte nicht gespeichert werden. Bitte erneut versuchen.");
+}
 
 /** Nach Kundenzuordnung, Offertenversand, Bestätigung und Rechnungsausstellung dieselben Beleg-Caches aktualisieren. */
 export function invalidateJobDocuments(qc: QueryClient, jobId: string) {
