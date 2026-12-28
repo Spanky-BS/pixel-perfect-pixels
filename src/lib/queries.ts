@@ -4,6 +4,7 @@ import type { Json } from "@/integrations/supabase/types";
 import type { JobWithCustomer } from "@/components/JobCard";
 import { isOfferLocked } from "@/lib/app";
 import { hasOfferBillingMark, withOfferBillingMark } from "@/lib/offer-editor";
+import { withMaterialChange, type MaterialChangeDecision } from "@/lib/material-change";
 
 export const customerInvoicesQueryKey = (jobId: string) => ["customer_invoices", jobId] as const;
 export const quotationsQueryKey = (jobId: string) => ["quotations", jobId] as const;
@@ -41,6 +42,15 @@ export async function rememberOfferBillingText(jobId: string) {
   if (hasOfferBillingMark(job.data.offer_text_rows) || (quotes.data ?? []).length > 0 || isOfferLocked(job.data.status)) return;
   const { error } = await supabase.from("jobs").update({ offer_text_rows: withOfferBillingMark(job.data.offer_text_rows) as NonNullable<Json> }).eq("id", jobId);
   if (error) throw new Error("Offerttext konnte nicht gespeichert werden. Bitte erneut versuchen.");
+}
+
+export async function saveMaterialChange(jobId: string, materialId: string, decision: MaterialChangeDecision | null, quantity = 0, billed?: number) {
+  const { data, error } = await supabase.from("jobs").select("offer_text_rows").eq("id", jobId).maybeSingle();
+  if (error || !data) throw new Error("Mengenänderung konnte nicht gespeichert werden. Bitte erneut versuchen.");
+  const next = withMaterialChange(data.offer_text_rows, materialId, decision, quantity, billed);
+  const saved = await supabase.from("jobs").update({ offer_text_rows: next as NonNullable<Json> }).eq("id", jobId);
+  if (saved.error) throw new Error("Mengenänderung konnte nicht gespeichert werden. Bitte erneut versuchen.");
+  return next;
 }
 
 /** Nach Kundenzuordnung, Offertenversand, Bestätigung und Rechnungsausstellung dieselben Beleg-Caches aktualisieren. */

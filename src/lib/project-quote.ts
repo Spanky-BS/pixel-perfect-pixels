@@ -114,6 +114,13 @@ export function offerReleaseBlockReason(totals: Pick<QuoteTotals, "unpriced" | "
   return null;
 }
 
+/** Only a recorded customer confirmation counts; the project status alone proves nothing. */
+export function hasOfferConfirmation(quotations: Array<{ status?: string | null }> | null | undefined) {
+  return (quotations ?? []).some((q) => q.status === "Bestätigt");
+}
+
+export const OFFER_NOT_CONFIRMED = "Die Offerte ist noch nicht bestätigt. Bitte zuerst im Schritt «Offerte» die Kundenzusage bestätigen.";
+
 export function quoteDiscountPercent(job: { offer_discount_percent?: number | null }) {
   return discountPercent(job.offer_discount_percent);
 }

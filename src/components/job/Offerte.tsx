@@ -11,7 +11,7 @@ import { useLabour } from "@/components/job/LabourList";
 import { useMaterials } from "@/components/job/MaterialList";
 import { ProductSearch } from "@/components/job/ProductSearch";
 import { Row } from "@/components/job/Kalkulation";
-import { invalidateJobDocuments, quotationsQuery, rememberOfferBillingText, settingsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, invalidateJobDocuments, quotationsQuery, rememberOfferBillingText, settingsQuery } from "@/lib/queries";
 import { COMPANY } from "@/lib/company";
 import {
   STANDARD_WORK_POSITIONS,
@@ -26,8 +26,9 @@ import {
   type Labour,
   type Material,
 } from "@/lib/app";
-import { computeQuote, offerReleaseBlockReason, quoteDiscountPercent, quotedLabour } from "@/lib/project-quote";
+import { computeQuote, hasOfferConfirmation, offerReleaseBlockReason, quoteDiscountPercent, quotedLabour } from "@/lib/project-quote";
 import { unitSalesPrice } from "@/lib/products";
+import { isActiveJob } from "@/lib/lifecycle";
 import { round5 } from "@/lib/customer-invoice";
 import { documentRateBlockReason, isBillableQuantity, settingsHourlyRate } from "@/lib/money";
 import { ExclusionsSection, OfferRubrics } from "@/components/job/OfferRubrics";
@@ -64,13 +65,19 @@ export function OfferteWorkspace({
   onDeclined: () => void;
 }) {
   const qc = useQueryClient();
-  const locked = isOfferLocked(job.status);
+  const statusLocked = isOfferLocked(job.status);
   const ai = useAnalyzeAndApply(jobId);
   const settings = useQuery(settingsQuery());
   const labour = useLabour(jobId);
   const materials = useMaterials(jobId);
   const [productFor, setProductFor] = useState<Material | null>(null);
   const sent = useQuery(quotationsQuery(jobId));
+  const invoices = useQuery({ ...customerInvoicesQuery(jobId), enabled: statusLocked });
+  // Older projects could reach a later status without a recorded confirmation. While they are
+  // active and not finally invoiced, the offer can still be completed and confirmed.
+  const unconfirmedLegacy = statusLocked && isActiveJob(job) && !!sent.data && !!invoices.data && !hasOfferConfirmation(sent.data)
+    && !invoices.data.some((i) => i.kind === "schluss" && i.status !== "storniert");
+  const locked = statusLocked && !unconfirmedLegacy;
   const quoted = quotedLabour(labour.data);
   const offerMaterials = (materials.data ?? []).filter(isOfferMaterial);
   const vatRate = Number(settings.data?.vat_rate ?? 8.1);
@@ -85,8 +92,8 @@ export function OfferteWorkspace({
   const exclusions = effectiveExclusions(job.offer_exclusions, settings.data?.offer_exclusions);
   const itemized = job.offer_pricing_mode === "itemized";
   // Any stored quotation counts as issued, because cancelling rewrites its status.
-  const billingText = offerBillingText({ textRows: job.offer_text_rows, issued: locked || (sent.data ?? []).length > 0 });
-  const billingKnown = locked || hasOfferBillingMark(job.offer_text_rows) || sent.data != null;
+  const billingText = offerBillingText({ textRows: job.offer_text_rows, issued: statusLocked || (sent.data ?? []).length > 0 });
+  const billingKnown = statusLocked || hasOfferBillingMark(job.offer_text_rows) || sent.data != null;
   const positionsKnown = labour.data != null && materials.data != null;
   const unpricedNames = rows.flatMap((r) => (r.kind === "material" && r.amount == null && isBillableQuantity(r.row.quantity) ? [r.description || "Material"] : []));
 
@@ -137,6 +144,9 @@ export function OfferteWorkspace({
         </div>
       </section>
 
+      {unconfirmedLegacy && (
+        <p className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">Für dieses Projekt ist keine Offertbestätigung gespeichert. Bitte die Offerte prüfen und unten bestätigen.</p>
+      )}
       {!locked && totals.unpriced > 0 && (
         <div className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
           <p className="font-medium">{totals.unpriced} Materialposition{totals.unpriced === 1 ? "" : "en"} ohne Preis: {unpricedNames.map((n) => `«${n}»`).join(", ")}</p>
@@ -151,7 +161,7 @@ export function OfferteWorkspace({
       )}
 
       {!locked && <JobHints jobId={jobId} stage="offerte" snapshot={snapshot} />}
-      <EstimateSuggestions jobId={jobId} mode="offer" locked={locked} customerRequest={job.customer_request} />
+      <EstimateSuggestions jobId={jobId} mode="offer" locked={statusLocked} customerRequest={job.customer_request} />
       {!locked && !labour.isLoading && !materials.isLoading && quoted.length === 0 && offerMaterials.length === 0 && (
         <button type="button" disabled={ai.busy} onClick={() => void ai.analyze()} className="h-11 w-full rounded-xl border border-border bg-card text-sm font-medium text-primary disabled:opacity-60">
           {ai.busy ? "Begehung wird ausgewertet…" : "Vorschlag aus der Begehung erstellen"}
@@ -238,7 +248,7 @@ export function OfferteWorkspace({
                 if (!positionsKnown) return toast.error("Offertpositionen werden noch geladen.");
                 const blocked = offerReleaseBlockReason(totals);
                 if (blocked) return toast.error(blocked);
-                if (confirm("Offerte vom Kunden bestätigt? Das Projekt wechselt in die Ausführung.")) onConfirmed();
+                if (confirm(unconfirmedLegacy ? "Offerte vom Kunden bestätigt?" : "Offerte vom Kunden bestätigt? Das Projekt wechselt in die Ausführung.")) onConfirmed();
               }}
               className="flex h-12 items-center justify-center gap-2 rounded-xl bg-workflow text-[15px] font-semibold text-workflow-foreground"
             ><CheckCircle2 className="h-5 w-5" /> Kunde hat bestätigt</button>

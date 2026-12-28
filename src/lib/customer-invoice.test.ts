@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addDays, ibanStatus, invoiceLinesFromActuals, invoiceTotals, nextInvoiceNumber, qrBillData, qrReferenceFor } from "./customer-invoice";
+import { withMaterialChange } from "./material-change";
 import { isQRReferenceValid } from "swissqrbill/utils";
 
 describe("customer invoice", () => {
@@ -12,11 +13,12 @@ describe("customer invoice", () => {
       ],
       times: [{ labour_item_id: "a", hours: 9 }, { labour_item_id: null, hours: 8 }, { labour_item_id: "x", hours: 1.5 }],
       materials: [
-        { description: "Pissoir", unit: "Stk", quantity: 2, actual_quantity: 1, products: { sales_price: 400, purchase_price: null, markup: null } as never },
+        { id: "m", description: "Pissoir", unit: "Stk", quantity: 2, actual_quantity: 1, products: { sales_price: 400, purchase_price: null, markup: null } as never },
         { description: "Ohne Preis", unit: "Stk", quantity: 1, products: null },
       ],
       defaultRate: 130,
       markup: 0,
+      materialChanges: withMaterialChange([], "m", "agreed", 1),
     });
     expect(r.lines).toEqual([
       { kind: "arbeit", rubric: "250", description: "Montage Pissoir", qty: 4, unit: "h", price: 130, amount: 520 },

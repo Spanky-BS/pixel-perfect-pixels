@@ -16,7 +16,8 @@ import { useMaterials } from "@/components/job/MaterialList";
 import { ProductSearch } from "@/components/job/ProductSearch";
 import { useLabour } from "@/components/job/LabourList";
 import { extractProjectExecution } from "@/lib/ai.functions";
-import { settingsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, quotationsQuery, saveMaterialChange, settingsQuery } from "@/lib/queries";
+import { billedOfferQuantity, materialChangeEntry, materialChangeState, type MaterialChangeDecision } from "@/lib/material-change";
 import {
   EXECUTION_SOURCE,
   isOfferMaterial,
@@ -25,7 +26,7 @@ import {
   type Labour,
   type Material,
 } from "@/lib/app";
-import { extraLabour, linkedProduct, quotedLabour } from "@/lib/project-quote";
+import { extraLabour, hasOfferConfirmation, linkedProduct, quotedLabour } from "@/lib/project-quote";
 import { unitSalesPrice } from "@/lib/products";
 import { hoursError, isBillablePrice, quantityError, settingsHourlyRate } from "@/lib/money";
 import { SupplierSearch } from "@/components/job/SupplierSearch";
@@ -48,13 +49,15 @@ export function useTimeEntries(jobId: string) {
 
 export function AusfuehrungWorkspace({
   jobId,
-  offerConfirmed = true,
+  materialChanges,
+  active = true,
   onAddPhoto,
   onEditMaterial,
   onPhotoFiles,
 }: {
   jobId: string;
-  offerConfirmed?: boolean;
+  materialChanges?: unknown;
+  active?: boolean;
   onAddPhoto: () => void;
   onEditMaterial: (d: Partial<Material> & { job_id: string }) => void;
   onPhotoFiles: (files: FileList | File[] | null) => Promise<void> | void;
@@ -64,6 +67,12 @@ export function AusfuehrungWorkspace({
   const labour = useLabour(jobId);
   const materials = useMaterials(jobId);
   const times = useTimeEntries(jobId);
+  const quotations = useQuery(quotationsQuery(jobId));
+  const invoices = useQuery(customerInvoicesQuery(jobId));
+  const offerConfirmed = hasOfferConfirmation(quotations.data);
+  const invoiced = !invoices.data || invoices.data.some((i) => i.kind === "schluss" && i.status !== "storniert");
+  const shownQty = (m: Material) => (isOfferMaterial(m) ? billedOfferQuantity(m, materialChanges) : m.actual_quantity ?? m.quantity);
+  const [reviewing, setReviewing] = useState<string | null>(null);
   const quoted = quotedLabour(labour.data);
   const extra = extraLabour(labour.data);
   const entries = times.data ?? [];
@@ -74,6 +83,11 @@ export function AusfuehrungWorkspace({
   const [searchOpen, setSearchOpen] = useState(false);
   const [actualQty, setActualQty] = useState<Record<string, string>>({});
   const [productFor, setProductFor] = useState<Material | null>(null);
+  const stateOf = (m: Material) => {
+    const state = materialChangeState(m, materialChanges);
+    // While a change is being saved, the two stored values can briefly disagree.
+    return state === "unreviewed" && actualQty[m.id] != null ? "agreed" : state;
+  };
 
   async function removeExtraLabour(id: string) {
     if (!confirm("Zusatzarbeit inkl. gebuchter Stunden entfernen?")) return;
@@ -97,7 +111,7 @@ export function AusfuehrungWorkspace({
   }
 
   async function saveActualQty(m: Material) {
-    const raw = actualQty[m.id] ?? String(m.actual_quantity ?? "");
+    const raw = actualQty[m.id] ?? String(shownQty(m));
     const qtyErr = quantityError(raw);
     if (qtyErr) {
       dropDraft(m.id);
@@ -107,18 +121,36 @@ export function AusfuehrungWorkspace({
     const offer = isOfferMaterial(m);
     const offered = Number(m.quantity);
     const next = offer && n === offered ? null : n;
+    const entry = offer ? materialChangeEntry(m, materialChanges) : undefined;
+    // An earlier internal quantity stays stored; a later agreed change is kept beside it.
+    const keepInternal = !!entry && (entry.decision === "internal" || entry.billed != null);
     if (offer && !confirm(next == null
       ? `«${m.description}» wieder mit der offerierten Menge ${offered} ${m.unit} verrechnen?`
       : `Vereinbarte Änderung für «${m.description}» speichern?\nVerrechnet werden ${n} ${m.unit} statt offeriert ${offered} ${m.unit}.`)) {
       dropDraft(m.id);
       return;
     }
-    const { error } = await supabase.from("material_requirements").update({ actual_quantity: next }).eq("id", m.id);
-    if (error) {
+    const decide = async (decision: MaterialChangeDecision | null, quantity = 0, billed?: number) => {
+      const rows = await saveMaterialChange(jobId, m.id, decision, quantity, billed);
+      qc.setQueryData(["job", jobId], (old: object | null | undefined) => (old ? { ...old, offer_text_rows: rows } : old));
+    };
+    try {
+      if (keepInternal) {
+        const kept = Number(m.actual_quantity);
+        await (next == null ? decide("internal", kept) : decide("agreed", kept, next));
+      } else {
+        // The decision goes first: without it the new quantity would only count as unreviewed.
+        if (offer && next != null) await decide("agreed", next);
+        const { error } = await supabase.from("material_requirements").update({ actual_quantity: next }).eq("id", m.id);
+        if (error) throw new Error(error.message);
+        if (offer && next == null) await decide(null);
+      }
+    } catch (e) {
+      await Promise.all([qc.invalidateQueries({ queryKey: ["materials", jobId] }), qc.invalidateQueries({ queryKey: ["job", jobId] })]);
       dropDraft(m.id);
-      return toast.error(error.message);
+      return toast.error(e instanceof Error ? e.message : SAVE_FAILED);
     }
-    await qc.invalidateQueries({ queryKey: ["materials", jobId] });
+    await Promise.all([qc.invalidateQueries({ queryKey: ["materials", jobId] }), offer ? qc.invalidateQueries({ queryKey: ["job", jobId] }) : null]);
     dropDraft(m.id);
     toast.success(offer ? "Vereinbarte Mengenänderung gespeichert" : "Menge gespeichert");
   }
@@ -127,8 +159,24 @@ export function AusfuehrungWorkspace({
   const workedHours = entries.reduce((s, e) => s + Number(e.hours), 0);
   const diff = workedHours - quotedHours;
   const offerMaterials = (materials.data ?? []).filter(isOfferMaterial);
-  const changed = (m: Material) => m.actual_quantity != null && Number(m.actual_quantity) !== Number(m.quantity);
-  const changedCount = offerMaterials.filter(changed).length;
+  const changedCount = offerMaterials.filter((m) => stateOf(m) === "agreed").length;
+  const unreviewed = offerMaterials.filter((m) => stateOf(m) === "unreviewed");
+
+  async function review(m: Material, decision: MaterialChangeDecision) {
+    const actual = Number(m.actual_quantity);
+    const qtyErr = quantityError(actual);
+    if (decision === "agreed" && qtyErr) return toast.error(qtyErr);
+    setReviewing(m.id);
+    try {
+      await saveMaterialChange(jobId, m.id, decision, actual);
+      await qc.invalidateQueries({ queryKey: ["job", jobId] });
+      toast.success(decision === "agreed" ? "Als vereinbarte Änderung übernommen" : "Offertmenge bleibt massgebend");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : SAVE_FAILED);
+    } finally {
+      setReviewing(null);
+    }
+  }
   const extraMaterials = (materials.data ?? []).filter((m) => m.source === EXECUTION_SOURCE);
   const extraIds = new Set(extra.map((l) => l.id));
   const fmtH = (n: number) => `${n.toLocaleString("de-CH", { maximumFractionDigits: 2 })} h`;
@@ -158,12 +206,12 @@ export function AusfuehrungWorkspace({
         className="h-11 w-20 text-right text-base tabular"
         type="number"
         inputMode="decimal"
-        value={actualQty[m.id] ?? String(m.actual_quantity ?? m.quantity)}
+        value={actualQty[m.id] ?? String(shownQty(m))}
         onChange={(e) => setActualQty((s) => ({ ...s, [m.id]: e.target.value }))}
         onBlur={() => {
           const draft = actualQty[m.id];
           if (draft == null) return;
-          if (draft.trim() !== "" && Number(draft.replace(",", ".")) === Number(m.actual_quantity ?? m.quantity)) dropDraft(m.id);
+          if (draft.trim() !== "" && Number(draft.replace(",", ".")) === Number(shownQty(m))) dropDraft(m.id);
           else void saveActualQty(m);
         }}
         onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
@@ -257,6 +305,24 @@ export function AusfuehrungWorkspace({
         )}
       </section>
 
+      {unreviewed.length > 0 && active && !invoiced && (
+        <section className="space-y-2 rounded-xl border border-warning/50 bg-warning/10 p-3 text-sm">
+          <h3 className="font-semibold">Materialmengen prüfen</h3>
+          <p>Diese Mengen wurden früher als Ist-Mengen erfasst. Bis zur Prüfung gilt die Offertmenge.</p>
+          <ul className="divide-y rounded-lg border bg-card">
+            {unreviewed.map((m) => (
+              <li key={m.id} className="space-y-2 px-3 py-2.5">
+                <p className="font-medium">{m.description || "–"}<span className="block text-xs font-normal text-muted-foreground">Offerte {Number(m.quantity)} {m.unit} · erfasst {Number(m.actual_quantity)} {m.unit}</span></p>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button variant="outline" className="h-10" disabled={reviewing != null} onClick={() => void review(m, "internal")}>Nur intern</Button>
+                  <Button variant="outline" className="h-10" disabled={reviewing != null} onClick={() => void review(m, "agreed")}>Vereinbart</Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {offerMaterials.length > 0 && (
         <details className="rounded-xl border bg-card">
           <summary className="flex h-12 cursor-pointer items-center justify-between px-3 text-sm font-semibold">
@@ -270,9 +336,15 @@ export function AusfuehrungWorkspace({
           </p>
           <ul className="divide-y border-t">
             {offerMaterials.map((m) => (
-              <li key={m.id} className="flex items-center gap-2 px-3 py-2">
-                <span className="min-w-0 flex-1 text-sm">{m.description || "–"}<span className="block text-xs text-muted-foreground">Offerte {Number(m.quantity)} {m.unit}{changed(m) ? ` · vereinbart ${Number(m.actual_quantity)} ${m.unit}` : ""}</span></span>
-                {offerConfirmed && qtyEditor(m)}
+              <li key={m.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                <span className="min-w-0 flex-1 text-sm">{m.description || "–"}<span className="block text-xs text-muted-foreground">Offerte {Number(m.quantity)} {m.unit}{stateOf(m) === "agreed" ? ` · vereinbart ${Number(shownQty(m))} ${m.unit}` : stateOf(m) === "internal" ? ` · intern ${Number(m.actual_quantity)} ${m.unit}` : stateOf(m) === "unreviewed" ? ` · erfasst ${Number(m.actual_quantity)} ${m.unit}` : ""}</span></span>
+                {offerConfirmed && stateOf(m) !== "unreviewed" && qtyEditor(m)}
+                {active && invoiced && stateOf(m) === "unreviewed" && (
+                  <div className="grid w-full grid-cols-2 gap-2">
+                    <Button variant="outline" className="h-10" disabled={reviewing != null} onClick={() => void review(m, "internal")}>Nur intern</Button>
+                    <Button variant="outline" className="h-10" disabled={reviewing != null} onClick={() => void review(m, "agreed")}>Vereinbart</Button>
+                  </div>
+                )}
               </li>
             ))}
           </ul>

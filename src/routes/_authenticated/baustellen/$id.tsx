@@ -26,7 +26,7 @@ import { OfferteWorkspace } from "@/components/job/Offerte";
 import { AusfuehrungWorkspace } from "@/components/job/Ausfuehrung";
 import { RechnungWorkspace, useCustomerInvoices } from "@/components/job/Rechnung";
 import { DEFAULT_SERVICE_PHOTO_CATEGORY, JOB_TYPE_LABEL, PROJECT_STEPS, address, customerName, displayServiceStatus, formatDate, isOfferLocked, normalizeStatus, type Customer, type Job, type Labour, type Material } from "@/lib/app";
-import { computeQuote, offerReleaseBlockReason } from "@/lib/project-quote";
+import { computeQuote, hasOfferConfirmation, offerReleaseBlockReason } from "@/lib/project-quote";
 import { settingsHourlyRate } from "@/lib/money";
 import { StatusBadge } from "@/components/Brand";
 import { cancelJob, completeJob, isActiveJob, lifecycleLabel, lifecycleOf } from "@/lib/lifecycle";
@@ -68,6 +68,9 @@ function JobPage() {
       return data;
     },
   });
+  const isProject = !!job.data && job.data.job_type !== "service";
+  const offerQuotes = useQuery({ ...quotationsQuery(id), enabled: isProject });
+  const offerInvoices = useQuery({ ...customerInvoicesQuery(id), enabled: isProject });
   const jobTypeRef = useRef(job.data?.job_type);
   jobTypeRef.current = job.data?.job_type;
 
@@ -112,6 +115,9 @@ function JobPage() {
   const service = j.job_type === "service";
   const persisted = normalizeStatus(j.job_type, j.status);
   const viewStep = selectedWorkflowStep ?? persisted;
+  const offerConfirmed = hasOfferConfirmation(offerQuotes.data);
+  const hasFinalInvoice = (offerInvoices.data ?? []).some((i) => i.kind === "schluss" && i.status !== "storniert");
+  const offerLocked = isOfferLocked(j.status) && (offerConfirmed || hasFinalInvoice || !offerQuotes.data || !offerInvoices.data);
 
   const addMaterial = () => { setMat({ job_id: id, quantity: 1, unit: "Stk", status: "Offen" }); };
   const addLabour = () => {
@@ -156,7 +162,7 @@ function JobPage() {
               {!service && (
                 <>
                   <DropdownMenuItem onClick={files.openUpload}><FileUp className="mr-2 h-4 w-4" />Unterlage hochladen</DropdownMenuItem>
-                  {!isOfferLocked(j.status) && (
+                  {!offerLocked && (
                     <>
                       <DropdownMenuItem onClick={addMaterial}><Package className="mr-2 h-4 w-4" />Material manuell</DropdownMenuItem>
                       <DropdownMenuItem onClick={addLabour}><Wrench className="mr-2 h-4 w-4" />Arbeit manuell</DropdownMenuItem>
@@ -272,9 +278,9 @@ function JobPage() {
             });
             if (qErr) { toast.error(qErr.message); return; }
             await invalidateJobDocuments(qc, id);
-            await setStatus("Ausführung");
-            setSelectedWorkflowStep("Ausführung");
-            toast.success("Offerte bestätigt – Ausführung");
+            if (!isOfferLocked(j.status)) await setStatus("Ausführung");
+            setSelectedWorkflowStep(isOfferLocked(j.status) ? persisted : "Ausführung");
+            toast.success(isOfferLocked(j.status) ? "Offerte bestätigt" : "Offerte bestätigt – Ausführung");
           }}
           onComplete={async () => {
             if (!confirm("Projekt wirklich abschliessen? Es erscheint danach im Archiv.")) return;
@@ -435,7 +441,8 @@ function ProjectStepContent({
       return (
         <AusfuehrungWorkspace
           jobId={jobId}
-          offerConfirmed={isOfferLocked(job.status)}
+          materialChanges={job.offer_text_rows}
+          active={isActiveJob(job)}
           onAddPhoto={onAddPhoto}
           onEditMaterial={onEditMaterial}
           onPhotoFiles={onPhotoFiles}

@@ -16,6 +16,7 @@ vi.mock("@/integrations/supabase/client", async () => {
   h.db.client.auth = { getUser: async () => ({ data: { user: { id: "u" } } }) };
   return { supabase: h.db.client };
 });
+vi.mock("@tanstack/react-router", () => ({ Link: ({ children }: any) => <a>{children}</a> }));
 vi.mock("@tanstack/react-start", () => ({ useServerFn: () => vi.fn() }));
 vi.mock("sonner", () => ({ toast: h.toast }));
 vi.mock("@/lib/ai.functions", () => ({ extractServiceCapture: {}, extractProjectExecution: {}, reviseOfferProposal: {}, analyzeJob: {}, generateRubricText: {} }));
@@ -40,11 +41,12 @@ vi.mock("@/components/job/PdfPreview", () => ({
 import { OfferteWorkspace } from "./Offerte";
 import { AusfuehrungWorkspace } from "./Ausfuehrung";
 import { MaterialEditor } from "./MaterialList";
-import { InvoiceRow, invoiceDraft } from "./Rechnung";
+import { InvoiceRow, RechnungWorkspace, invoiceDraft } from "./Rechnung";
 import { invoiceLinesFromActuals, invoiceTotals, sumLines } from "@/lib/customer-invoice";
 import { computeQuote, offerReleaseBlockReason } from "@/lib/project-quote";
 import { LEGACY_OFFER_BILLING_TEXT, OFFER_BILLING_TEXT, hasOfferBillingMark, parseOfferTextRows, storedOfferTextRows, withOfferBillingMark } from "@/lib/offer-editor";
 import { rememberOfferBillingText } from "@/lib/queries";
+import { materialChangeEntries, materialChangeState, withMaterialChange } from "@/lib/material-change";
 import { documentRateBlockReason } from "@/lib/money";
 import { serviceBill, serviceInvoiceLines } from "@/lib/service-billing";
 import { planInvoiceMatches } from "@/lib/invoices";
@@ -55,7 +57,7 @@ const db = () => h.db as ReturnType<typeof createBatchDb>;
 const product = (sales: number | null, extra: object = {}) => ({ id: "p", name: "WC", unit: "Stk", sales_price: sales, purchase_price: null, markup: null, ...extra });
 const labour = (extra: object = {}) => ({ id: "l1", job_id: "job", description: "Montage WC", hours: 10, hourly_rate: 100, source: "manual", rubric: "250", sort_order: 0, ...extra });
 const material = (extra: object = {}) => ({ id: "m1", job_id: "job", description: "WC", quantity: 2, actual_quantity: null, unit: "Stk", source: "manual", rubric: "250", sort_order: 1, products: product(500), ...extra });
-const invoice = (input: { labour?: any[]; times?: any[]; materials?: any[]; discountPercent?: number }) =>
+const invoice = (input: { labour?: any[]; times?: any[]; materials?: any[]; discountPercent?: number; materialChanges?: unknown }) =>
   invoiceLinesFromActuals({ labour: [], times: [], materials: [], defaultRate: 130, markup: 0, ...input });
 
 function mount(node: React.ReactNode) {
@@ -75,6 +77,14 @@ async function openOffer() {
   await settle();
   return { onConfirmed, page: () => view.container.querySelector(".sr-page") as HTMLElement, view };
 }
+function LiveExecution() {
+  const job = useQuery({ queryKey: ["job", "job"], queryFn: async () => (await supabase.from("jobs").select("*").eq("id", "job").maybeSingle()).data });
+  if (!job.data) return null;
+  return <AusfuehrungWorkspace jobId="job" materialChanges={job.data.offer_text_rows} onAddPhoto={() => {}} onEditMaterial={() => {}} onPhotoFiles={() => {}} />;
+}
+const confirmOffer = () => { db().tables.quotations = [{ id: "q1", job_id: "job", status: "Bestätigt", total: 2162, created_at: "2026-12-02" }]; };
+const billed = () => invoice({ materials: db().rows("material_requirements"), materialChanges: db().rows("jobs")[0].offer_text_rows });
+
 const pdfText = () => h.pdf.mock.calls.at(-1)?.[0].textContent as string;
 
 beforeEach(() => {
@@ -131,7 +141,8 @@ describe("Auftrag 13: Projektabrechnung", () => {
     const r = invoice({ materials: [material(), material({ id: "e", source: "estimate", quantity: 9 })] });
     expect(r.lines.map((l) => l.qty)).toEqual([2]);
 
-    mount(<AusfuehrungWorkspace jobId="job" onAddPhoto={() => {}} onEditMaterial={() => {}} onPhotoFiles={() => {}} />);
+    confirmOffer();
+    mount(<LiveExecution />);
     const input = await screen.findByLabelText("Verrechnete Menge WC");
     vi.mocked(window.confirm).mockReturnValue(false);
     fireEvent.change(input, { target: { value: "5" } });
@@ -144,13 +155,14 @@ describe("Auftrag 13: Projektabrechnung", () => {
 
   it("E: berücksichtigt vereinbarte Materialänderungen und Nachträge", async () => {
     db().rows("material_requirements").push(material({ id: "x", description: "Siphon", source: "execution", quantity: 0, actual_quantity: 3, products: product(20, { name: "Siphon" }) }));
-    mount(<AusfuehrungWorkspace jobId="job" onAddPhoto={() => {}} onEditMaterial={() => {}} onPhotoFiles={() => {}} />);
+    confirmOffer();
+    mount(<LiveExecution />);
     const input = await screen.findByLabelText("Verrechnete Menge WC");
     fireEvent.change(input, { target: { value: "1" } });
     fireEvent.blur(input);
     await waitFor(() => expect(db().rows("material_requirements")[0].actual_quantity).toBe(1));
     expect(db().rows("material_requirements")[0].quantity).toBe(2);
-    const r = invoice({ materials: db().rows("material_requirements") });
+    const r = billed();
     expect(r.offerGross).toBe(500);
     expect(r.extraNet).toBe(60);
     expect(computeQuote([], db().rows("material_requirements"), 8.1, 0).materialTotal).toBe(1000);
@@ -159,6 +171,7 @@ describe("Auftrag 13: Projektabrechnung", () => {
     fireEvent.change(input, { target: { value: "2" } });
     fireEvent.blur(input);
     await waitFor(() => expect(db().rows("material_requirements")[0].actual_quantity).toBeNull());
+    await waitFor(() => expect(materialChangeEntries(db().rows("jobs")[0].offer_text_rows)).toEqual([]));
   });
 
   it("E: manuelles Zusatzmaterial speichert die verrechnete Menge und kann bepreist werden", async () => {
@@ -303,5 +316,149 @@ describe("Auftrag 13: Offertfreigabe und Dokumente", () => {
 
   it("speichert die Kennzeichnung nur einmal", () => {
     expect(withOfferBillingMark(withOfferBillingMark([]))).toHaveLength(1);
+  });
+});
+
+describe("Auftrag 13: Bestätigung und historische Ist-Mengen", () => {
+  async function openInvoice() {
+    function Live() {
+      const job = useQuery({ queryKey: ["job", "job"], queryFn: async () => (await supabase.from("jobs").select("*").eq("id", "job").maybeSingle()).data });
+      return job.data ? <RechnungWorkspace job={job.data} /> : null;
+    }
+    const view = mount(<Live />);
+    await screen.findByText("Rechnungsbetrag");
+    await settle();
+    return view;
+  }
+
+  it("A: erstellt ohne Offertbestätigung keine Schlussrechnung, auch bei Status Ausführung", async () => {
+    db().rows("jobs")[0].status = "Ausführung";
+    db().tables.quotations = [{ id: "q1", job_id: "job", status: "Versendet", total: 2162, created_at: "2026-12-02" }];
+    await openInvoice();
+    expect(screen.getByText(/noch nicht bestätigt/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
+    const create = screen.queryByRole("button", { name: "Schlussrechnung erstellen" });
+    if (create) fireEvent.click(create);
+    await settle();
+    expect(db().rows("customer_invoices")).toHaveLength(0);
+  });
+
+  it("A: eine Akontorechnung sperrt eine unbestätigte Offerte nicht", async () => {
+    await openInvoice();
+    fireEvent.click(screen.getByRole("button", { name: "Akontorechnung" }));
+    fireEvent.change(await screen.findByPlaceholderText("z.B. 5000"), { target: { value: "500" } });
+    fireEvent.click(screen.getByRole("button", { name: "Akontorechnung erstellen" }));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Akontorechnung erstellt"));
+    await settle();
+    expect(db().rows("customer_invoices")).toHaveLength(1);
+    expect(db().rows("jobs")[0].status).toBe("Offerte");
+    expect(db().rows("quotations")).toHaveLength(0);
+  });
+
+  it("A: mit Bestätigung wird die Schlussrechnung erstellt und das Projekt rückt vor", async () => {
+    db().rows("jobs")[0].status = "Ausführung";
+    confirmOffer();
+    await openInvoice();
+    expect(screen.queryByText(/noch nicht bestätigt/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Schlussrechnung erstellen" }));
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Schlussrechnung erstellt"));
+    expect(db().rows("customer_invoices")[0]).toMatchObject({ kind: "schluss", net: 2000 });
+    expect(db().rows("jobs")[0].status).toBe("Rechnung");
+  });
+
+  it("A: prüft die Bestätigung beim Speichern erneut", async () => {
+    db().rows("jobs")[0].status = "Ausführung";
+    confirmOffer();
+    await openInvoice();
+    fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
+    const create = await screen.findByRole("button", { name: "Schlussrechnung erstellen" });
+    db().tables.quotations = [];
+    fireEvent.click(create);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(expect.stringContaining("noch nicht bestätigt")));
+    expect(db().rows("customer_invoices")).toHaveLength(0);
+  });
+
+  it("A: ein aktives Altprojekt ohne Bestätigung kann bestätigt werden, abgeschlossene bleiben gesperrt", async () => {
+    db().rows("jobs")[0].status = "Ausführung";
+    const { onConfirmed } = await openOffer();
+    expect(screen.getByText(/keine Offertbestätigung gespeichert/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Kunde hat bestätigt/ }));
+    expect(onConfirmed).toHaveBeenCalledTimes(1);
+    cleanup();
+    db().rows("jobs")[0].lifecycle_status = "completed";
+    await openOffer();
+    expect(screen.queryByRole("button", { name: /Kunde hat bestätigt/ })).toBeNull();
+    cleanup();
+    db().rows("jobs")[0].lifecycle_status = null;
+    db().tables.customer_invoices = [invoiceDraft({ id: "inv", job_id: "job", title: "Bad", lines: [], net: 0, vat_rate: 8.1, vat: 0, total: 0, amount_due: 0 })];
+    await openOffer();
+    expect(screen.queryByRole("button", { name: /Kunde hat bestätigt/ })).toBeNull();
+    expect(db().writes).toEqual([]);
+  });
+
+  it("B: historische Ist-Mengen werden nicht ungeprüft verrechnet", () => {
+    const r = invoice({ materials: [material({ actual_quantity: 1 })] });
+    expect(r.offerGross).toBe(1000);
+    expect(r.unreviewedChanges).toBe(1);
+    expect(invoice({ materials: [material({ actual_quantity: 2 })] }).unreviewedChanges).toBe(0);
+    expect(invoice({ materials: [material({ source: "execution", quantity: 0, actual_quantity: 3 })] }).extraNet).toBe(1500);
+    const stale = withMaterialChange([], "m1", "agreed", 4);
+    expect(materialChangeState(material({ actual_quantity: 1 }), stale)).toBe("unreviewed");
+  });
+
+  it("B: ungeprüfte Mengen blockieren die Schlussrechnung und lassen sich bewusst prüfen", async () => {
+    db().rows("jobs")[0].status = "Ausführung";
+    confirmOffer();
+    db().rows("material_requirements")[0].actual_quantity = 1;
+    await openInvoice();
+    expect(screen.getByText(/noch nicht geprüft/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
+    expect(screen.queryByRole("button", { name: "Schlussrechnung erstellen" })).toBeNull();
+    cleanup();
+
+    mount(<LiveExecution />);
+    fireEvent.click(await screen.findByRole("button", { name: "Nur intern" }));
+    await waitFor(() => expect(screen.queryByText("Materialmengen prüfen")).toBeNull());
+    expect(db().rows("material_requirements")[0].actual_quantity).toBe(1);
+    expect(billed()).toMatchObject({ offerGross: 1000, unreviewedChanges: 0 });
+
+    const input = screen.getByLabelText("Verrechnete Menge WC") as HTMLInputElement;
+    expect(input.value).toBe("2");
+    fireEvent.change(input, { target: { value: "3" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(billed().offerGross).toBe(1500));
+    expect(db().rows("material_requirements")[0].actual_quantity).toBe(1);
+    expect(materialChangeEntries(storedOfferTextRows([], db().rows("jobs")[0].offer_text_rows))).toHaveLength(1);
+  });
+
+  it("B: eine geprüfte historische Menge kann als vereinbart übernommen werden", async () => {
+    confirmOffer();
+    db().rows("material_requirements")[0].actual_quantity = 1;
+    mount(<LiveExecution />);
+    fireEvent.click(await screen.findByRole("button", { name: "Vereinbart" }));
+    await waitFor(() => expect((screen.getByLabelText("Verrechnete Menge WC") as HTMLInputElement).value).toBe("1"));
+    expect(billed()).toMatchObject({ offerGross: 500, unreviewedChanges: 0 });
+    expect(db().rows("material_requirements")[0]).toMatchObject({ quantity: 2, actual_quantity: 1 });
+  });
+
+  it("B: eine bereits ausgestellte Rechnung bleibt unverändert", async () => {
+    db().rows("jobs")[0].status = "Rechnung";
+    db().rows("material_requirements")[0].actual_quantity = 1;
+    const t = invoiceTotals(1500, 8.1, 0);
+    db().tables.customer_invoices = [invoiceDraft({ id: "inv", number: "RE-2026-001", job_id: "job", title: "Bad", lines: [], net: t.net, vat_rate: 8.1, vat: t.vat, total: t.total, amount_due: t.amountDue })];
+    const before = structuredClone(db().tables);
+    await openInvoice();
+    expect(screen.queryByText(/noch nicht bestätigt/)).toBeNull();
+    expect(screen.queryByText(/noch nicht geprüft/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /neu berechnen/ })).toBeNull();
+    cleanup();
+    mount(<LiveExecution />);
+    await screen.findByText(/Material aus Offerte/);
+    await settle();
+    expect(screen.queryByText("Materialmengen prüfen")).toBeNull();
+    expect(db().writes).toEqual([]);
+    expect(db().tables.customer_invoices).toEqual(before.customer_invoices);
+    expect(db().tables.material_requirements).toEqual(before.material_requirements);
   });
 });

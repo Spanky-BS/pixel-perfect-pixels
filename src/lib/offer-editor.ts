@@ -1,4 +1,5 @@
 import type { Labour, Material } from "@/lib/app";
+import { materialChangeEntries } from "@/lib/material-change";
 import { labourQuoteAmount, linkedProduct } from "@/lib/project-quote";
 import { isBillablePrice, isBillableQuantity, lineAmount } from "@/lib/money";
 import { unitSalesPrice } from "@/lib/products";
@@ -57,9 +58,10 @@ export function withOfferBillingMark(value: unknown): unknown[] {
   return hasOfferBillingMark(list) ? list : [...list, { ...BILLING_MARK }];
 }
 
-/** Text rows to store; an existing mark survives edits. */
+/** Text rows to store; hidden entries survive edits. */
 export function storedOfferTextRows(rows: OfferTextRow[], previous: unknown): unknown[] {
-  return hasOfferBillingMark(previous) ? withOfferBillingMark(rows) : rows;
+  const list = [...rows, ...materialChangeEntries(previous)];
+  return hasOfferBillingMark(previous) ? withOfferBillingMark(list) : list;
 }
 
 export function offerBillingText(input: { textRows: unknown; issued: boolean }) {

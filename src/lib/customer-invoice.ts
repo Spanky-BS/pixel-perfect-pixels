@@ -3,6 +3,7 @@ import type { Data as QrBillData } from "swissqrbill/types";
 import { COMPANY } from "@/lib/company";
 import { unitSalesPrice, type Product } from "@/lib/products";
 import { rubricOf } from "@/lib/rubrics";
+import { billedOfferQuantity, materialChangeState } from "@/lib/material-change";
 import { classifyHourlyRate, discountAmount, documentTotals, isBillablePrice, isBillableQuantity, lineAmount, round2, round5, sumAmounts } from "@/lib/money";
 
 export { round2, round5 };
@@ -12,13 +13,13 @@ export type InvoiceLine = { kind: "arbeit" | "material" | "akonto" | "rabatt"; e
 
 type LabourIn = { id: string; description: string; rubric?: string | null; hourly_rate: number | string | null; hours?: number | string | null; source?: string | null };
 type TimeIn = { labour_item_id: string | null; hours: number | string };
-type MaterialIn = { description: string; rubric?: string | null; unit: string; quantity: number | string; actual_quantity?: number | string | null; source?: string | null; products?: Product | Product[] | null };
+type MaterialIn = { id?: string | null; description: string; rubric?: string | null; unit: string; quantity: number | string; actual_quantity?: number | string | null; source?: string | null; products?: Product | Product[] | null };
 
 /**
  * Project invoice: offered work is billed as offered (offer hours); only extra work recorded in
  * Ausführung (source "execution") is billed by its booked hours. Daily work time without a position
- * is internal (Nachkalkulation only). Material: offered quantity, unless an agreed change was
- * deliberately stored in actual_quantity. Extra material (source "execution") is billed on top.
+ * is internal (Nachkalkulation only). Material: offered quantity, unless a deviation in actual_quantity
+ * was recorded as agreed. Extra material (source "execution") is billed on top.
  */
 export function invoiceLinesFromActuals(input: {
   labour: LabourIn[];
@@ -29,6 +30,10 @@ export function invoiceLinesFromActuals(input: {
   markup: number;
   /** Offer-wide discount in %; applies to offered positions only, never to Nachverrechnung. */
   discountPercent?: number;
+  /** Stored decisions about deviations of offer material (jobs.offer_text_rows). */
+  materialChanges?: unknown;
+  /** Only to compare with an invoice issued before decisions existed. */
+  legacyActuals?: boolean;
 }) {
   const lines: InvoiceLine[] = [];
   let hours = 0;
@@ -55,9 +60,14 @@ export function invoiceLinesFromActuals(input: {
     lines.push({ kind: "arbeit", rubric: rubricOf(l), description: l.description || "Arbeit", qty: round2(h), unit: "h", price: classified.rate, amount: lineAmount(h, classified.rate), ...(extra ? { extra } : {}) });
   }
   let unpriced = 0;
+  let unreviewedChanges = 0;
   for (const m of input.materials) {
     if (m.source === "estimate") continue;
-    const rawQty = m.actual_quantity != null ? m.actual_quantity : m.quantity;
+    const change = materialChangeState(m, input.materialChanges);
+    if (change === "unreviewed") unreviewedChanges += 1;
+    const rawQty = m.source === "execution" || (change === "unreviewed" && input.legacyActuals)
+      ? m.actual_quantity ?? m.quantity
+      : billedOfferQuantity(m, input.materialChanges);
     if (!isBillableQuantity(rawQty)) {
       invalidQuantities += 1;
       continue;
@@ -79,7 +89,7 @@ export function invoiceLinesFromActuals(input: {
   if (discount > 0) {
     lines.push({ kind: "rabatt", description: `Rabatt ${pct.toLocaleString("de-CH")} % auf Offerte`, qty: 1, unit: "", price: -discount, amount: -discount });
   }
-  return { lines, hours: round2(hours), unpriced, unresolvedRates, invalidQuantities, offerGross, offerNet: round2(offerGross - discount), discount, extraNet };
+  return { lines, hours: round2(hours), unpriced, unreviewedChanges, unresolvedRates, invalidQuantities, offerGross, offerNet: round2(offerGross - discount), discount, extraNet };
 }
 
 /** Net → VAT → total (5 Rappen) → minus already invoiced Akonto (incl. VAT) → amount due. */

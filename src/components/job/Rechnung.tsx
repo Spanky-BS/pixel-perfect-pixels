@@ -14,10 +14,11 @@ import { useLabour } from "@/components/job/LabourList";
 import { useMaterials } from "@/components/job/MaterialList";
 import { useTimeEntries } from "@/components/job/Ausfuehrung";
 import { offerNumber } from "@/components/job/Offerte";
-import { customerInvoicesQuery, invalidateJobDocuments, rememberOfferBillingText, settingsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
 import { COMPANY } from "@/lib/company";
 import { PROJECT_STEPS, address, customerName, defaultTechnician, formatCHF, normalizeStatus, type Customer, type Job } from "@/lib/app";
-import { computeQuote } from "@/lib/project-quote";
+import { isActiveJob } from "@/lib/lifecycle";
+import { OFFER_NOT_CONFIRMED, computeQuote, hasOfferConfirmation } from "@/lib/project-quote";
 import { groupByRubric } from "@/lib/rubrics";
 import { SERVICE_REPORT_CSS } from "@/lib/service-report";
 import { appendQrBillPage, downloadFile, elementToPdf } from "@/lib/pdf";
@@ -56,6 +57,8 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const materials = useMaterials(jobId);
   const times = useTimeEntries(jobId);
   const invoices = useCustomerInvoices(jobId);
+  const quotations = useQuery(quotationsQuery(jobId));
+  const confirmed = hasOfferConfirmation(quotations.data);
   const [akontoOpen, setAkontoOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [condOpen, setCondOpen] = useState(false);
@@ -65,6 +68,10 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const markup = Number(s?.default_material_markup ?? 0);
   const payDays = Number(s?.invoice_payment_days ?? 30);
   const iban = ibanStatus(s?.iban);
+  const list = invoices.data ?? [];
+  const akontos = list.filter((i) => i.kind === "akonto" && i.status !== "storniert");
+  const akontoSum = round2(akontos.reduce((sum, i) => sum + Number(i.total), 0));
+  const schluss = list.find((i) => i.kind === "schluss" && i.status !== "storniert");
   const actual = invoiceLinesFromActuals({
     labour: labour.data ?? [],
     times: times.data ?? [],
@@ -72,11 +79,10 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
     defaultRate: settingsHourlyRate(s) ?? 0,
     markup,
     discountPercent: Number(job.offer_discount_percent ?? 0),
+    materialChanges: job.offer_text_rows,
+    // An invoice issued earlier keeps being compared with the quantities it was built from.
+    legacyActuals: !!schluss,
   });
-  const list = invoices.data ?? [];
-  const akontos = list.filter((i) => i.kind === "akonto" && i.status !== "storniert");
-  const akontoSum = round2(akontos.reduce((sum, i) => sum + Number(i.total), 0));
-  const schluss = list.find((i) => i.kind === "schluss" && i.status !== "storniert");
   const preview = invoiceTotals(sumLines(actual.lines), vatRate, akontoSum);
   const quote = computeQuote(labour.data, materials.data as never, vatRate, markup, Number(job.offer_discount_percent ?? 0));
   const offerNet = round2(quote.subtotal);
@@ -85,10 +91,12 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
     void invalidateJobDocuments(qc, jobId);
   };
 
-  async function moveToRechnung() {
+  const reviewHint = `${actual.unreviewedChanges} Materialmenge${actual.unreviewedChanges === 1 ? "" : "n"} aus der Ausführung noch nicht geprüft. Bitte im Schritt «Ausführung» entscheiden, ob die Abweichung vereinbart ist.`;
+
+  async function moveToRechnung(offerConfirmed = confirmed) {
     const cur = PROJECT_STEPS.indexOf(normalizeStatus(job.job_type, job.status) as (typeof PROJECT_STEPS)[number]);
-    if (cur >= 0 && cur < PROJECT_STEPS.indexOf("Rechnung")) {
-      if (cur < PROJECT_STEPS.indexOf("Ausführung")) await rememberOfferBillingText(jobId).catch(() => toast.error("Offerttext konnte nicht gespeichert werden."));
+    // Moving on locks the offer, so only a confirmed offer advances.
+    if (offerConfirmed && cur >= 0 && cur < PROJECT_STEPS.indexOf("Rechnung")) {
       await supabase.from("jobs").update({ status: "Rechnung" }).eq("id", jobId);
       qc.invalidateQueries({ queryKey: ["jobs"] });
     }
@@ -113,6 +121,10 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
       setCondOpen(false);
       return refresh();
     }
+    const fresh = await supabase.from("quotations").select("status").eq("job_id", jobId);
+    if (fresh.error) return toast.error("Offertstatus konnte nicht geprüft werden. Bitte erneut versuchen.");
+    if (!hasOfferConfirmation(fresh.data)) return toast.error(OFFER_NOT_CONFIRMED);
+    if (actual.unreviewedChanges > 0) return toast.error(reviewHint);
     const blocked = documentRateBlockReason(actual.unresolvedRates, actual.invalidQuantities);
     if (blocked) return toast.error(blocked);
     if (!actual.lines.length) return toast.error("Noch keine Stunden oder kein Material erfasst");
@@ -136,7 +148,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         amount_due: preview.amountDue,
       });
       if (error) return toast.error(error.message);
-      await moveToRechnung();
+      await moveToRechnung(true);
       toast.success("Schlussrechnung erstellt");
       setCondOpen(false);
       refresh();
@@ -147,6 +159,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
 
   async function recalc() {
     if (!schluss) return;
+    if (actual.unreviewedChanges > 0) return toast.error(reviewHint);
     const blocked = documentRateBlockReason(actual.unresolvedRates, actual.invalidQuantities);
     if (blocked) return toast.error(blocked);
     if (!confirm("Schlussrechnung mit den aktuellen Zahlen aus Offerte und Ausführung neu berechnen?")) return;
@@ -173,6 +186,20 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         )}
       </section>
 
+      {!schluss && isActiveJob(job) && invoices.data && quotations.data && !confirmed && (
+        <div className="flex gap-2.5 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <p>{OFFER_NOT_CONFIRMED} Die Schlussrechnung kann erst danach erstellt werden. Akontorechnungen sind weiterhin möglich.</p>
+        </div>
+      )}
+      {quotations.isError && <p className="px-1 text-xs text-destructive">Offertstatus konnte nicht geladen werden. Bitte Seite neu laden.</p>}
+      {!schluss && isActiveJob(job) && actual.unreviewedChanges > 0 && (
+        <div className="flex gap-2.5 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <p>{reviewHint}</p>
+        </div>
+      )}
+
       {(iban !== "ok" || actual.unpriced > 0 || actual.unresolvedRates > 0 || actual.invalidQuantities > 0) && (
         <div className="flex gap-2.5 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
@@ -188,8 +215,8 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
 
       <p className="px-1 text-sm text-muted-foreground">Abgerechnet wird gemäss bestätigter Offerte, zuzüglich vereinbarter Änderungen und Zusatzleistungen. Erfasste Arbeitszeit dient nur der internen Kontrolle.</p>
       <section className="list-group">
-        <SumRow label="Bestätigte Offerte" hint={quote.discountTotal > 0 ? `inkl. Rabatt ${formatCHF(quote.discountTotal)}` : undefined} value={offerNet} />
-        {Math.abs(changes) >= 0.01 && <SumRow label="Mengenänderungen Material" hint="Vereinbarte Änderungen aus der Ausführung" value={changes} />}
+        <SumRow label={confirmed || schluss || !quotations.data ? "Bestätigte Offerte" : "Offerte (nicht bestätigt)"} hint={quote.discountTotal > 0 ? `inkl. Rabatt ${formatCHF(quote.discountTotal)}` : undefined} value={offerNet} />
+        {Math.abs(changes) >= 0.01 && <SumRow label="Mengenänderungen Material" hint={actual.unreviewedChanges > 0 && schluss ? "Mengen aus der Ausführung" : "Vereinbarte Änderungen aus der Ausführung"} value={changes} />}
         <SumRow label="Nachverrechnung aus Ausführung" hint="Vereinbarte Zusatzarbeit & Zusatzmaterial" value={actual.extraNet} />
         <SumRow label={`MWST ${vatRate}%`} value={preview.vat} />
         {preview.roundingDiff !== 0 && <SumRow label="Rundungsdifferenz" value={preview.roundingDiff} />}
@@ -212,7 +239,11 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
           </button>
           <button
             data-workflow-target="project-invoice"
-            onClick={() => setCondOpen(true)}
+            onClick={() => {
+              if (!schluss && quotations.data && !confirmed) return toast.error(OFFER_NOT_CONFIRMED);
+              if (!schluss && actual.unreviewedChanges > 0) return toast.error(reviewHint);
+              setCondOpen(true);
+            }}
             disabled={creating || (!schluss && !actual.lines.length)}
             className="flex h-12 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-50"
           >
