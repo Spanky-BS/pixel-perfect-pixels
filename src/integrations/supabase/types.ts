@@ -958,41 +958,29 @@ export type Database = {
       }
       quotations: {
         Row: {
-          confirmed_at: string | null
           created_at: string
           id: string
           job_id: string | null
-          sent_at: string | null
-          snapshot: Json | null
           status: string
           total: number | null
           user_id: string
-          version: number | null
         }
         ComputedFields: never
         Insert: {
-          confirmed_at?: string | null
           created_at?: string
           id?: string
           job_id?: string | null
-          sent_at?: string | null
-          snapshot?: Json | null
           status?: string
           total?: number | null
           user_id?: string
-          version?: number | null
         }
         Update: {
-          confirmed_at?: string | null
           created_at?: string
           id?: string
           job_id?: string | null
-          sent_at?: string | null
-          snapshot?: Json | null
           status?: string
           total?: number | null
           user_id?: string
-          version?: number | null
         }
         Relationships: [
           {
@@ -1705,10 +1693,6 @@ export type Database = {
       begin_save_operation: {
         Args: { p_job_id: string; p_kind: string; p_operation_id: string }
         Returns: boolean
-      }
-      release_offer: {
-        Args: { p_job_id: string; p_action: string; p_expected_version: number; p_snapshot?: Json; p_quotation_id?: string }
-        Returns: Database["public"]["Tables"]["quotations"]["Row"]
       }
       save_cost_estimate: {
         Args: { p_job_id: string; p_operation_id: string; p_payload: Json }
