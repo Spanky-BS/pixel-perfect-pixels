@@ -185,9 +185,6 @@ export type Database = {
           akonto_deducted: number
           amount_due: number
           billing_address: string | null
-          cancel_reason: string | null
-          cancelled_at: string | null
-          cancels_invoice_id: string | null
           created_at: string
           due_date: string
           id: string
@@ -198,11 +195,8 @@ export type Database = {
           net: number
           number: string
           paid_at: string | null
-          pdf_path: string | null
-          released_at: string | null
           rubric_texts: NonNullable<Json>
           sent_at: string | null
-          snapshot: Json | null
           status: string
           terms_text: string | null
           title: string
@@ -216,9 +210,6 @@ export type Database = {
           akonto_deducted?: number
           amount_due?: number
           billing_address?: string | null
-          cancel_reason?: string | null
-          cancelled_at?: string | null
-          cancels_invoice_id?: string | null
           created_at?: string
           due_date: string
           id?: string
@@ -229,11 +220,8 @@ export type Database = {
           net?: number
           number: string
           paid_at?: string | null
-          pdf_path?: string | null
-          released_at?: string | null
           rubric_texts?: NonNullable<Json>
           sent_at?: string | null
-          snapshot?: Json | null
           status?: string
           terms_text?: string | null
           title?: string
@@ -246,9 +234,6 @@ export type Database = {
           akonto_deducted?: number
           amount_due?: number
           billing_address?: string | null
-          cancel_reason?: string | null
-          cancelled_at?: string | null
-          cancels_invoice_id?: string | null
           created_at?: string
           due_date?: string
           id?: string
@@ -259,11 +244,8 @@ export type Database = {
           net?: number
           number?: string
           paid_at?: string | null
-          pdf_path?: string | null
-          released_at?: string | null
           rubric_texts?: NonNullable<Json>
           sent_at?: string | null
-          snapshot?: Json | null
           status?: string
           terms_text?: string | null
           title?: string
@@ -1724,19 +1706,7 @@ export type Database = {
         Args: { p_job_id: string; p_kind: string; p_operation_id: string }
         Returns: boolean
       }
-      cancel_customer_invoice: {
-        Args: { p_credit_number: string; p_invoice_id: string; p_reason: string; p_snapshot: Json }
-        Returns: Database["public"]["Tables"]["customer_invoices"]["Row"]
-      }
-      complete_invoice_pdf: {
-        Args: { p_invoice_id: string; p_pdf_path: string }
-        Returns: Database["public"]["Tables"]["customer_invoices"]["Row"]
-      }
       offer_content: { Args: { p_snapshot: Json }; Returns: Json }
-      release_customer_invoice: {
-        Args: { p_invoice_id: string; p_pdf_path: string; p_snapshot: Json }
-        Returns: Database["public"]["Tables"]["customer_invoices"]["Row"]
-      }
       release_offer: {
         Args: {
           p_action: string
