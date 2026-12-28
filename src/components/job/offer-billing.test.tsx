@@ -43,6 +43,7 @@ import { AusfuehrungWorkspace } from "./Ausfuehrung";
 import { MaterialEditor } from "./MaterialList";
 import { InvoiceRow, RechnungWorkspace, invoiceDraft } from "./Rechnung";
 import { invoiceLinesFromActuals, invoiceTotals, sumLines } from "@/lib/customer-invoice";
+import { buildOfferSnapshot } from "@/lib/offer-snapshot";
 import { computeQuote, offerReleaseBlockReason } from "@/lib/project-quote";
 import { LEGACY_OFFER_BILLING_TEXT, OFFER_BILLING_TEXT, hasOfferBillingMark, parseOfferTextRows, storedOfferTextRows, withOfferBillingMark } from "@/lib/offer-editor";
 import { MATERIAL_CHANGE_CONFLICT, rememberOfferBillingText, saveMaterialChange, saveOfferTextRows } from "@/lib/queries";
@@ -82,7 +83,11 @@ function LiveExecution() {
   if (!job.data) return null;
   return <AusfuehrungWorkspace jobId="job" materialChanges={job.data.offer_text_rows} onAddPhoto={() => {}} onEditMaterial={() => {}} onPhotoFiles={() => {}} />;
 }
-const confirmOffer = () => { db().tables.quotations = [{ id: "q1", job_id: "job", status: "Bestätigt", total: 2162, created_at: "2026-12-02" }]; };
+const confirmOffer = () => {
+  const j = db().rows("jobs")[0];
+  const snapshot = buildOfferSnapshot({ job: j, labour: db().rows("labour_items"), materials: db().rows("material_requirements"), settings: db().rows("settings")[0], billingText: OFFER_BILLING_TEXT });
+  db().tables.quotations = [{ id: "q1", job_id: "job", status: "Bestätigt", total: snapshot.totals.total, created_at: "2026-12-02", version: 1, snapshot, confirmed_at: "2026-12-02T10:00:00Z", sent_at: null }];
+};
 const billed = () => invoice({ materials: db().rows("material_requirements"), materialChanges: db().rows("jobs")[0].offer_text_rows });
 
 const pdfText = () => h.pdf.mock.calls.at(-1)?.[0].textContent as string;
@@ -243,10 +248,12 @@ describe("Auftrag 13: Offertfreigabe und Dokumente", () => {
     db().tables.labour_items = [labour({ hourly_rate: 0 })];
     db().tables.material_requirements = [material({ products: product(0) })];
     const { onConfirmed } = await openOffer();
-    fireEvent.click(screen.getByRole("button", { name: /Kunde hat bestätigt/ }));
-    expect(onConfirmed).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Per E-Mail senden" }));
     await waitFor(() => expect(db().rows("quotations")).toHaveLength(1));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: /Kunde hat bestätigt/ }));
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    expect(db().rows("quotations")).toHaveLength(1);
     expect(h.toast.error).not.toHaveBeenCalled();
   });
 
@@ -383,7 +390,9 @@ describe("Auftrag 13: Bestätigung und historische Ist-Mengen", () => {
     const { onConfirmed } = await openOffer();
     expect(screen.getByText(/keine Offertbestätigung gespeichert/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Kunde hat bestätigt/ }));
-    expect(onConfirmed).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    db().tables.quotations = [];
+    db().writes = [];
     cleanup();
     db().rows("jobs")[0].lifecycle_status = "completed";
     await openOffer();

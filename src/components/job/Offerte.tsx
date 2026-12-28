@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CheckCircle2, ChevronRight, Download, Mail, Plus, Tag, XCircle } from "lucide-react";
+import { CheckCircle2, Download, Mail, XCircle } from "lucide-react";
 import { elementToPdf, downloadFile } from "@/lib/pdf";
 import { PdfPreview } from "@/components/job/PdfPreview";
 import { greeting, sendPdfByMail, signature } from "@/lib/mail";
@@ -12,11 +13,8 @@ import { useMaterials } from "@/components/job/MaterialList";
 import { ProductSearch } from "@/components/job/ProductSearch";
 import { Row } from "@/components/job/Kalkulation";
 import { customerInvoicesQuery, invalidateJobDocuments, quotationsQuery, rememberOfferBillingText, settingsQuery } from "@/lib/queries";
-import { COMPANY } from "@/lib/company";
 import {
   STANDARD_WORK_POSITIONS,
-  address,
-  defaultTechnician,
   formatCHF,
   formatDate,
   isOfferLocked,
@@ -26,26 +24,25 @@ import {
   type Labour,
   type Material,
 } from "@/lib/app";
-import { computeQuote, hasOfferConfirmation, offerReleaseBlockReason, quoteDiscountPercent, quotedLabour } from "@/lib/project-quote";
-import { unitSalesPrice } from "@/lib/products";
+import { computeQuote, hasOfferConfirmation, offerReleaseBlockReason, quotedLabour } from "@/lib/project-quote";
 import { isActiveJob } from "@/lib/lifecycle";
 import { round5 } from "@/lib/customer-invoice";
 import { documentRateBlockReason, isBillableQuantity, settingsHourlyRate } from "@/lib/money";
 import { ExclusionsSection, OfferRubrics } from "@/components/job/OfferRubrics";
-import { OFFER_BILLING_TEXT, hasOfferBillingMark, offerBillingText, offerRows, type OfferRow } from "@/lib/offer-editor";
-import { effectiveExclusions, groupByRubric, rubricByCode } from "@/lib/rubrics";
+import { OFFER_BILLING_TEXT, hasOfferBillingMark, offerBillingText, offerRows } from "@/lib/offer-editor";
+import { buildOfferSnapshot, canonical, confirmedOffer, legacyConfirmation, offerDocumentNumber, offerNumber, offerVersions, parseOfferSnapshot, sameOfferContent, snapshotRows, type OfferSnapshot, type OfferVersion, type QuotationLike } from "@/lib/offer-snapshot";
+import { OFFER_RELEASE_CONFLICT, OFFER_RELEASE_FAILED, offerInputsCurrent, releaseOffer } from "@/lib/offer-release";
+import { groupByRubric, rubricByCode } from "@/lib/rubrics";
 import { JobHints } from "@/components/job/JobHints";
 import { EstimateSuggestions } from "@/components/job/EstimateSuggestions";
 import { useAnalyzeAndApply } from "@/components/job/AiAnalysis";
 import type { HintSnapshot } from "@/lib/job-hints";
 
+export { offerNumber };
+
 const seedingJobs = new Set<string>();
 
 type JobWithCustomer = Job & { customers?: (Pick<Customer, "id" | "company_name" | "first_name" | "last_name"> & Partial<Customer>) | null | undefined };
-
-export function offerNumber(job: Pick<Job, "id" | "created_at">) {
-  return `OF-${new Date(job.created_at).getFullYear()}-${job.id.slice(0, 6).toUpperCase()}`;
-}
 
 export function OfferteWorkspace({
   job,
@@ -71,30 +68,99 @@ export function OfferteWorkspace({
   const labour = useLabour(jobId);
   const materials = useMaterials(jobId);
   const [productFor, setProductFor] = useState<Material | null>(null);
+  const [choice, setChoice] = useState<string | null>(null);
+  const [releasing, setReleasing] = useState(false);
+  const releasingRef = useRef(false);
+  const [issuedAt] = useState(() => new Date().toISOString());
   const sent = useQuery(quotationsQuery(jobId));
   const invoices = useQuery({ ...customerInvoicesQuery(jobId), enabled: statusLocked });
+  const versions = offerVersions(sent.data);
+  const latest = versions[0] ?? null;
+  const confirmed = confirmedOffer(sent.data);
+  const legacy = legacyConfirmation(sent.data);
+  const noFinalInvoice = !!invoices.data && !invoices.data.some((i) => i.kind === "schluss" && i.status !== "storniert");
   // Older projects could reach a later status without a recorded confirmation. While they are
   // active and not finally invoiced, the offer can still be completed and confirmed.
-  const unconfirmedLegacy = statusLocked && isActiveJob(job) && !!sent.data && !!invoices.data && !hasOfferConfirmation(sent.data)
-    && !invoices.data.some((i) => i.kind === "schluss" && i.status !== "storniert");
-  const locked = statusLocked && !unconfirmedLegacy;
+  const unconfirmedLegacy = statusLocked && isActiveJob(job) && !!sent.data && !hasOfferConfirmation(sent.data) && noFinalInvoice;
+  const locked = !!confirmed || (statusLocked && !unconfirmedLegacy);
   const quoted = quotedLabour(labour.data);
   const offerMaterials = (materials.data ?? []).filter(isOfferMaterial);
-  const vatRate = Number(settings.data?.vat_rate ?? 8.1);
   const markup = Number(settings.data?.default_material_markup ?? 0);
-  const validDays = Number(settings.data?.offer_valid_days ?? 30);
-  const offerDiscount = quoteDiscountPercent(job);
-  const totals = computeQuote(labour.data, offerMaterials, vatRate, markup, offerDiscount);
-  const lastSent = (sent.data ?? []).find((q) => q.status === "Versendet");
   const rate = settingsHourlyRate(settings.data);
-  const rows = offerRows(quoted, offerMaterials, markup, job.offer_text_rows);
-  const texts = (job.offer_rubric_texts && typeof job.offer_rubric_texts === "object" && !Array.isArray(job.offer_rubric_texts) ? job.offer_rubric_texts : {}) as Record<string, string>;
-  const exclusions = effectiveExclusions(job.offer_exclusions, settings.data?.offer_exclusions);
-  const itemized = job.offer_pricing_mode === "itemized";
+  const liveRows = offerRows(quoted, offerMaterials, markup, job.offer_text_rows);
   // Any stored quotation counts as issued, because cancelling rewrites its status.
-  const billingText = offerBillingText({ textRows: job.offer_text_rows, issued: statusLocked || (sent.data ?? []).length > 0 });
+  const billingText = latest?.snapshot.billing_text ?? offerBillingText({ textRows: job.offer_text_rows, issued: statusLocked || (sent.data ?? []).length > 0 });
   const billingKnown = statusLocked || hasOfferBillingMark(job.offer_text_rows) || sent.data != null;
   const positionsKnown = labour.data != null && materials.data != null;
+  const ready = billingKnown && sent.data != null && (!!confirmed || (positionsKnown && settings.data !== undefined));
+  const draft = buildOfferSnapshot({ job, labour: labour.data ?? [], materials: materials.data ?? [], settings: settings.data, billingText, version: (latest?.version ?? 0) + 1, issuedAt });
+  // A sent offer stays as sent until the offer itself is edited; master-data changes do not touch it.
+  const unchanged = !!latest && latest.status === "Versendet" && (latest.snapshot.inputs === draft.inputs || sameOfferContent(latest.snapshot, draft));
+  const archived = !isActiveJob(job) && !!latest;
+  const stored = confirmed ?? (locked || archived ? (versions.find((v) => v.confirmedAt) ?? latest) : unchanged ? latest : null);
+  const doc = stored?.snapshot ?? draft;
+  const { totals, vat_rate: vatRate, valid_days: validDays, discount_percent: offerDiscount, rubric_texts: texts, exclusions, itemized } = doc;
+  const rows = stored ? snapshotRows(doc, jobId, locked ? undefined : liveRows) : liveRows;
+  const lastSent = (sent.data ?? []).filter((q) => q.sent_at || q.status === "Versendet").map((q) => q.sent_at ?? q.created_at).sort().at(-1);
+  const expectedVersion = latest?.version ?? 0;
+  const candidates = versions.filter((v) => v.status === "Versendet");
+  const needsChoice = candidates.length > 1 || (candidates.length === 1 && !stored);
+  const chosen = choice === "draft" && !stored ? "draft" : candidates.find((v) => v.id === choice) ?? null;
+
+  async function release(action: "send" | "confirm" | "secure", target: OfferVersion | OfferSnapshot): Promise<QuotationLike> {
+    if ("snapshot" in target) {
+      return releaseOffer({ jobId, action, expectedVersion, quotationId: target.id });
+    }
+    if (!(await offerInputsCurrent(jobId, target.inputs))) {
+      await Promise.all(["job", "labour", "materials"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
+      throw new Error(OFFER_RELEASE_CONFLICT);
+    }
+    if (target.billing_text === OFFER_BILLING_TEXT && !hasOfferBillingMark(job.offer_text_rows)) await rememberOfferBillingText(jobId);
+    return releaseOffer({ jobId, action, expectedVersion, snapshot: target });
+  }
+
+  function storedSnapshot(row: { snapshot?: unknown }) {
+    const snapshot = parseOfferSnapshot(row.snapshot);
+    if (!snapshot) throw new Error(OFFER_RELEASE_FAILED);
+    return snapshot;
+  }
+
+  async function decide(action: "confirm" | "secure", target: OfferVersion | OfferSnapshot) {
+    if (releasingRef.current) return;
+    releasingRef.current = true;
+    setReleasing(true);
+    try {
+      await release(action, target);
+      await invalidateJobDocuments(qc, jobId);
+      if (action === "confirm") onConfirmed();
+      else toast.success("Offertstand gesichert");
+    } catch (e) {
+      await invalidateJobDocuments(qc, jobId);
+      toast.error(e instanceof Error ? e.message : "Offertstand konnte nicht gespeichert werden.");
+    } finally {
+      releasingRef.current = false;
+      setReleasing(false);
+    }
+  }
+
+  function confirmOffer() {
+    if (!ready) return toast.error("Offertpositionen werden noch geladen.");
+    if (needsChoice && !chosen) return toast.error("Bitte die bestätigte Offertversion auswählen.");
+    const target = needsChoice ? (chosen === "draft" ? draft : chosen!) : stored ?? draft;
+    const blocked = offerReleaseBlockReason(("snapshot" in target ? target.snapshot : target).totals);
+    if (blocked) return toast.error(blocked);
+    const label = needsChoice && "snapshot" in target ? `Version ${target.version} der Offerte` : "Offerte";
+    if (confirm(unconfirmedLegacy ? `${label} vom Kunden bestätigt?` : `${label} vom Kunden bestätigt? Das Projekt wechselt in die Ausführung.`)) void decide("confirm", target);
+  }
+
+  function secureLegacy() {
+    if (!ready) return toast.error("Offertpositionen werden noch geladen.");
+    const blocked = offerReleaseBlockReason(draft.totals);
+    if (blocked) return toast.error(blocked);
+    const previous = legacy?.total != null ? ` Damals bestätigt wurden ${formatCHF(Number(legacy.total))}.` : "";
+    const differs = legacy?.total != null && Math.abs(Number(legacy.total) - draft.totals.total) >= 0.01 ? " Der angezeigte Betrag weicht davon ab." : "";
+    if (confirm(`Den angezeigten Stand von ${formatCHF(draft.totals.total)} als verbindliche Offerte sichern?${previous}${differs}`)) void decide("secure", { ...draft, origin: "legacy" });
+  }
   const unpricedNames = rows.flatMap((r) => (r.kind === "material" && r.amount == null && isBillableQuantity(r.row.quantity) ? [r.description || "Material"] : []));
 
   const priced = rows.filter((r) => r.kind === "arbeit" || r.kind === "material");
@@ -132,7 +198,7 @@ export function OfferteWorkspace({
         <div className="p-5 pb-4">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-[0.08em] opacity-70">Offerte · inkl. MWST</span>
-            <span className="text-[11px] font-medium opacity-70 tabular">{offerNumber(job)}</span>
+            <span className="text-[11px] font-medium opacity-70 tabular">{doc.number}</span>
           </div>
           <div className="mt-1 text-[34px] font-semibold leading-none tracking-tight tabular">{formatCHF(round5(totals.total))}</div>
           <div className="mt-2 text-sm opacity-80 tabular">Netto {formatCHF(totals.subtotal)} · MWST {vatRate}% {formatCHF(totals.vat)}{totals.roundingDiff !== 0 ? ` · Rundung ${formatCHF(totals.roundingDiff)}` : ""}</div>
@@ -140,10 +206,17 @@ export function OfferteWorkspace({
         </div>
         <div className="flex items-center justify-between border-t border-primary-foreground/15 px-5 py-2.5 text-sm">
           <span className="opacity-80">{locked ? "Vom Kunden bestätigt" : `Gültig ${validDays} Tage`}</span>
-          <span className="opacity-80">{lastSent ? `Versendet ${formatDate(lastSent.created_at)}` : "Noch nicht versendet"}</span>
+          <span className="opacity-80">{lastSent ? `Versendet ${formatDate(lastSent)}` : "Noch nicht versendet"}</span>
         </div>
       </section>
 
+      {versions.length > 1 && <OfferVersionList versions={versions} />}
+      {legacy && statusLocked && isActiveJob(job) && noFinalInvoice && (
+        <div className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
+          <p>Für diese ältere Offerte ist kein fester Offertstand gespeichert. Angezeigt werden die aktuellen Daten{legacy.total != null ? `. Damals bestätigt wurden ${formatCHF(Number(legacy.total))}` : ""}{legacy.total != null && ready && Math.abs(Number(legacy.total) - draft.totals.total) >= 0.01 ? ". Der angezeigte Betrag weicht davon ab" : ""}.</p>
+          <button type="button" disabled={releasing || !ready} onClick={secureLegacy} className="mt-2 h-10 rounded-lg border border-border bg-card px-3 text-sm font-medium disabled:opacity-60">Angezeigten Stand sichern</button>
+        </div>
+      )}
       {unconfirmedLegacy && (
         <p className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">Für dieses Projekt ist keine Offertbestätigung gespeichert. Bitte die Offerte prüfen und unten bestätigen.</p>
       )}
@@ -161,7 +234,7 @@ export function OfferteWorkspace({
       )}
 
       {!locked && <JobHints jobId={jobId} stage="offerte" snapshot={snapshot} />}
-      <EstimateSuggestions jobId={jobId} mode="offer" locked={statusLocked} customerRequest={job.customer_request} />
+      <EstimateSuggestions jobId={jobId} mode="offer" locked={statusLocked || !!confirmed} customerRequest={job.customer_request} />
       {!locked && !labour.isLoading && !materials.isLoading && quoted.length === 0 && offerMaterials.length === 0 && (
         <button type="button" disabled={ai.busy} onClick={() => void ai.analyze()} className="h-11 w-full rounded-xl border border-border bg-card text-sm font-medium text-primary disabled:opacity-60">
           {ai.busy ? "Begehung wird ausgewertet…" : "Vorschlag aus der Begehung erstellen"}
@@ -205,7 +278,7 @@ export function OfferteWorkspace({
         <div className="flex shrink-0 rounded-lg border border-border p-0.5 text-sm">
           {(["rubric", "itemized"] as const).map((m) => (
             <button key={m} disabled={locked} onClick={async () => { await supabase.from("jobs").update({ offer_pricing_mode: m }).eq("id", jobId); qc.invalidateQueries({ queryKey: ["job", jobId] }); }}
-              className={`h-9 rounded-md px-3 ${job.offer_pricing_mode === m || (m === "rubric" && !itemized) ? "bg-primary text-primary-foreground" : ""}`}>
+              className={`h-9 rounded-md px-3 ${(m === "itemized") === itemized ? "bg-primary text-primary-foreground" : ""}`}>
               {m === "rubric" ? "Pauschal" : "Einzeln"}
             </button>
           ))}
@@ -213,43 +286,51 @@ export function OfferteWorkspace({
       </section>
 
       {(sent.isError || labour.isError || materials.isError) && <p className="px-1 text-xs text-destructive">Offertdaten konnten nicht geladen werden. Bitte Seite neu laden.</p>}
+      {!locked && latest && !stored && (
+        <p className="px-1 text-xs text-muted-foreground">Geändert seit Version {latest.version}. Beim Senden entsteht automatisch Version {latest.version + 1}.</p>
+      )}
       <OffertePdfActions
-        job={job}
-        rows={rows}
-        texts={texts}
-        exclusions={exclusions}
-        itemized={itemized}
-        vatRate={vatRate}
-        validDays={validDays}
-        totals={totals}
-        discountPercent={offerDiscount}
-        settings={settings.data}
-        billingText={billingText}
-        ready={billingKnown && positionsKnown}
-        onSent={async () => {
-          if (billingText === OFFER_BILLING_TEXT && !hasOfferBillingMark(job.offer_text_rows)) await rememberOfferBillingText(jobId);
-          const { error } = await supabase.from("quotations").insert({ job_id: jobId, status: "Versendet", total: round5(totals.total) });
-          if (error) throw new Error("Versand konnte nicht vermerkt werden.");
+        doc={doc}
+        ready={ready}
+        stored={!!stored}
+        onRelease={async (shown) => {
+          if (stored) {
+            const { data, error } = await supabase.from("quotations").select("snapshot").eq("id", stored.id).maybeSingle();
+            if (error) throw new Error(OFFER_RELEASE_FAILED);
+            return storedSnapshot({ ...stored, snapshot: data?.snapshot });
+          }
+          if (locked) return shown;
+          const row = await release("send", shown);
           await invalidateJobDocuments(qc, jobId);
+          return storedSnapshot(row);
         }}
       />
 
-      {!locked && (
+      {!locked && !archived && (
         <section data-workflow-target="offer-decision" tabIndex={-1} className="surface space-y-3 p-4">
           <div>
             <h3 className="text-[15px] font-semibold">Kundenentscheid</h3>
             <p className="text-xs text-muted-foreground">Bei Zusage startet die Ausführung. Abgerechnet wird gemäss bestätigter Offerte, zuzüglich vereinbarter Änderungen und Zusatzleistungen.</p>
           </div>
           {totals.unpriced > 0 && <p className="rounded-lg border border-warning/50 bg-warning/10 px-3 py-2 text-sm">{offerReleaseBlockReason({ unpriced: totals.unpriced, unresolvedRates: 0, invalidQuantities: 0 })}</p>}
+          {needsChoice && (
+            <fieldset className="space-y-1.5">
+              <legend className="mb-1 text-sm font-medium">Welchen Stand hat der Kunde bestätigt?</legend>
+              {[...(stored ? [] : [{ key: "draft", label: "Aktueller Entwurf (nicht versendet)", total: draft.totals.total }]),
+                ...candidates.map((v) => ({ key: v.id, label: `Version ${v.version} · ${formatDate(v.snapshot.issued_at)}`, total: v.snapshot.totals.total }))].map((o) => (
+                <label key={o.key} className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm ${choice === o.key ? "border-primary bg-primary/10" : "border-border"}`}>
+                  <input type="radio" name="offer-version" checked={choice === o.key} onChange={() => setChoice(o.key)} />
+                  <span className="min-w-0 flex-1">{o.label}</span>
+                  <span className="shrink-0 tabular">{formatCHF(o.total)}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
           <div className="grid grid-cols-[1fr_auto] gap-2">
             <button
-              onClick={() => {
-                if (!positionsKnown) return toast.error("Offertpositionen werden noch geladen.");
-                const blocked = offerReleaseBlockReason(totals);
-                if (blocked) return toast.error(blocked);
-                if (confirm(unconfirmedLegacy ? "Offerte vom Kunden bestätigt?" : "Offerte vom Kunden bestätigt? Das Projekt wechselt in die Ausführung.")) onConfirmed();
-              }}
-              className="flex h-12 items-center justify-center gap-2 rounded-xl bg-workflow text-[15px] font-semibold text-workflow-foreground"
+              disabled={releasing}
+              onClick={confirmOffer}
+              className="flex h-12 items-center justify-center gap-2 rounded-xl bg-workflow text-[15px] font-semibold text-workflow-foreground disabled:opacity-60"
             ><CheckCircle2 className="h-5 w-5" /> Kunde hat bestätigt</button>
             <button onClick={onDeclined} className="flex h-12 items-center justify-center gap-1.5 rounded-xl border border-border px-4 text-sm font-medium text-destructive">
               <XCircle className="h-4 w-4" /> Abgesagt
@@ -264,8 +345,6 @@ export function OfferteWorkspace({
     </div>
   );
 }
-
-type SettingsRow = { company_name?: string | null; default_technician?: string | null; technician_phone?: string | null } | null | undefined;
 
 function OfferDiscountEditor({ jobId, value, locked, subtotal, discountTotal, net }: {
   jobId: string;
@@ -332,97 +411,34 @@ function OfferDiscountEditor({ jobId, value, locked, subtotal, discountTotal, ne
   );
 }
 
-function OffertePdfActions({
-  job, rows, texts, exclusions, itemized, vatRate, validDays, totals, discountPercent, settings, billingText, ready, onSent,
-}: {
-  job: JobWithCustomer;
-  rows: OfferRow[];
-  texts: Record<string, string>;
-  exclusions: string[];
-  itemized: boolean;
-  vatRate: number;
-  validDays: number;
-  totals: ReturnType<typeof computeQuote>;
-  discountPercent: number;
-  settings: SettingsRow;
-  billingText: string;
-  ready: boolean;
-  onSent: () => Promise<void>;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [busy, setBusy] = useState(false);
-  const company = settings?.company_name?.trim() || COMPANY.name;
-  const c = job.customers;
-  const today = formatDate(new Date().toISOString());
-  const nr = offerNumber(job);
-  const filename = `Offerte_${nr}_${(job.title || "Projekt").replace(/[^\w\-äöüÄÖÜ]+/g, "_")}`;
+const pdfFilename = (doc: OfferSnapshot) => `Offerte_${doc.number}${doc.version > 1 ? `_V${doc.version}` : ""}_${(doc.title || "Projekt").replace(/[^\w\-äöüÄÖÜ]+/g, "_")}`;
+
+/** Renders an offer exclusively from one snapshot. */
+function OfferDocument({ doc, pageRef }: { doc: OfferSnapshot; pageRef: React.RefObject<HTMLDivElement | null> }) {
+  const { company: co, customer: c, totals, rubric_texts: texts, exclusions, itemized, vat_rate: vatRate, valid_days: validDays, discount_percent: discountPercent, billing_text: billingText } = doc;
+  const company = co.name;
+  const today = formatDate(doc.issued_at);
   const contact = c ? [c.first_name, c.last_name].filter(Boolean).join(" ") : "";
   const custLines = c ? [c.company_name, contact, c.street, [c.zip, c.city].filter(Boolean).join(" ")].filter(Boolean) : ["–"];
-  const groups = groupByRubric(rows.filter((r) => r.kind === "text" || r.kind === "heading" || r.kind === "material" || (r.kind === "arbeit" && (Number(r.row.hours) > 0 || r.amount == null))), (r) => r.amount ?? 0);
-
-  async function makePdf() {
-    if (!ref.current) throw new Error("Offerte nicht bereit");
-    return elementToPdf(ref.current, filename);
-  }
-
-  async function run(mode: "download" | "mail", previewFile?: File) {
-    if (!ref.current || !ready) return;
-    const blocked = mode === "mail" ? offerReleaseBlockReason(totals) : documentRateBlockReason(totals.unresolvedRates, totals.invalidQuantities);
-    if (blocked) {
-      toast.error(blocked);
-      return;
-    }
-    setBusy(true);
-    const t = toast.loading("PDF wird erstellt…");
-    try {
-      const file = previewFile ?? await makePdf();
-      toast.dismiss(t);
-      if (mode === "download") {
-        downloadFile(file);
-        toast.success("PDF gespeichert");
-        return;
-      }
-      const ok = await sendPdfByMail(file, {
-        to: c?.email,
-        subject: `Offerte ${nr} – ${job.title}`,
-        body: `${greeting(c)}\n\nIm Anhang erhalten Sie unsere Offerte ${nr} für «${job.title}».\nDie Offerte ist ${validDays} Tage gültig. Für Fragen stehe ich Ihnen gerne zur Verfügung.\n\n${signature({ technician: defaultTechnician(settings), company, phone: settings?.technician_phone || COMPANY.phone })}`,
-      });
-      if (ok) await onSent();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "PDF fehlgeschlagen", { id: t });
-    } finally {
-      setBusy(false);
-    }
-  }
-
+  const groups = groupByRubric(doc.rows.filter((r) => r.kind !== "arbeit" || Number(r.quantity) > 0 || r.amount == null), (r) => r.amount ?? 0);
+  const rubricTitle = (r: { code: string; title: string }) => doc.rubrics?.[r.code]?.title ?? r.title;
+  const groupTitle = (g: (typeof groups)[number]) => doc.rubrics?.[g.rubrics[0]!.rubric.code]?.group_title ?? g.title;
   return (
-    <>
-      <PdfPreview title={`Offerte ${nr}`} makeFile={makePdf} onMail={(file) => run("mail", file)} disabled={busy || !ready} />
-      <div className="grid grid-cols-2 gap-2">
-        <button disabled={busy || !ready} onClick={() => void run("download")} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
-          <Download className="h-4 w-4 text-primary" /> PDF herunterladen
-        </button>
-        <button disabled={busy || !ready} onClick={() => void run("mail")} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
-          <Mail className="h-4 w-4 text-primary" /> Per E-Mail senden
-        </button>
-      </div>
-      {totals.unpriced > 0 && <p className="px-1 text-xs text-muted-foreground">{itemized ? "Material ohne Preis erscheint im PDF mit «–»." : "Material ohne Preis fehlt im Rubriktotal des PDF."} Vorschau und Download sind möglich, der Versand erst mit vollständigen Preisen.</p>}
-      {totals.unresolvedRates > 0 && <p className="px-1 text-xs text-muted-foreground">Positionen ohne gültigen Stundenansatz erscheinen im PDF mit «–».</p>}
-      <div aria-hidden style={{ position: "fixed", left: "-10000px", top: 0, width: "190mm" }}>
-        <style>{SERVICE_REPORT_CSS}</style>
-        <div ref={ref} className="sr-page" style={{ background: "#fff", padding: "0" }}>
+    <div aria-hidden style={{ position: "fixed", left: "-10000px", top: 0, width: "190mm" }}>
+      <style>{SERVICE_REPORT_CSS}</style>
+        <div ref={pageRef} className="sr-page" style={{ background: "#fff", padding: "0" }}>
           <header className="sr-header">
-            <img className="sr-logo" src={COMPANY.logoUrl} alt={company} />
+            <img className="sr-logo" src={co.logo_url} alt={company} />
             <div className="sr-co">
               <strong>{company}</strong>
-              {COMPANY.street}, {COMPANY.zipCity}<br />
-              {COMPANY.phone}<br />
-              {COMPANY.email}<br />
-              {COMPANY.website}
+              {co.street}, {co.zip_city}<br />
+              {co.phone}<br />
+              {co.email}<br />
+              {co.website}
             </div>
           </header>
           <h1 className="sr-title">Offerte</h1>
-          <p className="sr-sub">{job.title}</p>
+          <p className="sr-sub">{doc.title}</p>
           <div className="sr-grid">
             <div className="sr-box">
               <h3>Kunde</h3>
@@ -431,9 +447,9 @@ function OffertePdfActions({
             <div className="sr-box">
               <h3>Offerte</h3>
               <dl>
-                <dt>Offertnummer:</dt><dd>{nr}</dd>
+                <dt>Offertnummer:</dt><dd>{offerDocumentNumber(doc)}</dd>
                 <dt>Datum:</dt><dd>{today}</dd>
-                <dt>Objekt:</dt><dd>{address(job) || "–"}</dd>
+                <dt>Objekt:</dt><dd>{doc.site || "–"}</dd>
                 <dt>Gültig:</dt><dd>{validDays} Tage</dd>
               </dl>
             </div>
@@ -442,10 +458,10 @@ function OffertePdfActions({
             const single = g.rubrics.length === 1 && g.rubrics[0]!.rubric.code === g.group;
             return (
               <section key={g.group} className="of-group">
-                <h2 className="of-group-h"><span>{g.group}</span>{g.title}</h2>
+                <h2 className="of-group-h"><span>{g.group}</span>{groupTitle(g)}</h2>
                 {g.rubrics.map((rg) => (
                   <div key={rg.rubric.code} className="of-rub">
-                    {!single && <h3 className="of-rub-h"><span>{rg.rubric.code}</span>{rg.rubric.title}</h3>}
+                    {!single && <h3 className="of-rub-h"><span>{rg.rubric.code}</span>{rubricTitle(rg.rubric)}</h3>}
                     {texts[rg.rubric.code]?.trim() && <p className="of-text">{texts[rg.rubric.code]}</p>}
                     {rg.items.map((r) => {
                       if (r.kind === "heading") return <h4 key={r.id} className="of-free-h">{r.description}</h4>;
@@ -454,15 +470,15 @@ function OffertePdfActions({
                       return (
                         <table key={r.id} className="sr-table of-items"><tbody><tr>
                           <td>{r.description || "–"}</td>
-                          <td className="num">{r.kind === "arbeit" ? "" : `${Number(r.row.quantity).toLocaleString("de-CH")} ${r.row.unit}`}</td>
+                          <td className="num">{r.kind === "arbeit" ? "" : `${Number(r.quantity).toLocaleString("de-CH")} ${r.unit}`}</td>
                           {itemized && <td className="num">{r.amount != null ? formatCHF(r.amount) : "–"}</td>}
                         </tr></tbody></table>
                       );
                     })}
-                    <div className="of-sum"><span>Total {rg.rubric.code} {rg.rubric.title}</span><span>{formatCHF(rg.total)}</span></div>
+                    <div className="of-sum"><span>Total {rg.rubric.code} {rubricTitle(rg.rubric)}</span><span>{formatCHF(rg.total)}</span></div>
                   </div>
                 ))}
-                {!single && <div className="of-gsum"><span>Total {g.group} {g.title}</span><span>{formatCHF(g.total)}</span></div>}
+                {!single && <div className="of-gsum"><span>Total {g.group} {groupTitle(g)}</span><span>{formatCHF(g.total)}</span></div>}
               </section>
             );
           })}
@@ -489,9 +505,132 @@ function OffertePdfActions({
             <div><div className="sr-sig-empty" /><div className="sr-line">Ort / Datum / Unterschrift Kunde</div></div>
             <div><div className="sr-sig-empty" /><div className="sr-line">{company}</div></div>
           </div>
-          <footer className="sr-foot"><span>{company}</span><span>{nr}</span></footer>
+          <footer className="sr-foot"><span>{company}</span><span>{offerDocumentNumber(doc)}</span></footer>
         </div>
+    </div>
+  );
+}
+
+function OfferVersionList({ versions }: { versions: OfferVersion[] }) {
+  const [open, setOpen] = useState<OfferVersion | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const confirmed = versions.find((v) => v.status === "Bestätigt" || v.confirmedAt);
+  const status = (v: OfferVersion, i: number) => v === confirmed ? "bestätigt" : !confirmed && i === 0 ? "aktuell" : "frühere Version";
+  return (
+    <>
+    <ul aria-label="Offertversionen" className="divide-y divide-border rounded-xl border border-border bg-card text-sm">
+      {versions.map((v, i) => (
+        <li key={v.id}>
+          <button type="button" onClick={() => setOpen(v)} className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left">
+            <span className="min-w-0 flex-1">
+              <span className="font-medium">Version {v.version}</span>
+              <span className="text-muted-foreground"> · {status(v, i)} · {formatDate(v.snapshot.issued_at)}</span>
+            </span>
+            <span className="shrink-0 tabular">{formatCHF(v.snapshot.totals.total)}</span>
+            <span className="shrink-0 text-xs font-medium text-primary">PDF</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+      {open && (
+        <>
+          <PdfPreview key={open.id} open onOpenChange={(o) => { if (!o) setOpen(null); }} title={`Offerte ${open.snapshot.number} · Version ${open.version}`} description="Gespeicherter Stand dieser Version."
+            makeFile={async () => { if (!ref.current) throw new Error("Offerte nicht bereit"); return elementToPdf(ref.current, pdfFilename(open.snapshot)); }} />
+          <OfferDocument doc={open.snapshot} pageRef={ref} />
+        </>
+      )}
+    </>
+  );
+}
+
+export const OFFER_PREVIEW_STALE = "Die PDF-Vorschau ist nicht mehr aktuell. Bitte die Offerte erneut senden.";
+
+function OffertePdfActions({ doc, ready, stored, onRelease }: {
+  doc: OfferSnapshot;
+  ready: boolean;
+  stored: boolean;
+  onRelease: (shown: OfferSnapshot) => Promise<OfferSnapshot>;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [pdfDoc, setPdfDoc] = useState<OfferSnapshot | null>(null);
+  const running = useRef(false);
+  const sources = useRef(new WeakMap<File, OfferSnapshot>());
+  const renderDoc = pdfDoc ?? doc;
+  const { totals, itemized, number: nr } = doc;
+
+  async function pdfOf(snapshot: OfferSnapshot) {
+    flushSync(() => setPdfDoc(snapshot));
+    try {
+      if (!ref.current) throw new Error("Offerte nicht bereit");
+      const file = await elementToPdf(ref.current, pdfFilename(snapshot));
+      sources.current.set(file, snapshot);
+      return file;
+    } finally {
+      flushSync(() => setPdfDoc(null));
+    }
+  }
+
+  async function makePdf() {
+    return pdfOf(doc);
+  }
+
+  async function run(mode: "download" | "mail", previewFile?: File) {
+    if (!ref.current || !ready || running.current) return;
+    const preview = previewFile ? sources.current.get(previewFile) : undefined;
+    if (previewFile && (!preview || canonical(preview) !== canonical(doc))) {
+      toast.error(OFFER_PREVIEW_STALE);
+      return;
+    }
+    const shown = preview ?? doc;
+    const blocked = mode === "mail" ? offerReleaseBlockReason(shown.totals) : documentRateBlockReason(shown.totals.unresolvedRates, shown.totals.invalidQuantities);
+    if (blocked) {
+      toast.error(blocked);
+      return;
+    }
+    running.current = true;
+    setBusy(true);
+    const t = toast.loading("PDF wird erstellt…");
+    try {
+      if (mode === "download") {
+        const file = previewFile ?? await makePdf();
+        toast.dismiss(t);
+        downloadFile(file);
+        toast.success("PDF gespeichert");
+        return;
+      }
+      // Store first, then render the PDF from the snapshot the database actually kept.
+      const issued = await onRelease(shown);
+      const file = await pdfOf(issued);
+      toast.dismiss(t);
+      const c = issued.customer;
+      await sendPdfByMail(file, {
+        to: c?.email,
+        subject: `Offerte ${issued.number} – ${issued.title}`,
+        body: `${greeting(c)}\n\nIm Anhang erhalten Sie unsere Offerte ${issued.number} für «${issued.title}».\nDie Offerte ist ${issued.valid_days} Tage gültig. Für Fragen stehe ich Ihnen gerne zur Verfügung.\n\n${signature({ technician: issued.company.technician, company: issued.company.name, phone: issued.company.technician_phone })}`,
+      });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "PDF fehlgeschlagen", { id: t });
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <PdfPreview title={`Offerte ${nr}`} {...(stored ? { description: "Gespeicherter Stand dieser Offerte." } : {})} makeFile={makePdf} onMail={(file) => run("mail", file)} disabled={busy || !ready} />
+      <div className="grid grid-cols-2 gap-2">
+        <button disabled={busy || !ready} onClick={() => void run("download")} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
+          <Download className="h-4 w-4 text-primary" /> PDF herunterladen
+        </button>
+        <button disabled={busy || !ready} onClick={() => void run("mail")} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
+          <Mail className="h-4 w-4 text-primary" /> Per E-Mail senden
+        </button>
       </div>
+      {totals.unpriced > 0 && <p className="px-1 text-xs text-muted-foreground">{itemized ? "Material ohne Preis erscheint im PDF mit «–»." : "Material ohne Preis fehlt im Rubriktotal des PDF."} Vorschau und Download sind möglich, der Versand erst mit vollständigen Preisen.</p>}
+      {totals.unresolvedRates > 0 && <p className="px-1 text-xs text-muted-foreground">Positionen ohne gültigen Stundenansatz erscheinen im PDF mit «–».</p>}
+      <OfferDocument doc={renderDoc} pageRef={ref} />
     </>
   );
 }

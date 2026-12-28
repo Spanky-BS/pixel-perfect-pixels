@@ -5,6 +5,7 @@ import type { JobWithCustomer } from "@/components/JobCard";
 import { isOfferLocked } from "@/lib/app";
 import { hasOfferBillingMark, storedOfferTextRows, withOfferBillingMark, type OfferTextRow } from "@/lib/offer-editor";
 import { sameMaterialChange, storedMaterialChange, withMaterialChangeEntry, type MaterialChangeEntry } from "@/lib/material-change";
+import { confirmedOffer } from "@/lib/offer-snapshot";
 
 export const customerInvoicesQueryKey = (jobId: string) => ["customer_invoices", jobId] as const;
 export const quotationsQueryKey = (jobId: string) => ["quotations", jobId] as const;
@@ -111,15 +112,32 @@ export function saveOfferTextRows(jobId: string, rows: OfferTextRow[]) {
  */
 export async function saveMaterialChange(jobId: string, materialId: string, entry: MaterialChangeEntry | null, seen: { entry: MaterialChangeEntry | null; actual: number | string | null }) {
   let material: { actual_quantity: number | null } | null = null;
+  let readFailed = false;
   try {
     const { data, error } = await supabase.from("material_requirements").select("actual_quantity").eq("id", materialId).eq("job_id", jobId).maybeSingle();
-    if (!error) material = data;
+    if (error) readFailed = true;
+    else material = data;
   } catch {
-    material = null;
+    readFailed = true;
   }
-  if (!material) throw new Error(MATERIAL_CHANGE_FAILED);
-  const actual = material.actual_quantity == null ? null : Number(material.actual_quantity);
-  if (actual !== (seen.actual == null ? null : Number(seen.actual))) throw new Error(MATERIAL_CHANGE_CONFLICT);
+  if (readFailed) throw new Error(MATERIAL_CHANGE_FAILED);
+  if (material) {
+    const actual = material.actual_quantity == null ? null : Number(material.actual_quantity);
+    if (actual !== (seen.actual == null ? null : Number(seen.actual))) throw new Error(MATERIAL_CHANGE_CONFLICT);
+  } else {
+    // A confirmed earlier version can still bill a position that the current draft no longer holds.
+    if (seen.actual != null && seen.actual !== "") throw new Error(MATERIAL_CHANGE_CONFLICT);
+    let quotations: Parameters<typeof confirmedOffer>[0] = null;
+    try {
+      const { data, error } = await supabase.from("quotations").select("*").eq("job_id", jobId);
+      if (!error) quotations = data;
+    } catch {
+      quotations = null;
+    }
+    const row = confirmedOffer(quotations)?.snapshot.rows.find((r) => r.kind === "material" && r.id === materialId);
+    if (!quotations) throw new Error(MATERIAL_CHANGE_FAILED);
+    if (!row) throw new Error(MATERIAL_CHANGE_FAILED);
+  }
   return updateOfferTextRows(jobId, (rows) => {
     const current = storedMaterialChange(rows, materialId);
     if (sameMaterialChange(current, entry)) return null;

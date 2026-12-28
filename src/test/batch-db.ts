@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** In-memory Supabase stand-in for batch-save tests, with injectable write failures. */
+import { releaseOfferInDb } from "./offer-release-db";
+
 export type Row = any;
 
 export type Fault = {
@@ -170,7 +172,10 @@ export function createBatchDb() {
       });
       return false;
     };
-    const handlers: Record<string, () => boolean> = {
+    const handlers: Record<string, () => any> = {
+      release_offer: () => structuredClone(releaseOfferInDb(db.rows("quotations"), args, {
+        insert: (row) => insert("quotations", row), update: (id, patch) => update("quotations", id, patch), stamp: db.stamp,
+      })),
       save_service_capture: () => {
         if (begin(jobId)) return true;
         for (const r of p.labour ?? []) insert("service_labour_entries", { ...r, job_id: jobId });

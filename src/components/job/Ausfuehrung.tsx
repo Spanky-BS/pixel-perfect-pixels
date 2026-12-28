@@ -17,6 +17,7 @@ import { ProductSearch } from "@/components/job/ProductSearch";
 import { useLabour } from "@/components/job/LabourList";
 import { extractProjectExecution } from "@/lib/ai.functions";
 import { MATERIAL_CHANGE_CONFLICT, customerInvoicesQuery, quotationsQuery, saveMaterialChange, settingsQuery } from "@/lib/queries";
+import { confirmedOffer, confirmedPositions } from "@/lib/offer-snapshot";
 import { agreedMaterialChange, billedOfferQuantity, materialChange, materialChangeState, storedMaterialChange, type MaterialChangeDecision, type MaterialChangeEntry } from "@/lib/material-change";
 import {
   EXECUTION_SOURCE,
@@ -73,7 +74,9 @@ export function AusfuehrungWorkspace({
   const invoiced = !invoices.data || invoices.data.some((i) => i.kind === "schluss" && i.status !== "storniert");
   const shownQty = (m: Material) => (isOfferMaterial(m) ? billedOfferQuantity(m, materialChanges) : m.actual_quantity ?? m.quantity);
   const [reviewing, setReviewing] = useState<string | null>(null);
-  const quoted = quotedLabour(labour.data);
+  const basis = confirmedOffer(quotations.data)?.snapshot;
+  const confirmedRows = basis ? confirmedPositions(basis, jobId, labour.data ?? [], materials.data ?? []) : null;
+  const quoted = confirmedRows?.offerLabour ?? quotedLabour(labour.data);
   const extra = extraLabour(labour.data);
   const entries = times.data ?? [];
   const technician = defaultTechnician(settings.data);
@@ -160,7 +163,7 @@ export function AusfuehrungWorkspace({
   const quotedHours = quoted.reduce((s, l) => s + Number(l.hours), 0);
   const workedHours = entries.reduce((s, e) => s + Number(e.hours), 0);
   const diff = workedHours - quotedHours;
-  const offerMaterials = (materials.data ?? []).filter(isOfferMaterial);
+  const offerMaterials: Material[] = confirmedRows ? (materials.data ? confirmedRows.offerMaterials : []) : (materials.data ?? []).filter(isOfferMaterial);
   const changedCount = offerMaterials.filter((m) => stateOf(m) === "agreed").length;
   const unreviewed = offerMaterials.filter((m) => stateOf(m) === "unreviewed");
 
@@ -343,7 +346,7 @@ export function AusfuehrungWorkspace({
             {offerMaterials.map((m) => (
               <li key={m.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
                 <span className="min-w-0 flex-1 text-sm">{m.description || "–"}<span className="block text-xs text-muted-foreground">Offerte {Number(m.quantity)} {m.unit}{stateOf(m) === "agreed" ? ` · vereinbart ${Number(shownQty(m))} ${m.unit}` : stateOf(m) === "internal" ? ` · intern ${Number(m.actual_quantity)} ${m.unit}` : stateOf(m) === "unreviewed" ? ` · erfasst ${Number(m.actual_quantity)} ${m.unit}` : ""}</span></span>
-                {offerConfirmed && stateOf(m) !== "unreviewed" && qtyEditor(m)}
+                {offerConfirmed && !!materials.data && stateOf(m) !== "unreviewed" && qtyEditor(m)}
                 {active && invoiced && stateOf(m) === "unreviewed" && (
                   <div className="grid w-full grid-cols-2 gap-2">
                     <Button variant="outline" className="h-10" disabled={reviewing != null} onClick={() => void review(m, "internal")}>Nur intern</Button>
