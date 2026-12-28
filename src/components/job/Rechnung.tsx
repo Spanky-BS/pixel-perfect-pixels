@@ -16,10 +16,11 @@ import { useTimeEntries } from "@/components/job/Ausfuehrung";
 import { offerNumber } from "@/components/job/Offerte";
 import { customerInvoicesQuery, invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
 import { COMPANY } from "@/lib/company";
-import { PROJECT_STEPS, address, customerName, defaultTechnician, formatCHF, normalizeStatus, type Customer, type Job } from "@/lib/app";
+import { PROJECT_STEPS, address, isOfferLocked, customerName, defaultTechnician, formatCHF, normalizeStatus, type Customer, type Job } from "@/lib/app";
 import { isActiveJob } from "@/lib/lifecycle";
 import { OFFER_NOT_CONFIRMED, computeQuote, hasOfferConfirmation } from "@/lib/project-quote";
 import { groupByRubric } from "@/lib/rubrics";
+import { canonical, confirmedOffer, confirmedPositions, legacyConfirmation, type OfferSnapshot } from "@/lib/offer-snapshot";
 import { SERVICE_REPORT_CSS } from "@/lib/service-report";
 import { appendQrBillPage, downloadFile, elementToPdf } from "@/lib/pdf";
 import { PdfPreview } from "@/components/job/PdfPreview";
@@ -59,6 +60,9 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const invoices = useCustomerInvoices(jobId);
   const quotations = useQuery(quotationsQuery(jobId));
   const confirmed = hasOfferConfirmation(quotations.data);
+  const basis = confirmedOffer(quotations.data);
+  const offer = basis?.snapshot ?? null;
+  const legacy = legacyConfirmation(quotations.data);
   const [akontoOpen, setAkontoOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [condOpen, setCondOpen] = useState(false);
@@ -72,19 +76,24 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const akontos = list.filter((i) => i.kind === "akonto" && i.status !== "storniert");
   const akontoSum = round2(akontos.reduce((sum, i) => sum + Number(i.total), 0));
   const schluss = list.find((i) => i.kind === "schluss" && i.status !== "storniert");
+  const positions = offer
+    ? confirmedPositions(offer, jobId, labour.data ?? [], materials.data ?? [])
+    : { labour: labour.data ?? [], materials: materials.data ?? [] };
+  const vatChanged = !!offer && settings.data !== undefined && offer.vat_rate !== vatRate;
+  const vatHint = offer && vatChanged ? `Die Offerte wurde mit ${offer.vat_rate}% MWST bestätigt. Die Rechnung verwendet den aktuellen Satz von ${vatRate}%.` : "";
   const actual = invoiceLinesFromActuals({
-    labour: labour.data ?? [],
+    labour: positions.labour,
     times: times.data ?? [],
-    materials: (materials.data ?? []) as never,
+    materials: positions.materials as never,
     defaultRate: settingsHourlyRate(s) ?? 0,
     markup,
-    discountPercent: Number(job.offer_discount_percent ?? 0),
+    discountPercent: offer ? offer.discount_percent : Number(job.offer_discount_percent ?? 0),
     materialChanges: job.offer_text_rows,
     // An invoice issued earlier keeps being compared with the quantities it was built from.
     legacyActuals: !!schluss,
   });
   const preview = invoiceTotals(sumLines(actual.lines), vatRate, akontoSum);
-  const quote = computeQuote(labour.data, materials.data as never, vatRate, markup, Number(job.offer_discount_percent ?? 0));
+  const quote = offer?.totals ?? computeQuote(labour.data, materials.data as never, vatRate, markup, Number(job.offer_discount_percent ?? 0));
   const offerNet = round2(quote.subtotal);
   const changes = round2(preview.net - offerNet - actual.extraNet);
   const refresh = () => {
@@ -110,7 +119,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
     total: preview.total,
     akonto_deducted: preview.akontoDeducted,
     amount_due: preview.amountDue,
-    rubric_texts: (job.offer_rubric_texts ?? {}) as never,
+    rubric_texts: (offer ? offer.rubric_texts : job.offer_rubric_texts ?? {}) as never,
   };
 
   async function saveSchluss(cond: Conditions) {
@@ -121,9 +130,14 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
       setCondOpen(false);
       return refresh();
     }
-    const fresh = await supabase.from("quotations").select("status").eq("job_id", jobId);
+    const fresh = await supabase.from("quotations").select("*").eq("job_id", jobId);
     if (fresh.error) return toast.error("Offertstatus konnte nicht geprüft werden. Bitte erneut versuchen.");
     if (!hasOfferConfirmation(fresh.data)) return toast.error(OFFER_NOT_CONFIRMED);
+    if ((confirmedOffer(fresh.data)?.id ?? null) !== (basis?.id ?? null)) {
+      refresh();
+      return toast.error("Die Offerte wurde inzwischen geändert. Bitte den aktuellen Stand prüfen.");
+    }
+    if (vatChanged && !confirm(`${vatHint} Trotzdem erstellen?`)) return;
     if (actual.unreviewedChanges > 0) return toast.error(reviewHint);
     const blocked = documentRateBlockReason(actual.unresolvedRates, actual.invalidQuantities);
     if (blocked) return toast.error(blocked);
@@ -137,7 +151,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         number: await newNumber(),
         ...cond,
         billing_address: cond.billing_address || customerAddressText(job.customers) || null,
-        title: job.title,
+        title: offer?.title ?? job.title,
         rubric_texts: amounts.rubric_texts,
         lines: actual.lines,
         net: preview.net,
@@ -162,13 +176,13 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
     if (actual.unreviewedChanges > 0) return toast.error(reviewHint);
     const blocked = documentRateBlockReason(actual.unresolvedRates, actual.invalidQuantities);
     if (blocked) return toast.error(blocked);
-    if (!confirm("Schlussrechnung mit den aktuellen Zahlen aus Offerte und Ausführung neu berechnen?")) return;
+    if (!confirm(`Schlussrechnung mit den aktuellen Zahlen aus Offerte und Ausführung neu berechnen?${vatHint ? `\n${vatHint}` : ""}`)) return;
     const { error } = await supabase.from("customer_invoices").update(amounts).eq("id", schluss.id);
     if (error) return toast.error(error.message);
     toast.success("Schlussrechnung aktualisiert");
     refresh();
   }
-  const outdated = !!schluss && (Math.abs(Number(schluss.amount_due) - preview.amountDue) >= 0.01 || JSON.stringify(schluss.rubric_texts ?? {}) !== JSON.stringify(job.offer_rubric_texts ?? {}));
+  const outdated = !!schluss && (Math.abs(Number(schluss.amount_due) - preview.amountDue) >= 0.01 || (offer ? canonical(schluss.rubric_texts ?? {}) !== canonical(offer.rubric_texts) : JSON.stringify(schluss.rubric_texts ?? {}) !== JSON.stringify(job.offer_rubric_texts ?? {})));
 
   return (
     <div className="space-y-4 pb-4">
@@ -191,6 +205,15 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <p>{OFFER_NOT_CONFIRMED} Die Schlussrechnung kann erst danach erstellt werden. Akontorechnungen sind weiterhin möglich.</p>
         </div>
+      )}
+      {!schluss && vatChanged && (
+        <div className="flex gap-2.5 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <p>{vatHint}</p>
+        </div>
+      )}
+      {!schluss && legacy && isOfferLocked(job.status) && isActiveJob(job) && invoices.data && (
+        <p className="px-1 text-xs text-muted-foreground">Ältere Offerte ohne festen Offertstand: Die Beträge stammen aus den aktuellen Daten. Im Schritt «Offerte» lässt sich der Stand prüfen und sichern.</p>
       )}
       {quotations.isError && <p className="px-1 text-xs text-destructive">Offertstatus konnte nicht geladen werden. Bitte Seite neu laden.</p>}
       {!schluss && isActiveJob(job) && actual.unreviewedChanges > 0 && (
@@ -244,7 +267,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
               if (!schluss && actual.unreviewedChanges > 0) return toast.error(reviewHint);
               setCondOpen(true);
             }}
-            disabled={creating || (!schluss && !actual.lines.length)}
+            disabled={creating || (!schluss && (!actual.lines.length || !quotations.data))}
             className="flex h-12 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-50"
           >
             {schluss ? <><Pencil className="h-4 w-4" /> Konditionen</> : <><Receipt className="h-4 w-4" /> Schlussrechnung</>}
@@ -265,9 +288,9 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         defaultDays={payDays}
         busy={creating}
         onSave={(c) => void saveSchluss(c)}
-        draft={invoiceDraft({ job_id: job.id, title: job.title, ...amounts })}
+        draft={invoiceDraft({ job_id: job.id, title: offer?.title ?? job.title, ...amounts })}
       />
-      <AkontoSheet open={akontoOpen} onClose={() => setAkontoOpen(false)} job={job} count={akontos.length} onCreated={async () => { await moveToRechnung(); refresh(); }} />
+      <AkontoSheet confirmed={offer} open={akontoOpen} onClose={() => setAkontoOpen(false)} job={job} count={akontos.length} onCreated={async () => { await moveToRechnung(); refresh(); }} />
     </div>
   );
 }
@@ -360,7 +383,7 @@ function ConditionsSheet({ open, onClose, job, invoice, defaultDays, busy, onSav
   );
 }
 
-function AkontoSheet({ open, onClose, job, count, onCreated }: { open: boolean; onClose: () => void; job: JobWithCustomer; count: number; onCreated: () => Promise<void> }) {
+function AkontoSheet({ confirmed, open, onClose, job, count, onCreated }: { confirmed: OfferSnapshot | null; open: boolean; onClose: () => void; job: JobWithCustomer; count: number; onCreated: () => Promise<void> }) {
   const settings = useQuery(settingsQuery());
   const labour = useLabour(job.id);
   const materials = useMaterials(job.id);
@@ -368,7 +391,7 @@ function AkontoSheet({ open, onClose, job, count, onCreated }: { open: boolean; 
   const [busy, setBusy] = useState(false);
   const vatRate = Number(settings.data?.vat_rate ?? 8.1);
   const days = Number(settings.data?.akonto_payment_days ?? 14);
-  const offer = computeQuote(labour.data, materials.data, vatRate, Number(settings.data?.default_material_markup ?? 0), Number(job.offer_discount_percent));
+  const offer = confirmed?.totals ?? computeQuote(labour.data, materials.data, vatRate, Number(settings.data?.default_material_markup ?? 0), Number(job.offer_discount_percent));
   const net = Number(amount) || 0;
   const t = invoiceTotals(net, vatRate);
 

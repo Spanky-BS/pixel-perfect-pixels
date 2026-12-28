@@ -243,10 +243,12 @@ describe("Auftrag 13: Offertfreigabe und Dokumente", () => {
     db().tables.labour_items = [labour({ hourly_rate: 0 })];
     db().tables.material_requirements = [material({ products: product(0) })];
     const { onConfirmed } = await openOffer();
-    fireEvent.click(screen.getByRole("button", { name: /Kunde hat bestätigt/ }));
-    expect(onConfirmed).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Per E-Mail senden" }));
     await waitFor(() => expect(db().rows("quotations")).toHaveLength(1));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: /Kunde hat bestätigt/ }));
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    expect(db().rows("quotations")).toHaveLength(1);
     expect(h.toast.error).not.toHaveBeenCalled();
   });
 
@@ -383,7 +385,9 @@ describe("Auftrag 13: Bestätigung und historische Ist-Mengen", () => {
     const { onConfirmed } = await openOffer();
     expect(screen.getByText(/keine Offertbestätigung gespeichert/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Kunde hat bestätigt/ }));
-    expect(onConfirmed).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    db().tables.quotations = [];
+    db().writes = [];
     cleanup();
     db().rows("jobs")[0].lifecycle_status = "completed";
     await openOffer();

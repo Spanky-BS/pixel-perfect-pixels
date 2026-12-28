@@ -183,6 +183,13 @@
       "when": 1798396822322,
       "tag": "0025_tighten_save_operations_privileges",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798466400000,
+      "tag": "0026_offer_versions",
+      "breakpoints": true
     }
   ]
 }
