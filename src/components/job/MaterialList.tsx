@@ -10,8 +10,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Field } from "@/components/CustomerForm";
 import { StatusBadge } from "@/components/Brand";
 import { categoriesQuery } from "@/lib/queries";
-import { MATERIAL_STATUSES, UNITS, displayMaterialStatus, type Material } from "@/lib/app";
+import { MATERIAL_STATUSES, unitOptions, displayMaterialStatus, type Material } from "@/lib/app";
 import { quantityError } from "@/lib/money";
+import { candidateText, priceBasisChange } from "@/lib/product-match";
+import { linkedProduct } from "@/lib/project-quote";
 import { ProductSearch } from "./ProductSearch";
 
 type Draft = Partial<Material> & { job_id: string };
@@ -32,6 +34,13 @@ export function MaterialEditor({ draft, onClose }: { draft: Draft | null; onClos
   const cats = useQuery(categoriesQuery());
   const [d, setD] = useState<Draft | null>(draft);
   const cur = d;
+  const basisOf = (m: Draft | null) => ({
+    unit: m?.unit ?? "Stk",
+    description: [m?.description, m?.dimensions, m?.finish].filter((v) => v?.trim()).join(" "),
+  });
+  const [basis, setBasis] = useState(() => basisOf(draft));
+  const linked = draft ? linkedProduct(draft as Parameters<typeof linkedProduct>[0]) : null;
+  const stale = cur?.product_id ? priceBasisChange(basis, basisOf(cur), linked ? candidateText(linked) : null) : null;
 
   async function save() {
     if (!cur) return;
@@ -43,7 +52,7 @@ export function MaterialEditor({ draft, onClose }: { draft: Draft | null; onClos
     }
     const { id, created_at, updated_at, user_id, products: _products, ...rest } = cur as Draft & { products?: unknown };
     void created_at; void updated_at; void user_id; void _products;
-    const payload = { ...rest, description: rest.description ?? "", job_id: cur.job_id };
+    const payload = { ...rest, description: rest.description ?? "", job_id: cur.job_id, ...(stale ? { product_id: null, status: "Offen" } : {}) };
     const { error } = id
       ? await supabase.from("material_requirements").update(payload).eq("id", id)
       : await supabase.from("material_requirements").insert({ ...payload, sort_order: Date.now() % 1_000_000_000 });
@@ -71,7 +80,7 @@ export function MaterialEditor({ draft, onClose }: { draft: Draft | null; onClos
               <Field label="Menge"><Input className="h-12 text-base" inputMode="decimal" type="number" step="any" value={cur.quantity ?? 1} onChange={(e) => set("quantity", Number(e.target.value))} /></Field>
               <Field label="Einheit">
                 <select value={cur.unit ?? "Stk"} onChange={(e) => set("unit", e.target.value)} className="h-12 w-full rounded-md border border-input bg-card px-3 text-base">
-                  {UNITS.map((u) => <option key={u}>{u}</option>)}
+                  {unitOptions(cur.unit).map((u) => <option key={u}>{u}</option>)}
                 </select>
               </Field>
             </div>
@@ -88,6 +97,12 @@ export function MaterialEditor({ draft, onClose }: { draft: Draft | null; onClos
               </div>
             </Field>
             <Field label="Notizen"><Textarea className="min-h-20 text-base" value={cur.notes ?? ""} onChange={(e) => set("notes", e.target.value)} /></Field>
+            {stale && (
+              <p className="text-xs text-muted-foreground">
+                {stale} geändert. Das zugeordnete Produkt{linked ? ` «${linked.name}»` : ""} wird gelöst, der Preis fehlt danach.{" "}
+                <button type="button" className="font-semibold text-primary underline" onClick={() => setBasis(basisOf(cur))}>Produkt behalten</button>
+              </p>
+            )}
             <Button className="h-12 w-full font-semibold" onClick={save}>Speichern</Button>
           </div>
         )}
@@ -179,6 +194,7 @@ export function MaterialList({ jobId, onEdit, readOnly }: { jobId: string; onEdi
           materialId={searchFor.id}
           jobId={jobId}
           hint={searchFor.description}
+          position={searchFor}
           onClose={() => setSearchFor(null)}
         />
       )}

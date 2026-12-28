@@ -15,10 +15,15 @@ import { useImageSourceChooser } from "@/components/ImageSourceChooser";
 import { extractServiceCapture } from "@/lib/ai.functions";
 import { settingsQuery } from "@/lib/queries";
 import { defaultTechnician, formatCHF } from "@/lib/app";
-import { hoursError, priceError, quantityError, settingsHourlyRate } from "@/lib/money";
+import { hoursError, materialPriceError, priceError, quantityError, settingsHourlyRate } from "@/lib/money";
+import { priceBasisChange } from "@/lib/product-match";
 
 type LabourDraft = { keep: boolean; description: string; hours: number | null };
-type MatDraft = { keep: boolean; description: string; quantity: number; unit: string; productId: string | null; productName: string | null; salesPrice: number };
+type MatDraft = { keep: boolean; description: string; quantity: number; unit: string; productId: string | null; productName: string | null; salesPrice: number | null; basis: { unit: string; description: string } };
+
+/** A price only holds for the unit and variant it was set for. */
+const staleReason = (r: MatDraft) => (r.salesPrice == null ? null : priceBasisChange(r.basis, r, r.productName));
+const shownPrice = (r: MatDraft) => (staleReason(r) ? null : r.salesPrice);
 type ExtraDraft = { keep: boolean; kind: string; description: string; amount: number };
 type VehicleDraft = { keep: boolean; amount: number };
 
@@ -67,7 +72,8 @@ export function ServiceAiCapture({
         unit: x.unit,
         productId: x.productId,
         productName: x.productName,
-        salesPrice: x.salesPrice ?? 0,
+        salesPrice: x.salesPrice ?? null,
+        basis: { unit: x.unit, description: x.description },
       })));
       setExtras(r.extras.map((x) => ({ keep: true, kind: x.kind, description: x.description, amount: x.amount })));
       const fee = r.vehicle?.apply ? r.vehicle.amount : null;
@@ -115,9 +121,10 @@ export function ServiceAiCapture({
             return { description: row.description, hours: row.hours, hourly_rate: rate, technician };
           }),
           material: material.filter((r) => r.keep).map((row) => {
-            const err = quantityError(row.quantity) ?? priceError(row.salesPrice);
-            if (err) throw new Error(err);
-            return { description: row.description, quantity: row.quantity, unit: row.unit, sales_price: row.salesPrice };
+            const price = shownPrice(row);
+            const err = quantityError(row.quantity) ?? materialPriceError(price, row.description);
+            if (err || price == null) throw new Error(err ?? "Preis fehlt");
+            return { description: row.description, quantity: row.quantity, unit: row.unit, sales_price: price };
           }),
           extras: extras.filter((r) => r.keep).map((row) => {
             const priceErr = priceError(row.amount);
@@ -215,8 +222,14 @@ export function ServiceAiCapture({
                     <Field label="Menge"><Input className="h-11 text-base" type="number" inputMode="decimal" value={row.quantity} onChange={(e) => setMaterial(material.map((r, j) => j === i ? { ...r, quantity: Number(e.target.value) } : r))} /></Field>
                     <Field label="Einheit"><Input className="h-11 text-base" value={row.unit} onChange={(e) => setMaterial(material.map((r, j) => j === i ? { ...r, unit: e.target.value } : r))} /></Field>
                   </div>
-                  <Field label="VK CHF"><Input className="h-11 text-base" type="number" inputMode="decimal" value={row.salesPrice} onChange={(e) => setMaterial(material.map((r, j) => j === i ? { ...r, salesPrice: Number(e.target.value) } : r))} /></Field>
-                  {row.productName && <p className="text-xs text-muted-foreground">Bibliothek: {row.productName}</p>}
+                  <Field label="VK CHF"><Input className="h-11 text-base" type="number" inputMode="decimal" step="any" placeholder="Preis fehlt" value={shownPrice(row) ?? ""} onChange={(e) => setMaterial(material.map((r, j) => j === i ? { ...r, salesPrice: e.target.value === "" ? null : Number(e.target.value), basis: { unit: r.unit, description: r.description }, ...(staleReason(r) ? { productId: null, productName: null } : {}) } : r))} /></Field>
+                  {staleReason(row) ? (
+                    <p className="text-xs text-muted-foreground">
+                      {staleReason(row)} geändert. Bitte Preis neu eintragen oder{" "}
+                      <button type="button" className="font-semibold text-primary underline" onClick={() => setMaterial(material.map((r, j) => j === i ? { ...r, basis: { unit: r.unit, description: r.description }, productId: null, productName: null } : r))}>Bisherigen Preis {formatCHF(row.salesPrice!)} übernehmen</button>
+                    </p>
+                  ) : row.salesPrice == null && <p className="text-xs text-muted-foreground">Preis fehlt. Bitte vor dem Übernehmen ergänzen (CHF 0 für kostenloses Material).</p>}
+                  {row.productName && !staleReason(row) && <p className="text-xs text-muted-foreground">Bibliothek: {row.productName}</p>}
                 </DraftCard>
               ))}
             </div>

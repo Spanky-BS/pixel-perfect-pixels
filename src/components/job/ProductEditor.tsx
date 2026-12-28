@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field } from "@/components/CustomerForm";
-import { UNITS } from "@/lib/app";
+import { unitOptions } from "@/lib/app";
+import { priceError } from "@/lib/money";
 import type { Product } from "@/lib/products";
 import type { Category } from "@/lib/app";
 
@@ -30,6 +31,8 @@ export function ProductEditor({
   async function save() {
     if (!cur) return;
     if (!String(cur.name ?? "").trim()) return toast.error("Produktname fehlt");
+    const invalid = [cur.purchase_price, cur.sales_price].map((v) => (v == null ? null : priceError(v))).find(Boolean);
+    if (invalid) return toast.error(invalid);
     const { id, created_at, updated_at, user_id, ...rest } = cur;
     void created_at; void updated_at; void user_id;
     const payload = {
@@ -72,13 +75,14 @@ export function ProductEditor({
             </div>
             <Field label="Einheit">
               <select value={cur.unit ?? "Stk"} onChange={(e) => set("unit", e.target.value)} className="h-12 w-full rounded-md border border-input bg-card px-3 text-base">
-                {UNITS.map((u) => <option key={u}>{u}</option>)}
+                {unitOptions(cur.unit).map((u) => <option key={u}>{u}</option>)}
               </select>
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Letzter EK CHF"><Input className="h-12 text-base" type="number" inputMode="decimal" step="any" value={cur.purchase_price ?? ""} onChange={(e) => set("purchase_price", e.target.value === "" ? null : Number(e.target.value))} /></Field>
               <Field label="Verkaufspreis CHF"><Input className="h-12 text-base" type="number" inputMode="decimal" step="any" value={cur.sales_price ?? ""} onChange={(e) => set("sales_price", e.target.value === "" ? null : Number(e.target.value))} /></Field>
             </div>
+            {cur.purchase_price == null && cur.sales_price == null && <p className="text-xs text-muted-foreground">Preis fehlt. CHF 0 nur für kostenloses Material eintragen.</p>}
             <Field label="Zuschlag % (wenn kein VK)"><Input className="h-12 text-base" type="number" inputMode="decimal" step="any" value={cur.markup ?? ""} onChange={(e) => set("markup", e.target.value === "" ? null : Number(e.target.value))} /></Field>
             <Field label="Notizen"><Textarea className="min-h-16 text-base" value={cur.notes ?? ""} onChange={(e) => set("notes", e.target.value)} /></Field>
             <Button className="h-12 w-full font-semibold" onClick={save}>Speichern</Button>

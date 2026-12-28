@@ -60,8 +60,9 @@ export function quickChecks(s: HintSnapshot): Hint[] {
   if (s.stage !== "grobkosten") {
     const noRate = s.labour.filter((l) => l.hours > 0 && !(l.rate > 0)).map((l) => l.description);
     if (noRate.length) add("rate", "hinweis", `Arbeit ohne Stundenansatz: ${names(noRate)}.`);
-    const noPrice = s.material.filter((m) => m.price === null || !(m.price > 0)).map((m) => m.description);
-    if (noPrice.length) add("price", "hinweis", `Material ohne Preis: ${names(noPrice)}.`);
+    // Offerte: an explicit CHF 0 is a deliberate price. Regie stores no "missing" marker, so 0 is still pointed out.
+    const noPrice = s.material.filter((m) => m.price === null || !Number.isFinite(m.price) || m.price < 0 || (s.stage === "regie" && m.price === 0)).map((m) => m.description);
+    if (noPrice.length) add("price", "hinweis", s.stage === "regie" ? `Material mit CHF 0 oder ohne Preis: ${names(noPrice)}.` : `Material ohne Preis: ${names(noPrice)}.`);
   }
   const noQty = s.material.filter((m) => !(m.quantity > 0)).map((m) => m.description);
   if (noQty.length) add("qty", "hinweis", `Material mit Menge 0: ${names(noQty)}.`);

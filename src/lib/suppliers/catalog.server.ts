@@ -2,6 +2,7 @@ import {
   applyRichnerPrices, createArrayScanner, mapPestalozzi, mapRichnerProducts, parseEngelSearch, parseEngelVariants,
   type CatalogHit, type CatalogSupplier, type SupplierResult,
 } from "./catalog";
+import { catalogQueries } from "./search-query";
 
 const UA = "Mozilla/5.0 (compatible; HaustechnikNWS-App/1.0)";
 const LIMIT = 30;
@@ -37,10 +38,11 @@ async function richner(q: string, page: number): Promise<SupplierResult> {
   const base = "https://baubedarf-richner.ch/api/v1";
   const { hits, total } = mapRichnerProducts(await getJson(`${base}/products?q=${encodeURIComponent(q)}&p=${page}`));
   const ids = hits.slice(0, LIMIT).map((h) => `ids=${encodeURIComponent(h.productId)}`).join("&");
+  let priceError = false;
   const [prices, stocks] = ids
-    ? await Promise.all([getJson(`${base}/products/prices?${ids}`).catch(() => ({})), getJson(`${base}/products/stocks?${ids}`).catch(() => ({}))])
+    ? await Promise.all([getJson(`${base}/products/prices?${ids}`).catch(() => { priceError = true; return {}; }), getJson(`${base}/products/stocks?${ids}`).catch(() => ({}))])
     : [{}, {}];
-  return { supplierId: "richner", hits: applyRichnerPrices(hits.slice(0, LIMIT), prices, stocks), total, partial: hits.length > 0 && (total ?? 0) > (page - 1) * 24 + hits.length, error: null };
+  return { supplierId: "richner", hits: applyRichnerPrices(hits.slice(0, LIMIT), prices, stocks), total, partial: hits.length > 0 && (total ?? 0) > (page - 1) * 24 + hits.length, error: null, ...(priceError ? { priceError } : {}) };
 }
 
 async function engel(q: string, page: number): Promise<SupplierResult> {
@@ -84,7 +86,7 @@ async function pestalozzi(q: string, page: number): Promise<SupplierResult> {
   const want = page * LIMIT;
   const cookie = await pestalozziCookie();
   const r = await timed(`https://shop.pestalozzi.com/haustechnik/api/productall?key=SEARCH&value=${encodeURIComponent(q)}`, { headers: { Cookie: cookie } }, 12000);
-  if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok || !r.body) { pestSession = null; throw new Error(`HTTP ${r.status}`); }
   const reader = r.body.getReader();
   const dec = new TextDecoder();
   const scan = createArrayScanner();
@@ -94,31 +96,50 @@ async function pestalozzi(q: string, page: number): Promise<SupplierResult> {
     const { value, done: d } = await reader.read();
     if (d) { done = true; break; }
     bytes += value.byteLength;
-    scan.push(dec.decode(value, { stream: true }));
+    try { scan.push(dec.decode(value, { stream: true })); } catch (e) { pestSession = null; await reader.cancel().catch(() => {}); throw e; }
     if (scan.items.length >= want || bytes > 6_000_000 * page || Date.now() - started > 9000 + 3000 * page) { partial = true; break; }
   }
   if (partial) await reader.cancel().catch(() => {});
-  if (pestSession && !scan.items.length && !done) pestSession = null;
+  if (!scan.started || (!scan.items.length && !done)) { pestSession = null; throw new Error("Pestalozzi-Antwort unvollständig"); }
   const hits = mapPestalozzi(scan.items.slice(want - LIMIT, want) as object[]);
   return { supplierId: "pestalozzi", hits, total: partial ? null : scan.items.length, partial: partial && hits.length > 0, error: null };
 }
 
 const RUN: Record<Exclude<CatalogSupplier, "sanitas">, (q: string, page: number) => Promise<SupplierResult>> = { richner, engel, pestalozzi };
 
-export async function searchCatalog(q: string, suppliers: CatalogSupplier[], page = 1): Promise<SupplierResult[]> {
-  return Promise.all(suppliers.map(async (s): Promise<SupplierResult> => {
-    if (s === "sanitas") return { supplierId: s, hits: [], total: null, partial: false, error: "Noch nicht verbunden" };
-    const key = `${s}:${page}:${q.toLowerCase()}`;
-    const c = cache.get(key);
-    if (c && Date.now() - c.at < TTL[s]) return c.v;
-    try {
-      const v = await RUN[s](q, page);
+async function searchOne(s: Exclude<CatalogSupplier, "sanitas">, q: string, page: number): Promise<SupplierResult> {
+  const key = `${s}:${page}:${q.toLowerCase()}`;
+  const c = cache.get(key);
+  if (c && Date.now() - c.at < TTL[s]) return c.v;
+  try {
+    const v = await RUN[s](q, page);
+    if (!v.priceError) {
       cache.set(key, { at: Date.now(), v });
       if (cache.size > 300) cache.delete(cache.keys().next().value!);
-      return v;
-    } catch (e) {
-      console.warn(JSON.stringify({ supplier: s, event: "search_failed", message: e instanceof Error ? e.message : "unknown" }));
-      return { supplierId: s, hits: [], total: null, partial: false, error: "Shop nicht erreichbar" };
     }
+    return v;
+  } catch (e) {
+    console.warn(JSON.stringify({ supplier: s, event: "search_failed", message: e instanceof Error ? e.message : "unknown" }));
+    return { supplierId: s, hits: [], total: null, partial: false, error: "Shop nicht erreichbar" };
+  }
+}
+
+/**
+ * Asks every supplier in parallel. A supplier without hits on the first page is asked again with
+ * shorter terms; an unreachable supplier is reported as such.
+ */
+export async function searchCatalog(q: string, suppliers: CatalogSupplier[], page = 1): Promise<SupplierResult[]> {
+  const terms = page === 1 ? catalogQueries(q) : [q];
+  return Promise.all([...new Set(suppliers)].map(async (s): Promise<SupplierResult> => {
+    if (s === "sanitas") return { supplierId: s, hits: [], total: null, partial: false, error: "Noch nicht verbunden" };
+    const first = await searchOne(s, terms[0]!, page);
+    if (first.error) return first;
+    if (first.hits.length) return q.trim().length > 80 && terms[0] !== q.trim() ? { ...first, query: terms[0]! } : first;
+    for (const term of terms.slice(1)) {
+      const next = await searchOne(s, term, 1);
+      if (next.error) return next;
+      if (next.hits.length) return { ...next, query: term };
+    }
+    return first;
   }));
 }

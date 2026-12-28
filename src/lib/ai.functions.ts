@@ -7,11 +7,11 @@ import { runAnalysis } from "@/lib/ai/analyze-job.server";
 import { hashInput, singleFlight } from "@/lib/ai/dedupe";
 import { executionSchema, parseAiAnswer, revisionSchema, serviceSchema } from "@/lib/ai/validate";
 import { nameOverlap } from "@/lib/invoice-match";
-import { unitSalesPrice } from "@/lib/products";
+import { executionMaterial, serviceMaterial, type OfferMaterialRow } from "@/lib/material-capture";
 import { buildServiceNotes, mapExtraKind } from "@/lib/service-billing";
 import { bindAiLabourHours, captureEvidenceText } from "@/lib/voice-time";
 import { offerMayChange } from "@/lib/estimate-offer";
-import { isOfferLocked } from "@/lib/app";
+import { isOfferLocked, isOfferMaterial } from "@/lib/app";
 
 export const analyzeJob = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -136,8 +136,8 @@ export const extractServiceCapture = createServerFn({ method: "POST" })
     const reads = await Promise.all([
       sb.from("jobs").select("title, problem_description, customer_request, completion_notes").eq("id", data.jobId).maybeSingle(),
       sb.from("voice_notes").select("kind, transcript").eq("job_id", data.jobId).order("created_at"),
-      sb.from("settings").select("vehicle_fee").maybeSingle(),
-      sb.from("products").select("id, name, unit, sales_price, purchase_price, markup").eq("active", true),
+      sb.from("settings").select("vehicle_fee, default_material_markup").maybeSingle(),
+      sb.from("products").select("id, name, description, unit, sales_price, purchase_price, markup, manufacturer, manufacturer_article_no, supplier_name, supplier_article_no, created_at, updated_at").eq("active", true).order("updated_at", { ascending: false }),
       data.usePhotos
         ? sb.from("job_photos").select("storage_path").eq("job_id", data.jobId).order("taken_at", { ascending: false }).limit(CAPTURE_PHOTOS + 1)
         : Promise.resolve({ data: [] as { storage_path: string }[], error: null }),
@@ -183,23 +183,7 @@ export const extractServiceCapture = createServerFn({ method: "POST" })
         })),
     );
 
-    const material = (out.material ?? [])
-      .filter((m) => (m.beschreibung ?? "").trim())
-      .map((m) => {
-        const description = String(m.beschreibung).trim();
-        const scored = lib
-          .map((p) => ({ p, score: nameOverlap(description, p.name) }))
-          .sort((a, b) => b.score - a.score);
-        const hit = scored[0] && scored[0].score >= 0.5 ? scored[0].p : null;
-        return {
-          description,
-          quantity: m.menge && m.menge > 0 ? m.menge : 1,
-          unit: (m.einheit || hit?.unit || "Stk").trim() || "Stk",
-          productId: hit?.id ?? null,
-          productName: hit?.name ?? null,
-          salesPrice: hit ? unitSalesPrice(hit) : null,
-        };
-      });
+    const material = serviceMaterial(out.material ?? [], lib, Number(settings?.default_material_markup ?? 0));
 
     const defaultFee = Number(settings?.vehicle_fee ?? 0);
     const fz = out.fahrzeugpauschale;
@@ -295,7 +279,7 @@ export const extractProjectExecution = createServerFn({ method: "POST" })
       sb.from("jobs").select("title").eq("id", data.jobId).maybeSingle(),
       sb.from("voice_notes").select("kind, transcript").eq("job_id", data.jobId).order("created_at"),
       sb.from("labour_items").select("id, description, hours, source").eq("job_id", data.jobId).order("sort_order"),
-      sb.from("material_requirements").select("id, description, quantity, unit").eq("job_id", data.jobId).order("sort_order"),
+      sb.from("material_requirements").select("id, description, quantity, unit, source, preferred_brand, dimensions, finish, products(name, description, manufacturer, manufacturer_article_no, supplier_name, supplier_article_no)").eq("job_id", data.jobId).order("sort_order"),
       data.usePhotos
         ? sb.from("job_photos").select("storage_path").eq("job_id", data.jobId).order("taken_at", { ascending: false }).limit(CAPTURE_PHOTOS + 1)
         : Promise.resolve({ data: [] as { storage_path: string }[], error: null }),
@@ -306,7 +290,8 @@ export const extractProjectExecution = createServerFn({ method: "POST" })
     if (!job) throw new Error("Auftrag nicht gefunden");
     const quoted = (labourRows ?? []).filter((l) => l.source !== "execution" && l.source !== "estimate");
     const positions = quoted.map((l) => `- ${l.description} (Offerte ${Number(l.hours)} h)`).join("\n") || "(keine Offertpositionen)";
-    const mats = (matRows ?? []).map((m) => `- ${m.description} (${Number(m.quantity)} ${m.unit})`).join("\n") || "(kein Offertmaterial)";
+    const offerMats = (matRows ?? []).filter(isOfferMaterial);
+    const mats = offerMats.map((m) => `- ${m.description} (${Number(m.quantity)} ${m.unit})`).join("\n") || "(kein Offertmaterial)";
 
     const images = await capturePhotos(sb, (photos ?? []).map((p) => p.storage_path));
     const warnings = [...missingTranscriptWarning(notes ?? []), ...images.warnings];
@@ -343,7 +328,8 @@ export const extractProjectExecution = createServerFn({ method: "POST" })
           const scored = quoted
             .map((l) => ({ l, score: nameOverlap(description, l.description) }))
             .sort((x, y) => y.score - x.score);
-          const hit = !extra && scored[0] && scored[0].score >= 0.4 ? scored[0].l : null;
+          const tied = scored[1] && scored[0] && scored[1].score === scored[0].score;
+          const hit = !extra && !tied && scored[0] && scored[0].score >= 0.4 ? scored[0].l : null;
           return {
             labourItemId: hit?.id ?? null,
             description: hit?.description ?? description,
@@ -354,21 +340,7 @@ export const extractProjectExecution = createServerFn({ method: "POST" })
         }),
     );
 
-    const material = (out.material ?? [])
-      .filter((m) => (m.beschreibung ?? "").trim())
-      .map((m) => {
-        const description = String(m.beschreibung).trim();
-        const scored = (matRows ?? [])
-          .map((p) => ({ p, score: nameOverlap(description, p.description) }))
-          .sort((x, y) => y.score - x.score);
-        const hit = scored[0] && scored[0].score >= 0.5 ? scored[0].p : null;
-        return {
-          materialId: hit?.id ?? null,
-          description: hit?.description ?? description,
-          quantity: m.menge && m.menge > 0 ? m.menge : 1,
-          unit: (m.einheit || hit?.unit || "Stk").trim() || "Stk",
-        };
-      });
+    const material = executionMaterial(out.material ?? [], offerMats as unknown as OfferMaterialRow[]);
 
     return { labour, material, warnings };
   }));

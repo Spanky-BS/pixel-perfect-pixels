@@ -39,7 +39,7 @@ import { generateRubricText } from "@/lib/ai.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { Textarea } from "@/components/ui/textarea";
 import { formatCHF, type Labour, type Material } from "@/lib/app";
-import { hoursError, quantityError } from "@/lib/money";
+import { hoursError, isBillableQuantity, quantityError } from "@/lib/money";
 import { moveOfferRow, type OfferRow, type OfferTextRow, type OfferTextStyle } from "@/lib/offer-editor";
 import { RUBRICS, groupByRubric, rubricOf } from "@/lib/rubrics";
 import { addCatalogHitToOffer } from "@/lib/suppliers/add-to-offer";
@@ -384,7 +384,7 @@ function PricedRowContent({ row: r, locked, canUp, canDown, onUp, onDown, onMove
     <div className="relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-2 px-2 py-2 md:grid-cols-[minmax(0,1fr)_80px_100px_100px_36px] md:px-3">
       <button type="button" disabled={locked} onClick={onEdit} className="col-span-3 min-w-0 pr-6 text-left md:col-span-1 md:pr-0">
         <div className="truncate text-[14px]">{r.description || "–"}</div>
-        <div className="text-[11px] text-muted-foreground">{r.kind === "arbeit" ? "Arbeit" : "Material"}</div>
+        <div className="text-[11px] text-muted-foreground">{r.kind === "arbeit" ? "Arbeit" : "Material"}{r.kind === "material" && r.amount == null && <span className="font-medium text-foreground"> · {isBillableQuantity(r.row.quantity) ? "Preis fehlt" : "Preis ungültig"}</span>}</div>
       </button>
       <QtyInput value={qty} unit={unit} locked={locked} onSave={onSaveQty} />
       <span className="hidden text-right text-sm text-muted-foreground tabular md:block">{each != null ? formatCHF(each) : "–"}</span>

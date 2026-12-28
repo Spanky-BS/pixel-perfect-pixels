@@ -10,11 +10,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { CustomerPicker, Field } from "@/components/CustomerForm";
 import { customerInvoicesQuery, customersQuery, invalidateJobDocuments, settingsQuery, productsQuery } from "@/lib/queries";
 import { nextSiteOnCustomerChange, partyChangeBlockReason, siteFromCustomer, siteFromParts } from "@/lib/job-party";
-import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, UNITS, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
+import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, unitOptions, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
 import { cropCanvasInk } from "@/lib/signature";
 import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, missingServiceExtras, serviceExtraLabel } from "@/lib/service-billing";
-import { classifyHourlyRate, hoursError, hourlyRateError, isBillablePrice, isBillableQuantity, lineAmount, priceError, quantityError, settingsHourlyRate, sumAmounts } from "@/lib/money";
-import { unitSalesPrice, type Product } from "@/lib/products";
+import { classifyHourlyRate, hoursError, hourlyRateError, isBillablePrice, isBillableQuantity, lineAmount, materialPriceError, priceError, quantityError, settingsHourlyRate, sumAmounts } from "@/lib/money";
+import type { Product } from "@/lib/products";
+import { librarySalesPrice } from "@/lib/material-capture";
+import { candidateText, priceBasisChange } from "@/lib/product-match";
 import { Row } from "./Kalkulation";
 import { SupplierSearch } from "./SupplierSearch";
 import { addCatalogHitToService } from "@/lib/suppliers/add-to-offer";
@@ -174,7 +176,11 @@ export function ServiceMaterial({
   const products = useQuery(productsQuery());
   const settings = useQuery(settingsQuery());
   const [d, setD] = useState<AnyRow | null>(null);
+  const [basis, setBasis] = useState<{ unit: string; description: string; known: string | null }>({ unit: "Stk", description: "", known: null });
   const [searchOpen, setSearchOpen] = useState(false);
+  const basisOf = (r: AnyRow, known: string | null = null) => ({ unit: String(r["unit"] ?? "Stk"), description: String(r["description"] ?? ""), known });
+  const stale = d && (d["sales_price"] != null || d["purchase_price"] != null) ? priceBasisChange(basis, basisOf(d), basis.known) : null;
+  const priceOf = (k: string) => (stale ? null : d?.[k] ?? null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["service_material_entries", jobId] });
 
   useEffect(() => {
@@ -185,8 +191,15 @@ export function ServiceMaterial({
   const txt = (k: string, label: string, ph?: string) => d && (
     <Field label={label}><Input className="h-12 text-base" placeholder={ph} value={String(d[k] ?? "")} onChange={(e) => setD({ ...d, [k]: e.target.value })} /></Field>
   );
-  const num = (k: string, label: string) => d && (
-    <Field label={label}><Input className="h-12 text-base" type="number" inputMode="decimal" step="any" value={d[k] == null ? "" : String(d[k])} onChange={(e) => setD({ ...d, [k]: e.target.value === "" ? null : Number(e.target.value) })} /></Field>
+  const num = (k: string, label: string, placeholder?: string) => d && (
+    <Field label={label}><Input className="h-12 text-base" type="number" inputMode="decimal" step="any" placeholder={placeholder} value={d[k] == null ? "" : String(d[k])} onChange={(e) => setD({ ...d, [k]: e.target.value === "" ? null : Number(e.target.value) })} /></Field>
+  );
+  const price = (k: string, label: string, placeholder?: string) => d && (
+    <Field label={label}><Input className="h-12 text-base" type="number" inputMode="decimal" step="any" placeholder={placeholder} value={priceOf(k) == null ? "" : String(priceOf(k))} onChange={(e) => {
+      const value = e.target.value === "" ? null : Number(e.target.value);
+      setBasis(basisOf(d, stale ? null : basis.known));
+      setD({ ...d, ...(stale ? { purchase_price: null, sales_price: null } : {}), [k]: value });
+    }} /></Field>
   );
   return (
     <div className={hideQuickActions ? "" : "space-y-3"}>
@@ -197,7 +210,7 @@ export function ServiceMaterial({
       {(mat.data ?? []).map((r) => (
         <ItemCard key={r.id} title={String(r["description"] || "–")} right={formatCHF(Number(r["quantity"]) * Number(r["sales_price"]))}
           sub={[`${Number(r["quantity"])} ${r["unit"]} × ${formatCHF(Number(r["sales_price"]))}`, r["supplier"] as string, r["supplier_article_no"] as string].filter(Boolean).join(" · ")}
-          onEdit={() => setD(r)} onDelete={async () => { await supabase.from("service_material_entries").delete().eq("id", r.id!); refresh(); }} />
+          onEdit={() => { setBasis(basisOf(r)); setD(r); }} onDelete={async () => { await supabase.from("service_material_entries").delete().eq("id", r.id!); refresh(); }} />
       ))}
       {!mat.data?.length && <Empty text="Noch kein Material erfasst." />}
       {(mat.data?.length ?? 0) > 0 && <div className="rounded-lg bg-muted px-4 py-2"><Row label="Material total" value={formatCHF(material)} bold /></div>}
@@ -206,10 +219,11 @@ export function ServiceMaterial({
         title="Material"
         onClose={() => setSearchOpen(false)}
         footer={
-          <button type="button" onClick={() => { setSearchOpen(false); setD({ job_id: jobId, quantity: 1, unit: "Stk", sales_price: 0 }); }} className="h-11 w-full rounded-xl border border-dashed border-border text-sm font-medium text-primary">Manuell erfassen (ohne Katalog)</button>
+          <button type="button" onClick={() => { setSearchOpen(false); setBasis({ unit: "Stk", description: "", known: null }); setD({ job_id: jobId, quantity: 1, unit: "Stk", sales_price: null }); }} className="h-11 w-full rounded-xl border border-dashed border-border text-sm font-medium text-primary">Manuell erfassen (ohne Katalog)</button>
         }
         onPick={async (hit) => {
           try {
+            if (!settings.isSuccess) throw new Error("Einstellungen werden noch geladen");
             await addCatalogHitToService(jobId, hit, Number(settings.data?.default_material_markup ?? 0));
             toast.success("Material erfasst – Menge anpassen falls nötig");
             refresh();
@@ -222,9 +236,10 @@ export function ServiceMaterial({
       <EditSheet title="Material" row={d} onClose={() => setD(null)} onSave={async () => {
         const qtyErr = quantityError(d?.["quantity"] ?? 1);
         if (qtyErr) throw new Error(qtyErr);
-        const priceErr = priceError(d?.["sales_price"] ?? 0);
+        const salesPrice = priceOf("sales_price");
+        const priceErr = materialPriceError(salesPrice);
         if (priceErr) throw new Error(priceErr);
-        await saveRow("service_material_entries", { ...d!, sales_price: Number(d!["sales_price"] ?? 0), quantity: Number(d!["quantity"] ?? 1) });
+        await saveRow("service_material_entries", { ...d!, sales_price: Number(salesPrice), quantity: Number(d!["quantity"] ?? 1) });
         refresh();
         setD(null);
       }}>
@@ -238,7 +253,8 @@ export function ServiceMaterial({
                 onChange={(e) => {
                   const p = products.data?.find((x) => x.id === e.target.value) as Product | undefined;
                   if (!p || !d) return;
-                  const vk = unitSalesPrice(p) ?? Number(p.purchase_price ?? 0);
+                  const vk = librarySalesPrice(p, settings.isSuccess ? Number(settings.data?.default_material_markup ?? 0) : null);
+                  setBasis({ unit: p.unit || "Stk", description: p.name, known: candidateText(p) });
                   setD({
                     ...d,
                     description: p.name,
@@ -259,11 +275,17 @@ export function ServiceMaterial({
             {num("quantity", "Menge")}
             <Field label="Einheit">
               <select className="h-12 w-full rounded-md border border-input bg-card px-3 text-base" value={String(d["unit"] ?? "Stk")} onChange={(e) => setD({ ...d, unit: e.target.value })}>
-                {UNITS.map((u) => <option key={u}>{u}</option>)}
+                {unitOptions(d["unit"]).map((u) => <option key={u}>{u}</option>)}
               </select>
             </Field>
           </div>
-          <div className="grid grid-cols-2 gap-3">{num("purchase_price", "EK (optional)")}{num("sales_price", "VK CHF")}</div>
+          <div className="grid grid-cols-2 gap-3">{price("purchase_price", "EK (optional)")}{price("sales_price", "VK CHF", "Preis fehlt")}</div>
+          {stale ? (
+            <p className="text-xs text-muted-foreground">
+              {stale} geändert. Bitte Preis neu eintragen oder{" "}
+              <button type="button" className="font-semibold text-primary underline" onClick={() => setBasis(basisOf(d))}>Bisherigen Preis{d["sales_price"] != null ? ` ${formatCHF(Number(d["sales_price"]))}` : ""} übernehmen</button>
+            </p>
+          ) : d["sales_price"] == null && <p className="text-xs text-muted-foreground">Preis fehlt. Bitte VK eintragen (CHF 0 für kostenloses Material).</p>}
           <div className="grid grid-cols-2 gap-3">{txt("supplier", "Lieferant (optional)")}{txt("supplier_article_no", "Art.-Nr. (optional)")}</div>
           {txt("notes", "Notiz")}
         </>}

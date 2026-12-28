@@ -1,5 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
-import { requireUserId } from "@/lib/app";
+import { ESTIMATE_SOURCE, EXECUTION_SOURCE, requireUserId } from "@/lib/app";
 import { CATALOG_SUPPLIERS, unitPrice, type CatalogHit } from "./catalog";
 
 /**
@@ -31,14 +31,15 @@ async function snapshotHit(hit: CatalogHit) {
 }
 
 /** Link a live supplier article to an existing (unpriced) material position. */
-export async function assignCatalogHit(materialId: string, hit: CatalogHit) {
+export async function assignCatalogHit(materialId: string, hit: CatalogHit, current?: { source?: string | null }) {
   const { product } = await snapshotHit(hit);
+  const keepSource = current?.source === ESTIMATE_SOURCE || current?.source === EXECUTION_SOURCE;
   const { error } = await supabase.from("material_requirements").update({
     product_id: product.id,
     status: "Produkt ausgewählt",
     unit: hit.priceUnit ?? "Stk",
-    preferred_brand: hit.manufacturer,
-    source: "lieferant",
+    ...(hit.manufacturer ? { preferred_brand: hit.manufacturer } : {}),
+    ...(keepSource ? {} : { source: "lieferant" }),
   }).eq("id", materialId);
   if (error) throw error;
 }
