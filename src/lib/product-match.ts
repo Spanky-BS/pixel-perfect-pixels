@@ -71,6 +71,8 @@ const PACK_WORDS = /\b(pack|packung|paket|vpe|ve|karton|gebinde)\b/;
 export type ProductFeatures = {
   /** Numeric features by kind, e.g. dn, length, inch, angle. */
   sizes: Record<string, Set<string>>;
+  /** Ordered dimensions such as 60 x 48, in mm when a unit was given. */
+  shapes: Array<{ values: number[]; unit: boolean }>;
   variants: Record<string, Set<string>>;
   models: Set<string>;
   pack: string | null;
@@ -110,6 +112,7 @@ function add(map: Record<string, Set<string>>, kind: string, value: string) {
 
 export function productFeatures(text: string): ProductFeatures {
   const sizes: Record<string, Set<string>> = {};
+  const shapes: ProductFeatures["shapes"] = [];
   const variants: Record<string, Set<string>> = {};
   const models = new Set<string>();
   const modelWords: string[] = [];
@@ -128,6 +131,8 @@ export function productFeatures(text: string): ProductFeatures {
 
   take(/\b(?:pack|packung|paket|vpe|ve|karton|beutel|box|gebinde|inhalt)\s*(?:a|mit|von|zu|:|=)?\s*(\d+)\s*(?:stk|st|stueck)?\b\.?/g, (m) => { pack = `stk:${m[1]}`; });
   take(/\b(\d+)\s*(?:stk|stueck|st)\.?\s*(?:\/|pro|per|je|im|in der)?\s*(?:pack|packung|paket|vpe|ve|karton|beutel|box)\b/g, (m) => { pack = `stk:${m[1]}`; });
+  take(/\b(\d+)\s*(?:stk|stueck|st)?\.?\s*(?:\/|pro|per|je)\s*(?:pkg|pack|packung|paket|vpe|ve|karton|beutel|box)\b/g, (m) => { pack = `stk:${m[1]}`; });
+  take(/\b(?:pkg|verpackung|verpackungseinheit)\s*(?:a|mit|von|zu|:|=)?\s*(\d+)\s*(?:stk|st|stueck)?\b\.?/g, (m) => { pack = `stk:${m[1]}`; });
   take(/\b(\d+)er[\s-]*(?:pack|packung|set|paket)\b/g, (m) => { pack = `stk:${m[1]}`; });
   take(/\b(\d+)er\b/g, (m) => add(sizes, "number", m[1]!));
   take(/\b(?:rolle|bund|ring)\s*(?:a|mit|von|zu|:|=)?\s*(\d+(?:[.,]\d+)?)\s*(?:m|meter)\b/g, (m) => add(sizes, "roll", fmt(num(m[1]!))));
@@ -164,7 +169,9 @@ export function productFeatures(text: string): ProductFeatures {
   take(/(?<![\w.,])(\d+(?:[.,]\d+)?(?:\s*x\s*\d+(?:[.,]\d+)?)+)\s*(mm|cm|m)?(?![a-z])/g, (m) => {
     const unit = m[2];
     const factor = unit === "cm" ? 10 : unit === "m" ? 1000 : 1;
-    for (const part of m[1]!.split("x")) add(sizes, unit ? "length" : "number", fmt(num(part.trim()) * factor));
+    const values = m[1]!.split("x").map((part) => Number(fmt(num(part.trim()) * factor)));
+    for (const v of values) add(sizes, unit ? "length" : "number", fmt(v));
+    shapes.push({ values, unit: !!unit });
   });
   take(/(?<![\w.,])(\d+(?:[.,]\d+)?)\s*(mm|cm|m|meter)\b/g, (m) => {
     const factor = m[2] === "cm" ? 10 : m[2] === "mm" ? 1 : 1000;
@@ -219,11 +226,39 @@ export function productFeatures(text: string): ProductFeatures {
     if (STOP.has(t) || t.length < 2) continue;
     words.push(t);
   }
-  return { sizes, variants, models, pack, withParts, withoutParts, words: [...new Set(words)] };
+  return { sizes, shapes, variants, models, pack, withParts, withoutParts, words: [...new Set(words)] };
 }
 
 const intersects = (a: Set<string>, b: Set<string>) => [...a].some((v) => b.has(v));
 const subset = (a: Set<string>, b: Set<string>) => [...a].every((v) => b.has(v));
+
+function inOrder(short: number[], long: number[]) {
+  let i = 0;
+  for (const v of long) if (i < short.length && short[i] === v) i += 1;
+  return i === short.length;
+}
+
+/** The same measurements in another order name another variant. */
+function shapesConflict(a: ProductFeatures["shapes"], b: ProductFeatures["shapes"]) {
+  if (!a.length || !b.length) return false;
+  const related = (x: ProductFeatures["shapes"][number], y: ProductFeatures["shapes"][number]) => {
+    const scales = x.unit === y.unit ? [1] : [1, 10, 0.1];
+    let seen = false;
+    for (const k of scales) {
+      const ys = y.values.map((v) => Number(fmt(v * k)));
+      const [short, long] = x.values.length <= ys.length ? [x.values, ys] : [ys, x.values];
+      const rest = [...long];
+      if (!short.every((v) => { const i = rest.indexOf(v); if (i < 0) return false; rest.splice(i, 1); return true; })) continue;
+      if (inOrder(short, long)) return "same";
+      seen = true;
+    }
+    return seen ? "swapped" : null;
+  };
+  return a.some((x) => {
+    const r = b.map((y) => related(x, y));
+    return r.includes("swapped") && !r.includes("same");
+  });
+}
 
 export type FeatureComparison = { conflict: string | null; missing: string | null; shared: number };
 
@@ -243,6 +278,7 @@ export function compareFeatures(a: ProductFeatures, b: ProductFeatures): Feature
     for (const v of f.sizes["length"] ?? []) if (Number(v) >= 100 && Number(v) % 10 === 0) out.add(fmt(Number(v) / 10));
     return out;
   };
+  if (shapesConflict(a.shapes, b.shapes)) return conflict("Dimension");
   for (const kind of kinds) {
     const x = a.sizes[kind];
     const y = b.sizes[kind];
@@ -336,12 +372,22 @@ export function candidateText(c: Pick<MatchCandidate, "name" | "description">) {
 }
 
 /** Repeated snapshots of the same article count as one product. */
+const company = (v: string | null | undefined) => fold(v ?? "").replace(/[^a-z0-9]+/g, " ").trim();
+
+/** Manufacturer article numbers are only unique within one manufacturer. */
+export function manufacturerArticle(c: Pick<MatchCandidate, "manufacturer" | "manufacturer_article_no">) {
+  const mfr = articleKey(c.manufacturer_article_no);
+  return mfr ? `m:${company(c.manufacturer)}:${mfr}` : null;
+}
+
 export function productIdentity(c: MatchCandidate) {
   const sup = articleKey(c.supplier_article_no);
-  if (sup) return `s:${fold(c.supplier_name ?? "")}:${sup}`;
-  const mfr = articleKey(c.manufacturer_article_no);
-  if (mfr) return `m:${fold(c.manufacturer ?? "")}:${mfr}`;
-  return `n:${fold(candidateText(c)).replace(/\s+/g, " ").trim()}:${canonicalUnit(c.unit) ?? ""}:${fold(c.manufacturer ?? "")}`;
+  const seller = company(c.supplier_name);
+  const named = `${fold(candidateText(c)).replace(/\s+/g, " ").trim()}:${company(c.manufacturer)}`;
+  if (sup) return seller ? `s:${seller}:${sup}` : `s::${sup}:${named}`;
+  const mfr = manufacturerArticle(c);
+  if (mfr) return company(c.manufacturer) ? mfr : `${mfr}:${named}`;
+  return `n:${named}:${canonicalUnit(c.unit) ?? ""}`;
 }
 
 const stamp = (c: MatchCandidate) => c.updated_at || c.created_at || "";
@@ -383,6 +429,12 @@ function featuresCovered(wanted: ProductFeatures, name: ProductFeatures, full: P
   for (const [kind, values] of Object.entries(wanted.sizes)) {
     const have = full.sizes[kind];
     if (have && !subset(values, have)) return false;
+    const own = name.sizes[kind];
+    if (own && kind !== "roll" && !subset(own, values)) return false;
+  }
+  for (const [group, values] of Object.entries(wanted.variants)) {
+    const own = name.variants[group];
+    if (own && !subset(own, values)) return false;
   }
   if (compareFeatures(only(name), requestSide(name, wanted)).missing) return false;
   const primary = ["length", "dn", "inch", "metric"];
@@ -419,11 +471,11 @@ export function findProductMatch<T extends MatchCandidate>(
   }));
   if (byArticle.length) {
     const usable = byArticle.filter(unitOk);
-    const identities = new Set(usable.map((c) => articleKey(c.manufacturer_article_no) || productIdentity(c)));
+    const identities = new Set(usable.map((c) => (company(c.manufacturer) && manufacturerArticle(c)) || productIdentity(c)));
     if (usable.length && identities.size === 1 && (!opts.positions || usable.length === 1)) {
       const pick = [...usable].sort((x, y) => stamp(y).localeCompare(stamp(x)))[0]!;
       const cmp = compareFeatures(wanted, productFeatures(candidateText(pick)));
-      return cmp.conflict && cmp.conflict !== "Verpackung" ? null : pick;
+      return cmp.conflict ? null : pick;
     }
     return null;
   }
@@ -458,12 +510,53 @@ export function findProductMatch<T extends MatchCandidate>(
   const exact = scored.filter((x) => x.exact);
   const list = (exact.length ? exact : scored).sort((x, y) => y.score - x.score);
   const best = list[0]!;
-  const rivals = list.slice(1).filter((x) => x.score >= best.score - 0.2);
+  const rivals = list.slice(1);
   if (rivals.length) {
     // The same manufacturer article from several suppliers is one product.
-    const mfr = articleKey(best.c.manufacturer_article_no);
-    if (opts.positions || !mfr || rivals.some((r) => articleKey(r.c.manufacturer_article_no) !== mfr)) return null;
+    const mfr = company(best.c.manufacturer) ? manufacturerArticle(best.c) : null;
+    if (opts.positions || !mfr || rivals.some((r) => manufacturerArticle(r.c) !== mfr)) return null;
     return [best, ...rivals].map((r) => r.c).sort((x, y) => stamp(y).localeCompare(stamp(x)))[0]!;
   }
   return best.c;
+}
+
+/**
+ * Whether an edited description names another product or variant than before.
+ * Rewording and added details that the known product already has do not count.
+ */
+export function variantChanged(before: string, after: string, known?: string | null) {
+  const norm = (v: string) => fold(v).replace(/\s+/g, " ").trim();
+  if (norm(before) === norm(after) || !before.trim()) return false;
+  const a = productFeatures(before);
+  const b = productFeatures(after);
+  const ref = known?.trim() ? productFeatures(known) : null;
+  const cmp = compareFeatures(a, b);
+  if (cmp.conflict) return true;
+  if (ref && compareFeatures(ref, b).conflict && !compareFeatures(ref, a).conflict) return true;
+  const covered = (kind: string, v: string) => !!ref?.sizes[kind]?.has(v);
+  for (const kind of new Set([...Object.keys(a.sizes), ...Object.keys(b.sizes)])) {
+    const x = a.sizes[kind] ?? new Set<string>();
+    const y = b.sizes[kind] ?? new Set<string>();
+    if ([...x].some((v) => !y.has(v))) return true;
+    if ([...y].some((v) => !x.has(v) && !covered(kind, v))) return true;
+  }
+  for (const group of new Set([...Object.keys(a.variants), ...Object.keys(b.variants)])) {
+    const x = a.variants[group] ?? new Set<string>();
+    const y = b.variants[group] ?? new Set<string>();
+    if ([...x].some((v) => !y.has(v))) return true;
+    if ([...y].some((v) => !x.has(v) && !ref?.variants[group]?.has(v))) return true;
+  }
+  if ([...a.models].some((v) => !b.models.has(v))) return true;
+  if ([...b.models].some((v) => !a.models.has(v) && !ref?.models.has(v))) return true;
+  if (a.pack !== b.pack && !(b.pack && b.pack === ref?.pack)) return true;
+  if (a.words.length && b.words.length && wordCoverage(a.words, b.words) === 0 && !(ref && wordCoverage(b.words, ref.words) > 0)) return true;
+  return false;
+}
+
+/** Why a price set for one unit and description no longer fits, or null. */
+export function priceBasisChange(basis: { unit: string; description: string }, next: { unit: string; description: string }, known?: string | null) {
+  const u = (v: string) => v.trim() || "Stk";
+  if (!sameUnit(u(basis.unit), u(next.unit))) return "Einheit";
+  if (variantChanged(basis.description, next.description, known)) return "Variante";
+  return null;
 }

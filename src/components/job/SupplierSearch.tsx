@@ -29,7 +29,8 @@ export function SupplierSearch({ open, onClose, onPick, title, initialQuery, con
   const [filter, setFilter] = useState<CatalogSupplier | "all">("all");
   const [results, setResults] = useState<SupplierResult[]>([]);
   const [loading, setLoading] = useState(false);
-  const [page, setPage] = useState(1);
+  /** Last loaded page per supplier and search term. */
+  const pages = useRef(new Map<string, number>());
   const [loadingMore, setLoadingMore] = useState(false);
   const sentinel = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
@@ -56,7 +57,7 @@ export function SupplierSearch({ open, onClose, onPick, title, initialQuery, con
     moreRunning.current = false;
     setLoadingMore(false);
     setResults([]);
-    setPage(1);
+    pages.current = new Map();
     shownTerm.current = "";
     if (term.length < 2) { setLoading(false); return; }
     setLoading(true);
@@ -86,15 +87,20 @@ export function SupplierSearch({ open, onClose, onPick, title, initialQuery, con
     moreRunning.current = true;
     setLoadingMore(true);
     try {
-      const next = page + 1;
-      const byTerm = new Map<string, CatalogSupplier[]>();
+      const groups = new Map<string, { q: string; page: number; suppliers: CatalogSupplier[] }>();
+      const pageKey = (id: CatalogSupplier, q: string) => `${id}\n${q}`;
       for (const r of open) {
-        const key = r.query ?? term;
-        byTerm.set(key, [...(byTerm.get(key) ?? []), r.supplierId]);
+        const q = r.query ?? term;
+        const page = (pages.current.get(pageKey(r.supplierId, q)) ?? 1) + 1;
+        const key = `${page}\n${q}`;
+        const group = groups.get(key) ?? { q, page, suppliers: [] };
+        group.suppliers.push(r.supplierId);
+        groups.set(key, group);
       }
-      const answers = await Promise.all([...byTerm].map(([key, sups]) =>
-        search({ data: { q: key, suppliers: sups, page: next } }).catch(() => sups.map((id): SupplierResult => ({ supplierId: id, hits: [], total: null, partial: false, error: UNREACHABLE })))));
+      const answers = await Promise.all([...groups.values()].map((g) =>
+        search({ data: g }).catch(() => g.suppliers.map((id): SupplierResult => ({ supplierId: id, hits: [], total: null, partial: false, error: UNREACHABLE })))));
       if (gen !== generation.current) return;
+      for (const g of groups.values()) for (const id of g.suppliers) pages.current.set(pageKey(id, g.q), g.page);
       const r = answers.flat();
       setResults((prev) => prev.map((p) => {
         const n = r.find((x) => x.supplierId === p.supplierId);
@@ -103,7 +109,6 @@ export function SupplierSearch({ open, onClose, onPick, title, initialQuery, con
         const add = n.hits.filter((h) => !seen.has(h.productId));
         return { ...p, hits: [...p.hits, ...ranked(p, add)], partial: n.partial && add.length > 0, error: n.error, ...(n.priceError ? { priceError: true } : {}) };
       }));
-      setPage(next);
     } finally {
       if (gen === generation.current) { moreRunning.current = false; setLoadingMore(false); }
     }

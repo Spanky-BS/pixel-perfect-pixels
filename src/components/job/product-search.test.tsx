@@ -161,6 +161,35 @@ describe("Produktsuche", () => {
     expect(screen.queryByText("Verspätet")).toBeNull();
   });
 
+  it("zählt Seiten je Lieferant und Suchbegriff getrennt", async () => {
+    h.search.mockImplementation(async ({ data }: any) => {
+      const page = data.page ?? 1;
+      return data.suppliers.map((s: CatalogSupplier) => res(s, [hit(s, `${s}${page}`, `${s} Seite ${page}`)], {
+        partial: true,
+        ...(s === "pestalozzi" && page === 1 ? { query: "Waschtisch" } : {}),
+      }));
+    });
+    const calls = () => h.search.mock.calls.slice(1).map((c) => c[0].data);
+    mount(<SupplierSearch open onClose={() => {}} onPick={() => {}} initialQuery="Waschtisch 60" />);
+    await searched();
+    fireEvent.click(screen.getByRole("button", { name: /^Richner/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Mehr laden" }));
+    await screen.findByText("richner Seite 2");
+    fireEvent.click(screen.getByRole("button", { name: /^Pestalozzi/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Mehr laden" }));
+    await waitFor(() => expect(calls()).toHaveLength(2));
+    expect(calls()[1]).toEqual({ q: "Waschtisch", suppliers: ["pestalozzi"], page: 2 });
+    await screen.findByText("pestalozzi Seite 2");
+    fireEvent.click(screen.getByRole("button", { name: /^Alle/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Mehr laden" }));
+    await screen.findByText("engel Seite 2");
+    expect(calls().slice(2)).toEqual(expect.arrayContaining([
+      { q: "Waschtisch 60", suppliers: ["richner"], page: 3 },
+      { q: "Waschtisch 60", suppliers: ["engel"], page: 2 },
+      { q: "Waschtisch", suppliers: ["pestalozzi"], page: 3 },
+    ]));
+  });
+
   it("beendet das Laden beim Leeren der Suche", async () => {
     h.search.mockReturnValue(new Promise(() => {}));
     mount(<SupplierSearch open onClose={() => {}} onPick={() => {}} initialQuery="Waschtisch" />);

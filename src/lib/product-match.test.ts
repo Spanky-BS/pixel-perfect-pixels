@@ -211,3 +211,39 @@ describe("bestehende Offertpositionen", () => {
     expect(plan.materialInserts).toEqual([]);
   });
 });
+
+describe("Review-Befunde Produktzuordnung", () => {
+  it("übergeht Verpackungskonflikte auch bei gleicher Artikelnummer nicht", () => {
+    const lib = [p("Dichtung Pack à 100", { manufacturer_article_no: "123456" })];
+    expect(match("Dichtung 123456 Pack à 10", lib)).toBeNull();
+    expect(match("Dichtung 123456 Pack à 100", lib)?.id).toBe(lib[0]!.id);
+  });
+
+  it("beachtet die Reihenfolge von Abmessungen", () => {
+    expect(match("Waschtisch 60 × 48 cm", [p("Waschtisch 48 × 60 cm")])).toBeNull();
+    expect(match("Waschtisch 60x48", [p("Waschtisch 48x60")])).toBeNull();
+    expect(match("Waschtisch 60x48", [p("Waschtisch 48 x 60 cm")])).toBeNull();
+    const same = p("Waschtisch 600 x 480 mm");
+    expect(match("Waschtisch 60 x 48 cm", [same])?.id).toBe(same.id);
+  });
+
+  it("trennt gleiche Herstellerartikelnummern verschiedener Hersteller", () => {
+    const a = p("Ventil", { manufacturer: "Geberit", manufacturer_article_no: "123456", supplier_name: "Richner", supplier_article_no: "R1" });
+    const b = p("Ventil", { manufacturer: "Viega", manufacturer_article_no: "123456", supplier_name: "ENGEL", supplier_article_no: "E1" });
+    expect(match("Ventil 123456", [a, b])).toBeNull();
+    expect(match("Ventil", [a, b])).toBeNull();
+    const twin = p("Ventil", { manufacturer: "Geberit", manufacturer_article_no: "123456", supplier_name: "ENGEL", supplier_article_no: "E2" });
+    expect(match("Ventil 123456", [a, twin])).not.toBeNull();
+    const inv = matchInvoiceLine(line("Ventil", { supplier_name: "Richner" }), [
+      p("Ventil", { manufacturer: "Geberit", manufacturer_article_no: "123456", supplier_name: "Richner", supplier_article_no: "R1" }),
+      p("Ventil", { manufacturer: "Viega", manufacturer_article_no: "123456", supplier_name: "Richner", supplier_article_no: "R2" }),
+    ]);
+    expect(inv.kind).toBe("new_product");
+  });
+
+  it("lässt weitere mehrdeutige Produkte offen", () => {
+    expect(match("Armatur chrom", [p("Armatur chrom schwarz")])).toBeNull();
+    expect(match("Siphon", [p("Siphon", { supplier_article_no: "55555" }), p("Siphon", { supplier_article_no: "55555", manufacturer: "Geberit" })])).toBeNull();
+    expect(match("Siphon Geberit", [p("Siphon Geberit 1"), p("Siphon Geberit")])).not.toBeNull();
+  });
+});

@@ -15,8 +15,7 @@ import { extractSupplierInvoice } from "@/lib/invoice.functions";
 import { effectiveUnitEk, extractionLabel, fetchJobInvoices, findCostDuplicate, invoiceNetCost, jobInvoicesQueryKey, planInvoiceMatches, reviewLabel, type InvoiceMatchSave, type SupplierInvoice, type SupplierInvoiceItem } from "@/lib/invoices";
 import { ALREADY_SAVED, SAVE_FAILED, applySupplierInvoiceMatch, newOperationId, saveError, saveSupplierInvoiceReview } from "@/lib/batch-save";
 import { useSaveOperation } from "@/components/job/useSaveOperation";
-import { matchInvoiceLine } from "@/lib/invoice-match";
-import { sameUnit } from "@/lib/product-match";
+import { invoicePriceConflict, matchInvoiceLine } from "@/lib/invoice-match";
 import { INVOICE_ALREADY_CONFIRMED } from "@/lib/invoice-cost";
 import { productsQuery } from "@/lib/queries";
 import type { Product } from "@/lib/products";
@@ -407,11 +406,11 @@ function MatchCard({
       const pid = String(patch.product_id || item.product_id || "");
       const prod = products.find((p) => p.id === pid) ?? product;
       const ek = effectiveUnitEk(item);
-      if (prod) {
+      // Prices of an incompatible article are never recorded for the product.
+      if (prod && !invoicePriceConflict(item, prod)) {
         payload.price_product_id = prod.id;
-        const comparable = !item.unit?.trim() || sameUnit(item.unit, prod.unit);
-        payload.price = comparable ? ek : null;
-        payload.price_mode = ek == null || !comparable ? "date" : patch.price_decision === "project_only" ? "history" : applyMaster ? "apply_master" : "observe";
+        payload.price = ek;
+        payload.price_mode = ek == null ? "date" : patch.price_decision === "project_only" ? "history" : applyMaster ? "apply_master" : "observe";
       }
     }
     await store(payload, later ? "Zurückgestellt" : "Übernommen");
@@ -439,6 +438,9 @@ function MatchCard({
     products,
   ).reasons;
 
+  const target = kind === "new_product" || !kind ? products.find((p) => p.id === pickId) : product;
+  const conflict = target ? invoicePriceConflict(item, target) : null;
+
   return (
     <div className="space-y-3 p-4 pt-0">
       <div className="rounded-lg border p-3">
@@ -453,6 +455,8 @@ function MatchCard({
       {item.confidence === "niedrig" && (
         <p className="rounded-lg border border-warning bg-warning/15 p-3 text-sm">Angaben unsicher – bitte kontrollieren.</p>
       )}
+
+      {conflict && <p className="text-sm text-muted-foreground">{conflict} – der Preis wird nicht für dieses Produkt gespeichert.</p>}
 
       {kind === "exact_match" && product && (
         <>

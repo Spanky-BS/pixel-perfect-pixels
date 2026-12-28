@@ -1,5 +1,5 @@
 import type { Product } from "@/lib/products";
-import { candidateText, compareFeatures, distinctProducts, productFeatures, sameUnit, wordCoverage } from "@/lib/product-match";
+import { candidateText, canonicalUnit, compareFeatures, distinctProducts, manufacturerArticle, productFeatures, sameUnit, wordCoverage } from "@/lib/product-match";
 
 export type MatchKind = "exact_match" | "probable_match" | "new_product" | "price_change";
 
@@ -70,6 +70,18 @@ function sameCompany(a: string | null | undefined, b: string | null | undefined)
 
 const newest = (rows: Product[]) => [...rows].sort((a, b) => (b.updated_at || b.created_at || "").localeCompare(a.updated_at || a.created_at || ""))[0]!;
 
+/** Why an invoice price cannot be compared with a product, or null when it can. */
+export function invoicePriceConflict(line: Pick<InvoiceLineMatchInput, "description" | "unit">, p: Pick<Product, "name" | "description" | "unit">): string | null {
+  if (line.unit?.trim() && !sameUnit(line.unit, p.unit)) return `andere Einheit (${line.unit} statt ${p.unit})`;
+  const wanted = productFeatures(line.description ?? "");
+  const have = productFeatures(candidateText(p));
+  const cmp = compareFeatures(wanted, have);
+  if (cmp.conflict) return `${cmp.conflict} weicht ab`;
+  const unit = canonicalUnit(p.unit);
+  if (wanted.pack !== have.pack && (!wanted.pack || !have.pack) && unit !== "Pkg" && unit !== "Karton") return "Verpackung weicht ab";
+  return null;
+}
+
 export function matchInvoiceLine(line: InvoiceLineMatchInput, products: Product[]): LineMatch {
   const mfrNo = normArt(line.manufacturer_article_no);
   const supNo = normArt(line.supplier_article_no);
@@ -88,10 +100,10 @@ export function matchInvoiceLine(line: InvoiceLineMatchInput, products: Product[
   const byNumber = (rows: Product[], reasons: string[]): LineMatch | null => {
     if (!rows.length) return null;
     const fitting = rows.filter((p) => !unitDiffers(p));
-    const p = newest(fitting.length ? fitting : rows);
-    if (unitDiffers(p)) return result("probable_match", p, [...reasons, `andere Einheit (${line.unit} statt ${p.unit})`]);
-    const cmp = compareFeatures(wanted, productFeatures(candidateText(p)));
-    if (cmp.conflict) return result("probable_match", p, [...reasons, `${cmp.conflict} weicht ab`]);
+    const compatible = fitting.filter((x) => !invoicePriceConflict(line, x));
+    const p = newest(compatible.length ? compatible : fitting.length ? fitting : rows);
+    const conflict = invoicePriceConflict(line, p);
+    if (conflict) return result("probable_match", p, [...reasons, conflict]);
     return result(priceChanged(priceOf(p), line.unit_price) ? "price_change" : "exact_match", p, reasons);
   };
 
@@ -129,9 +141,9 @@ export function matchInvoiceLine(line: InvoiceLineMatchInput, products: Product[
       reasons.push("gleicher Lieferant");
       score += 0.15;
     }
+    if (invoicePriceConflict(line, p)) continue;
     const features = productFeatures(candidateText(p));
     const cmp = compareFeatures(wanted, features);
-    if (cmp.conflict) continue;
     const nameWords = productFeatures(p.name).words;
     const overlap = Math.max(nameOverlap(desc, [p.name, p.description].filter(Boolean).join(" ")), nameOverlap(desc, p.name));
     const coverage = Math.min(wordCoverage(wanted.words, [...nameWords, ...features.words]), wordCoverage(nameWords, wanted.words));
@@ -151,8 +163,8 @@ export function matchInvoiceLine(line: InvoiceLineMatchInput, products: Product[
   if (!best || best.score < 0.55) return none;
   const second = scored[1];
   if (second && second.score >= best.score - 0.05) {
-    const a = normArt(best.p.manufacturer_article_no);
-    if (!a || a !== normArt(second.p.manufacturer_article_no)) return none;
+    const a = best.p.manufacturer?.trim() ? manufacturerArticle(best.p) : null;
+    if (!a || a !== manufacturerArticle(second.p)) return none;
   }
   return result("probable_match", best.p, best.reasons);
 }

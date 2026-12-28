@@ -95,6 +95,21 @@ describe("Lieferantenrechnung übernehmen", () => {
     expect(db().rows("supplier_invoice_items")[0].review_status).toBe("erledigt");
   });
 
+  it.each([
+    ["Dichtung Pack à 10", "Dichtung Pack à 100"],
+    ["WC-Sitz schwarz", "WC-Sitz weiss"],
+  ])("speichert keine Preisbeobachtung für %s gegen %s", async (billed, stored) => {
+    db().tables.supplier_invoice_items = [item("i1", { description: billed })];
+    db().tables.products[0].name = stored;
+    fireEvent.click(await openInvoice());
+    const link = await screen.findByRole("button", { name: "Mit bestehendem Produkt verknüpfen" });
+    expect(db().rows("supplier_invoices")[0]).toMatchObject({ review_status: "bestaetigt", included_in_costs: true });
+    fireEvent.click(link);
+    await waitFor(() => expect(db().rows("supplier_invoice_items")[0].review_status).toBe("erledigt"));
+    expect(db().rows("product_price_history")).toHaveLength(0);
+    expect(db().rows("products")[0].last_purchase_date).toBeUndefined();
+  });
+
   it("wiederholt das Auslesen mit derselben Vorgangs-ID", async () => {
     h.run.mockRejectedValueOnce(new Error("Rechnungsdaten konnten nicht gespeichert werden. Bitte erneut versuchen."));
     h.run.mockResolvedValueOnce({ ok: true, manual: false, lines: 1 });
