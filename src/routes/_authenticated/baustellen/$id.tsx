@@ -28,6 +28,7 @@ import { RechnungWorkspace, useCustomerInvoices } from "@/components/job/Rechnun
 import { DEFAULT_SERVICE_PHOTO_CATEGORY, JOB_TYPE_LABEL, PROJECT_STEPS, address, customerName, displayServiceStatus, formatDate, isOfferLocked, normalizeStatus, type Customer, type Job, type Labour, type Material } from "@/lib/app";
 import { hasOfferConfirmation } from "@/lib/project-quote";
 import { confirmedOffer } from "@/lib/offer-snapshot";
+import { deleteJobIfAllowed } from "@/lib/invoice-release";
 import { settingsHourlyRate } from "@/lib/money";
 import { StatusBadge } from "@/components/Brand";
 import { cancelJob, completeJob, isActiveJob, lifecycleLabel, lifecycleOf } from "@/lib/lifecycle";
@@ -179,8 +180,11 @@ function JobPage() {
                 className="text-destructive"
                 onClick={async () => {
                   if (!confirm("Auftrag inkl. aller Fotos, Notizen und Positionen löschen?")) return;
-                  const { error } = await supabase.from("jobs").delete().eq("id", id);
-                  if (error) return toast.error(error.message);
+                  try {
+                    await deleteJobIfAllowed(id);
+                  } catch (e) {
+                    return toast.error(e instanceof Error ? e.message : "Auftrag konnte nicht gelöscht werden.");
+                  }
                   qc.invalidateQueries({ queryKey: ["jobs"] });
                   navigate({ to: "/baustellen" });
                 }}
@@ -570,7 +574,12 @@ export function JobDetails({ job, onDeleted }: { job: { id: string; title: strin
   }
   async function remove() {
     if (!confirm("Auftrag inkl. aller Fotos, Notizen und Positionen löschen?")) return;
-    await supabase.from("jobs").delete().eq("id", job.id);
+    try {
+      await deleteJobIfAllowed(job.id);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Auftrag konnte nicht gelöscht werden.");
+      return;
+    }
     qc.invalidateQueries({ queryKey: ["jobs"] });
     onDeleted();
   }

@@ -7,8 +7,8 @@ vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: () => {
   const chain = { insert: mocks.insert, update: mocks.update, select: () => chain, eq: () => chain, single: mocks.single };
   return chain;
 }, rpc: mocks.rpc } }));
-vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: {}, isLoading: false }), useQueryClient: () => ({ invalidateQueries: mocks.invalidate }) }));
-vi.mock("@/lib/queries", () => ({ settingsQuery: () => ({}) }));
+vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: [], isLoading: false }), useQueryClient: () => ({ invalidateQueries: mocks.invalidate }) }));
+vi.mock("@/lib/queries", () => ({ settingsQuery: () => ({}), customerInvoicesQuery: () => ({}), quotationsQuery: () => ({}) }));
 vi.mock("@/components/job/LabourList", () => ({ useLabour: () => ({ data: [] }) }));
 vi.mock("@/components/job/MaterialList", () => ({ useMaterials: () => ({ data: [] }) }));
 vi.mock("@/components/job/Ausfuehrung", () => ({ useTimeEntries: () => ({ data: [] }) }));

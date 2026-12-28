@@ -16,7 +16,7 @@ import { useTimeEntries } from "@/components/job/Ausfuehrung";
 import { offerNumber } from "@/components/job/Offerte";
 import { customerInvoicesQuery, invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
 import { COMPANY } from "@/lib/company";
-import { PROJECT_STEPS, address, isOfferLocked, customerName, defaultTechnician, formatCHF, normalizeStatus, type Customer, type Job } from "@/lib/app";
+import { PROJECT_STEPS, address, customerName, defaultTechnician, formatCHF, normalizeStatus, type Customer, type Job } from "@/lib/app";
 import { isActiveJob } from "@/lib/lifecycle";
 import { OFFER_NOT_CONFIRMED, computeQuote, hasOfferConfirmation } from "@/lib/project-quote";
 import { groupByRubric } from "@/lib/rubrics";
@@ -26,11 +26,18 @@ import { appendQrBillPage, downloadFile, elementToPdf } from "@/lib/pdf";
 import { PdfPreview } from "@/components/job/PdfPreview";
 import { greeting, sendPdfByMail, signature } from "@/lib/mail";
 import {
-  INVOICE_KIND_LABEL, addDays, formatISODate, ibanStatus, invoiceLinesFromActuals, invoiceTotals,
+  addDays, formatISODate, ibanStatus, invoiceLinesFromActuals, invoiceTotals,
   nextInvoiceNumber, qrBillData, round2, sumLines, todayISO, type InvoiceLine,
 } from "@/lib/customer-invoice";
 import { documentRateBlockReason, settingsHourlyRate } from "@/lib/money";
 import { customerAddressText, invoiceRecipientAddress } from "@/lib/job-party";
+import {
+  INVOICE_AKONTO_CHANGED, INVOICE_INCOMPLETE, INVOICE_MASTER_INCOMPLETE, INVOICE_ORIGINAL_MISSING, INVOICE_RELEASE_CONFLICT,
+  STORNO_AKONTO_BLOCKED, akontoBasisChanged, buildInvoiceSnapshot, buildStornoSnapshot,
+  historicalOriginalMissing, invoiceEditable, invoiceHasOriginal, invoiceKindLabel, invoiceReleased, invoiceStandChanged, invoiceView,
+  nextCreditNumber, parseInvoiceSnapshot, type InvoiceRecord, type InvoiceSnapshot,
+} from "@/lib/invoice-snapshot";
+import { cancelCustomerInvoice, completeInvoicePdf, downloadInvoicePdf, releaseCustomerInvoice } from "@/lib/invoice-release";
 import type { Database } from "@/integrations/supabase/types";
 
 type Invoice = Database["public"]["Tables"]["customer_invoices"]["Row"];
@@ -58,7 +65,11 @@ async function readBilling(jobId: string) {
 
 /** In-memory only: never calls numbering, storage or status updates. */
 export function invoiceDraft(input: Pick<Invoice, "job_id" | "title" | "lines" | "net" | "vat_rate" | "vat" | "total" | "amount_due"> & Partial<Invoice>): Invoice {
-  return { id: "draft", user_id: "", kind: "schluss", number: "ENTWURF", status: "offen", created_at: "", invoice_date: todayISO(), due_date: addDays(todayISO(), 30), akonto_deducted: 0, billing_address: null, terms_text: null, rubric_texts: {}, sent_at: null, paid_at: null, ...input };
+  return {
+    id: "draft", user_id: "", kind: "schluss", number: "ENTWURF", status: "offen", created_at: "", invoice_date: todayISO(),
+    due_date: addDays(todayISO(), 30), akonto_deducted: 0, billing_address: null, terms_text: null, rubric_texts: {}, sent_at: null, paid_at: null,
+    snapshot: null, pdf_path: null, released_at: null, cancelled_at: null, cancel_reason: null, cancels_invoice_id: null, ...input,
+  };
 }
 
 export function useCustomerInvoices(jobId: string) {
@@ -99,6 +110,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const akontos = list.filter((i) => i.kind === "akonto" && i.status !== "storniert");
   const akontoSum = round2(akontos.reduce((sum, i) => sum + Number(i.total), 0));
   const schluss = list.find((i) => i.kind === "schluss" && i.status !== "storniert");
+  const schlussEditable = !!schluss && invoiceEditable(schluss);
   const positions = offer
     ? confirmedPositions(offer, jobId, labour.data ?? [], materials.data ?? [])
     : { labour: labour.data ?? [], materials: materials.data ?? [] };
@@ -112,7 +124,6 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
     markup,
     discountPercent: offer ? offer.discount_percent : Number(job.offer_discount_percent ?? 0),
     materialChanges: job.offer_text_rows,
-    // An invoice issued earlier keeps being compared with the quantities it was built from.
     legacyActuals: !!schluss,
   });
   const preview = invoiceTotals(sumLines(actual.lines), vatRate, akontoSum);
@@ -127,7 +138,6 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
 
   async function moveToRechnung(offerConfirmed = confirmed) {
     const cur = PROJECT_STEPS.indexOf(normalizeStatus(job.job_type, job.status) as (typeof PROJECT_STEPS)[number]);
-    // Moving on locks the offer, so only a confirmed offer advances.
     if (offerConfirmed && cur >= 0 && cur < PROJECT_STEPS.indexOf("Rechnung")) {
       await supabase.from("jobs").update({ status: "Rechnung" }).eq("id", jobId);
       qc.invalidateQueries({ queryKey: ["jobs"] });
@@ -147,6 +157,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
 
   async function saveSchluss(cond: Conditions) {
     if (schluss) {
+      if (!invoiceEditable(schluss)) return toast.error("Freigegebene Rechnungen können nicht verändert werden.");
       const { error } = await supabase.from("customer_invoices").update(cond).eq("id", schluss.id);
       if (error) return toast.error(error.message);
       toast.success("Konditionen gespeichert");
@@ -213,6 +224,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         total: freshPreview.total,
         akonto_deducted: freshPreview.akontoDeducted,
         amount_due: freshPreview.amountDue,
+        released_at: null,
       });
       if (error) return toast.error(error.message);
       await moveToRechnung(true);
@@ -225,7 +237,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   }
 
   async function recalc() {
-    if (!schluss) return;
+    if (!schluss || !invoiceEditable(schluss)) return;
     if (!billingReady) return toast.error(BILLING_LOAD_FAILED);
     if (actual.unreviewedChanges > 0) return toast.error(reviewHint);
     const blocked = documentRateBlockReason(actual.unresolvedRates, actual.invalidQuantities);
@@ -236,7 +248,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
     toast.success("Schlussrechnung aktualisiert");
     refresh();
   }
-  const outdated = !!schluss && (Math.abs(Number(schluss.amount_due) - preview.amountDue) >= 0.01 || (offer ? canonical(schluss.rubric_texts ?? {}) !== canonical(offer.rubric_texts) : JSON.stringify(schluss.rubric_texts ?? {}) !== JSON.stringify(job.offer_rubric_texts ?? {})));
+  const outdated = !!schluss && schlussEditable && (Math.abs(Number(schluss.amount_due) - preview.amountDue) >= 0.01 || (offer ? canonical(schluss.rubric_texts ?? {}) !== canonical(offer.rubric_texts) : JSON.stringify(schluss.rubric_texts ?? {}) !== JSON.stringify(job.offer_rubric_texts ?? {})));
 
   return (
     <div className="space-y-4 pb-4">
@@ -314,22 +326,28 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
           <button onClick={() => setAkontoOpen(true)} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium" style={{ boxShadow: "var(--shadow-card)" }}>
             <Plus className="h-4 w-4 text-primary" /> Akontorechnung
           </button>
-          <button
-            data-workflow-target="project-invoice"
-            onClick={() => {
-              if (!schluss && !billingReady) return toast.error(billingFailed ? BILLING_LOAD_FAILED : "Abrechnungsdaten werden noch geladen.");
-              if (!schluss && quotations.data && !confirmed) return toast.error(OFFER_NOT_CONFIRMED);
-              if (!schluss && legacy && !offer) return toast.error(LEGACY_OFFER_UNSECURED);
-              if (!schluss && actual.unreviewedChanges > 0) return toast.error(reviewHint);
-              setCondOpen(true);
-            }}
-            disabled={creating || (!schluss && (!billingReady || !actual.lines.length))}
-            className="flex h-12 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-50"
-          >
-            {schluss ? <><Pencil className="h-4 w-4" /> Konditionen</> : <><Receipt className="h-4 w-4" /> Schlussrechnung</>}
-          </button>
+          {schlussEditable ? (
+            <button data-workflow-target="project-invoice" onClick={() => setCondOpen(true)} disabled={creating} className="flex h-12 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-50">
+              <Pencil className="h-4 w-4" /> Konditionen
+            </button>
+          ) : !schluss ? (
+            <button
+              data-workflow-target="project-invoice"
+              onClick={() => {
+                if (!billingReady) return toast.error(billingFailed ? BILLING_LOAD_FAILED : "Abrechnungsdaten werden noch geladen.");
+                if (quotations.data && !confirmed) return toast.error(OFFER_NOT_CONFIRMED);
+                if (legacy && !offer) return toast.error(LEGACY_OFFER_UNSECURED);
+                if (actual.unreviewedChanges > 0) return toast.error(reviewHint);
+                setCondOpen(true);
+              }}
+              disabled={creating || !billingReady || !actual.lines.length}
+              className="flex h-12 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-50"
+            >
+              <Receipt className="h-4 w-4" /> Schlussrechnung
+            </button>
+          ) : <div />}
         </div>
-        {outdated && schluss?.status !== "bezahlt" && (
+        {outdated && (
           <button onClick={() => void recalc()} className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-warning/60 bg-warning/10 text-sm font-medium">
             <RefreshCw className="h-4 w-4" /> Zahlen geändert – Schlussrechnung neu berechnen
           </button>
@@ -340,7 +358,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         open={condOpen}
         onClose={() => setCondOpen(false)}
         job={job}
-        invoice={schluss ?? null}
+        invoice={schlussEditable ? schluss ?? null : null}
         defaultDays={payDays}
         busy={creating}
         onSave={(c) => void saveSchluss(c)}
@@ -463,7 +481,7 @@ function AkontoSheet({ confirmed, open, onClose, job, count, onCreated }: { conf
       const { error } = await supabase.from("customer_invoices").insert({
         job_id: job.id, kind: "akonto", number: await newNumber(), invoice_date: date, due_date: addDays(date, days),
         title: `Akontozahlung ${nr} – ${job.title}`, lines: [line], net: t.net, vat_rate: vatRate, vat: t.vat, total: t.total, amount_due: t.total,
-        billing_address: customerAddressText(job.customers) || null,
+        billing_address: customerAddressText(job.customers) || null, released_at: null,
       });
       if (error) return toast.error(error.message);
       toast.success("Akontorechnung erstellt");
@@ -508,41 +526,123 @@ function AkontoSheet({ confirmed, open, onClose, job, count, onCreated }: { conf
   );
 }
 
+function liveSnapshot(inv: Invoice, job: JobWithCustomer, settings: { company_name?: string | null; iban?: string | null; technician_phone?: string | null; default_technician?: string | null } | null | undefined, offer: { id: string; version: number } | null) {
+  return buildInvoiceSnapshot({
+    invoice: inv as InvoiceRecord,
+    job,
+    settings,
+    offer: offer ? { id: offer.id, version: offer.version, number: offerNumber(job) } : (job.job_type === "service" ? null : { id: "", version: 0, number: offerNumber(job) }),
+  });
+}
+
 export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false }: { inv: Invoice; job: JobWithCustomer; onChange: () => void; draft?: boolean; disabled?: boolean }) {
   const settings = useQuery(settingsQuery());
+  const quotations = useQuery(quotationsQuery(job.id));
+  const invoices = useCustomerInvoices(job.id);
   const ref = useRef<HTMLDivElement>(null);
   const [render, setRender] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [stornoOpen, setStornoOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [printed, setPrinted] = useState<InvoiceSnapshot | null>(null);
+  const [printDraft, setPrintDraft] = useState(false);
   const paid = inv.status === "bezahlt";
+  const cancelled = inv.status === "storniert";
+  const released = !draft && invoiceReleased(inv);
+  const editable = !draft && invoiceEditable(inv, invoices.data);
+  const missingOriginal = released && historicalOriginalMissing(inv);
+  const incomplete = released && inv.kind === "storno" && !invoiceHasOriginal(inv);
   const s = settings.data;
-  const company = s?.company_name?.trim() || COMPANY.name;
-  const c = job.customers;
+  const offer = confirmedOffer(quotations.data);
+  const view = released
+    ? invoiceView(inv as InvoiceRecord)
+    : liveSnapshot(inv, job, s, offer);
+  const shown = printed ?? view;
   const filename = `Rechnung_${inv.number}`;
+  const previewDraft = draft || !released;
+  const label = invoiceKindLabel(inv.kind);
+
+  async function renderPdf(doc: InvoiceSnapshot, asDraft: boolean) {
+    flushSync(() => { setPrinted(doc); setPrintDraft(asDraft); setRender(true); });
+    if (!ref.current) throw new Error("PDF nicht bereit");
+    const heading = `${asDraft ? "Entwurf · " : ""}${invoiceKindLabel(doc.kind)} ${doc.number}`;
+    return elementToPdf(ref.current, filename, doc.qr ? async (pdf) => {
+      const svg = new SwissQRBill(qrBillData({
+        iban: doc.qr!.iban, companyName: doc.qr!.creditor_name, amount: doc.qr!.amount, number: doc.number,
+        debtor: doc.qr!.debtor,
+      }), { language: "DE" }).toString();
+      await appendQrBillPage(pdf, svg, `Zahlteil · ${heading}`);
+    } : undefined);
+  }
 
   async function makePdf() {
-    flushSync(() => setRender(true));
-    if (!ref.current) throw new Error("PDF nicht bereit");
-    const okIban = ibanStatus(s?.iban) === "ok";
-    return elementToPdf(ref.current, filename, okIban ? async (pdf) => {
-      const svg = new SwissQRBill(qrBillData({
-        iban: s!.iban!, companyName: COMPANY.accountHolder, amount: Number(inv.amount_due), number: inv.number,
-        debtor: c ? { name: customerName(c as Customer), street: c.street, zip: c.zip, city: c.city } : null,
-      }), { language: "DE" }).toString();
-      await appendQrBillPage(pdf, svg, `Zahlteil · ${INVOICE_KIND_LABEL[inv.kind as "akonto" | "schluss"]} ${inv.number}`);
-    } : undefined);
+    if (released && inv.pdf_path) return downloadInvoicePdf(inv.pdf_path, `${filename}.pdf`);
+    if (missingOriginal && inv.kind !== "storno") {
+      return renderPdf(invoiceView(inv as InvoiceRecord, { job_type: job.job_type, site: "", billing_address: inv.billing_address ?? "" }), true);
+    }
+    return renderPdf(view, previewDraft);
+  }
+
+  async function ensureReleased() {
+    if (released && inv.pdf_path) return { invoice: inv, file: await downloadInvoicePdf(inv.pdf_path, `${filename}.pdf`) };
+    if (incomplete) {
+      const file = await renderPdf(view, false);
+      const saved = await completeInvoicePdf(inv as InvoiceRecord, file);
+      onChange();
+      return { invoice: saved, file: saved.pdf_path ? await downloadInvoicePdf(saved.pdf_path, `${filename}.pdf`) : file };
+    }
+    if (missingOriginal) throw new Error(INVOICE_ORIGINAL_MISSING);
+    const [freshInvoice, freshJob, freshSettings, freshQuotations, freshInvoices] = await Promise.all([
+      supabase.from("customer_invoices").select("*").eq("id", inv.id).maybeSingle(),
+      supabase.from("jobs").select("*, customers(*)").eq("id", job.id).maybeSingle(),
+      supabase.from("settings").select("*").maybeSingle(),
+      supabase.from("quotations").select("*").eq("job_id", job.id),
+      supabase.from("customer_invoices").select("*").eq("job_id", job.id),
+    ]);
+    if (freshInvoice.error || !freshInvoice.data || freshJob.error || !freshJob.data || freshSettings.error || !freshSettings.data
+      || freshQuotations.error || !freshQuotations.data || freshInvoices.error || !freshInvoices.data) {
+      throw new Error(INVOICE_MASTER_INCOMPLETE);
+    }
+    const current = freshInvoice.data as Invoice;
+    if (invoiceStandChanged(current as InvoiceRecord, inv as InvoiceRecord)) {
+      onChange();
+      throw new Error(INVOICE_RELEASE_CONFLICT);
+    }
+    if (akontoBasisChanged(current, freshInvoices.data)) {
+      onChange();
+      throw new Error(INVOICE_AKONTO_CHANGED);
+    }
+    const freshOffer = confirmedOffer(freshQuotations.data);
+    const snapshot = liveSnapshot(current, freshJob.data as JobWithCustomer, freshSettings.data, freshOffer);
+    const file = await renderPdf(snapshot, false);
+    try {
+      const saved = await releaseCustomerInvoice(current as InvoiceRecord, snapshot, file);
+      if (!saved.pdf_path) throw new Error(INVOICE_INCOMPLETE);
+      onChange();
+      return { invoice: saved, file: await downloadInvoicePdf(saved.pdf_path, `${filename}.pdf`) };
+    } catch (e) {
+      if (e instanceof Error && (e.message === INVOICE_RELEASE_CONFLICT || e.message === INVOICE_AKONTO_CHANGED)) onChange();
+      throw e;
+    }
   }
 
   async function run(mode: "download" | "mail", previewFile?: File) {
     setBusy(true);
-    const t = toast.loading("PDF wird erstellt…");
+    const t = toast.loading(released && inv.pdf_path ? "Original-PDF wird geladen…" : "PDF wird erstellt…");
     try {
-      const file = previewFile ?? await makePdf();
+      const ready = previewFile && released && inv.pdf_path
+        ? { invoice: inv, file: previewFile }
+        : await ensureReleased();
       toast.dismiss(t);
-      if (mode === "download") { downloadFile(file); toast.success("PDF gespeichert"); return; }
-      const ok = await sendPdfByMail(file, {
-        to: c?.email,
-        subject: `${INVOICE_KIND_LABEL[inv.kind as "akonto" | "schluss"]} ${inv.number} – ${job.title}`,
-        body: `${greeting(c)}\n\nIm Anhang erhalten Sie unsere ${INVOICE_KIND_LABEL[inv.kind as "akonto" | "schluss"]} ${inv.number} über ${formatCHF(Number(inv.amount_due))}, zahlbar bis ${formatISODate(inv.due_date)}.\nDer QR-Einzahlungsschein befindet sich auf der letzten Seite.\n\nVielen Dank für Ihren Auftrag.\n\n${signature({ technician: defaultTechnician(s), company, phone: s?.technician_phone || COMPANY.phone })}`,
+      if (mode === "download") { downloadFile(ready.file); toast.success("PDF gespeichert"); return; }
+      const mailView = parseInvoiceSnapshot(ready.invoice.snapshot) ?? view;
+      const ok = await sendPdfByMail(ready.file, {
+        to: mailView.recipient.email ?? job.customers?.email,
+        subject: `${invoiceKindLabel(ready.invoice.kind)} ${ready.invoice.number} – ${mailView.title}`,
+        body: ready.invoice.kind === "storno"
+          ? `${greeting(job.customers)}\n\nIm Anhang erhalten Sie unseren Stornobeleg ${ready.invoice.number} zu ${mailView.cancels_number ?? "der ursprünglichen Rechnung"}. Die ursprüngliche Forderung ist damit aufgehoben.\n\n${signature({ technician: mailView.company.technician || defaultTechnician(s), company: mailView.company.name, phone: mailView.company.technician_phone || COMPANY.phone })}`
+          : `${greeting(job.customers)}\n\nIm Anhang erhalten Sie unsere ${invoiceKindLabel(ready.invoice.kind)} ${ready.invoice.number} über ${formatCHF(Number(ready.invoice.amount_due))}, zahlbar bis ${formatISODate(ready.invoice.due_date)}.\nDer QR-Einzahlungsschein befindet sich auf der letzten Seite.\n\nVielen Dank für Ihren Auftrag.\n\n${signature({ technician: mailView.company.technician || defaultTechnician(s), company: mailView.company.name, phone: mailView.company.technician_phone || COMPANY.phone })}`,
       });
       if (ok) { await supabase.from("customer_invoices").update({ sent_at: new Date().toISOString() }).eq("id", inv.id); onChange(); }
     } catch (e) {
@@ -553,66 +653,133 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
   }
 
   async function togglePaid() {
+    if (cancelled || inv.kind === "storno" || !released) return;
     await supabase.from("customer_invoices").update(paid ? { status: "offen", paid_at: null } : { status: "bezahlt", paid_at: new Date().toISOString() }).eq("id", inv.id);
     onChange();
   }
   async function remove() {
-    if (!confirm(`${INVOICE_KIND_LABEL[inv.kind as "akonto" | "schluss"]} ${inv.number} löschen?`)) return;
-    await supabase.from("customer_invoices").delete().eq("id", inv.id);
+    if (!editable) return toast.error("Freigegebene Rechnungen können nicht gelöscht werden.");
+    if (!confirm(`${label} ${inv.number} löschen?`)) return;
+    const { error } = await supabase.from("customer_invoices").delete().eq("id", inv.id);
+    if (error) return toast.error(error.message);
     onChange();
   }
+  async function saveOpenInvoice(next: { invoice_date: string; due_date: string; billing_address: string | null; terms_text: string | null; net?: number }) {
+    if (!editable) return toast.error("Freigegebene Rechnungen können nicht verändert werden.");
+    const patch: Database["public"]["Tables"]["customer_invoices"]["Update"] = {
+      invoice_date: next.invoice_date, due_date: next.due_date, billing_address: next.billing_address, terms_text: next.terms_text,
+    };
+    if (inv.kind === "akonto" && next.net != null) {
+      if (!(next.net > 0)) return toast.error("Betrag eingeben");
+      const totals = invoiceTotals(next.net, Number(inv.vat_rate));
+      const line = Array.isArray(inv.lines) && inv.lines[0] && typeof inv.lines[0] === "object"
+        ? { ...(inv.lines[0] as InvoiceLine), price: totals.net, amount: totals.net }
+        : { kind: "akonto" as const, description: inv.title, qty: 1, unit: "", price: totals.net, amount: totals.net };
+      Object.assign(patch, { lines: [line], net: totals.net, vat: totals.vat, total: totals.total, amount_due: totals.amountDue });
+    }
+    const { error } = await supabase.from("customer_invoices").update(patch).eq("id", inv.id);
+    if (error) return toast.error(error.message);
+    toast.success("Rechnung aktualisiert");
+    setEditOpen(false);
+    onChange();
+  }
+  async function storno() {
+    const text = reason.trim();
+    if (!text) return toast.error("Bitte einen Stornogrund angeben.");
+    if (inv.kind === "akonto" && (invoices.data ?? []).some((i) => i.kind === "schluss" && invoiceReleased(i) && i.status !== "storniert")) {
+      return toast.error(STORNO_AKONTO_BLOCKED);
+    }
+    setBusy(true);
+    try {
+      const { data } = await supabase.from("customer_invoices").select("number");
+      const creditNumber = nextCreditNumber((data ?? []).map((r) => r.number), new Date().getFullYear());
+      const original = parseInvoiceSnapshot(inv.snapshot) ?? invoiceView(inv as InvoiceRecord, view);
+      const snapshot = buildStornoSnapshot(original, creditNumber, text, todayISO());
+      const credit = await cancelCustomerInvoice(inv as InvoiceRecord, text, creditNumber, snapshot);
+      const stored = parseInvoiceSnapshot(credit.snapshot) ?? { ...snapshot, number: credit.number, invoice_date: credit.invoice_date, due_date: credit.due_date };
+      const file = await renderPdf(stored, false);
+      await completeInvoicePdf(credit, file);
+      toast.success("Rechnung storniert");
+      setStornoOpen(false);
+      setReason("");
+      onChange();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Stornierung fehlgeschlagen");
+    } finally {
+      setBusy(false);
+    }
+  }
 
-  const lines = (inv.lines as unknown as InvoiceLine[]) ?? [];
+  const lines = shown.lines;
   const offerLines = lines.filter((l) => (l.kind === "arbeit" || l.kind === "material") && !l.extra);
   const extraLines = lines.filter((l) => (l.kind === "arbeit" || l.kind === "material") && l.extra);
   const akontoLines = lines.filter((l) => l.kind === "akonto");
   const rabatt = sumLines(lines.filter((l) => l.kind === "rabatt"));
-  const texts = (inv.rubric_texts ?? {}) as Record<string, string>;
-  const recipient = invoiceRecipientAddress(inv.billing_address, c);
-  const custLines = recipient ? recipient.split("\n") : ["–"];
-  const payDaysInv = daysBetween(inv.invoice_date, inv.due_date);
-  const label = INVOICE_KIND_LABEL[inv.kind as "akonto" | "schluss"];
+  const texts = shown.rubric_texts;
+  const custLines = (shown.billing_address || "–").split("\n");
+  const payDaysInv = daysBetween(shown.invoice_date, shown.due_date);
+  const pageDraft = printed ? printDraft : previewDraft;
+  const pageLabel = invoiceKindLabel(shown.kind);
 
   return (
     <div className={draft ? "" : "px-4 py-3"}>
       {!draft && <>
       <div className="flex items-start gap-3">
-        <button type="button" onClick={() => void togglePaid()} aria-label={paid ? "Als offen markieren" : "Als bezahlt markieren"} className="-ml-1 mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center">
-          {paid ? <CheckCircle2 className="h-5 w-5 text-success" /> : <Circle className="h-5 w-5 text-muted-foreground" />}
-        </button>
+        {inv.kind !== "storno" && !cancelled && (released || paid) ? (
+          <button type="button" onClick={() => void togglePaid()} disabled={!released} aria-label={paid ? "Als offen markieren" : "Als bezahlt markieren"} className="-ml-1 mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center disabled:opacity-60">
+            {paid ? <CheckCircle2 className="h-5 w-5 text-success" /> : <Circle className="h-5 w-5 text-muted-foreground" />}
+          </button>
+        ) : <span className="mt-1 h-5 w-5 shrink-0" />}
         <div className="min-w-0 flex-1">
           <div className="text-[15px] font-medium">{label} <span className="text-muted-foreground tabular">{inv.number}</span></div>
           <div className="text-xs text-muted-foreground tabular">
-            {formatISODate(inv.invoice_date)} · {paid ? "bezahlt" : `fällig ${formatISODate(inv.due_date)}`}{inv.sent_at ? " · versendet" : ""}
+            {formatISODate(inv.invoice_date)} · {cancelled ? "storniert" : paid ? "bezahlt" : `fällig ${formatISODate(inv.due_date)}`}{inv.sent_at ? " · versendet" : ""}{released ? "" : " · noch nicht freigegeben"}
           </div>
+          {missingOriginal && inv.kind !== "storno" && <p className="mt-1 text-xs text-muted-foreground">{INVOICE_ORIGINAL_MISSING}</p>}
+          {incomplete && <p className="mt-1 text-xs text-muted-foreground">{INVOICE_INCOMPLETE}</p>}
+          {inv.kind === "storno" && <p className="mt-1 text-xs text-muted-foreground">Korrekturbeleg{view.cancels_number ? ` zu ${view.cancels_number}` : ""}{inv.cancel_reason ? ` · ${inv.cancel_reason}` : ""}</p>}
+          {cancelled && inv.cancel_reason && <p className="mt-1 text-xs text-muted-foreground">Storniert: {inv.cancel_reason}</p>}
         </div>
         <span className="shrink-0 text-[15px] font-semibold tabular">{formatCHF(Number(inv.amount_due))}</span>
       </div>
       <div className="mt-2 flex gap-1.5 pl-8">
-        <button disabled={busy} onClick={() => void run("download")} className="flex h-9 items-center gap-1.5 rounded-full border border-border px-3 text-sm font-medium disabled:opacity-50"><Download className="h-4 w-4 text-primary" />PDF</button>
-        <button disabled={busy} onClick={() => void run("mail")} className="flex h-9 items-center gap-1.5 rounded-full border border-border px-3 text-sm font-medium disabled:opacity-50"><Mail className="h-4 w-4 text-primary" />E-Mail</button>
-        <button onClick={() => void remove()} aria-label="Löschen" className="ml-auto flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground active:bg-destructive/10"><Trash2 className="h-4 w-4" /></button>
+        <button disabled={busy || (missingOriginal && inv.kind !== "storno") || (!released && (!s || settings.isError))} onClick={() => void run("download")} className="flex h-9 items-center gap-1.5 rounded-full border border-border px-3 text-sm font-medium disabled:opacity-50"><Download className="h-4 w-4 text-primary" />PDF</button>
+        <button disabled={busy || (missingOriginal && inv.kind !== "storno") || incomplete || (!released && (!s || settings.isError))} onClick={() => void run("mail")} className="flex h-9 items-center gap-1.5 rounded-full border border-border px-3 text-sm font-medium disabled:opacity-50"><Mail className="h-4 w-4 text-primary" />E-Mail</button>
+        {editable && (inv.kind === "akonto" || job.job_type === "service") && (
+          <button type="button" onClick={() => setEditOpen(true)} className="flex h-9 items-center rounded-full px-3 text-sm font-medium">Konditionen</button>
+        )}
+        {editable && <button onClick={() => void remove()} aria-label="Löschen" className="ml-auto flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground active:bg-destructive/10"><Trash2 className="h-4 w-4" /></button>}
+        {released && !cancelled && inv.kind !== "storno" && (
+          <button type="button" onClick={() => setStornoOpen(true)} className="ml-auto flex h-9 items-center rounded-full px-3 text-sm font-medium text-destructive">Stornieren</button>
+        )}
       </div>
       </>}
       <div className={draft ? "" : "mt-3"}>
-        <PdfPreview title={draft ? `${label} · Entwurf` : `${label} ${inv.number}`} makeFile={makePdf} {...(!draft ? { onMail: (file: File) => run("mail", file) } : {})} draft={draft} disabled={disabled || busy || settings.isLoading} />
+        <PdfPreview
+          title={previewDraft ? `${label} · Entwurf` : `${label} ${inv.number}`}
+          description={previewDraft ? "Unverbindlicher Entwurf. Die Rechnung wird erst beim Download oder Versand gesichert." : missingOriginal ? INVOICE_ORIGINAL_MISSING : "Gesichertes Original dieser Rechnung."}
+          makeFile={makePdf}
+          {...(!draft && (!missingOriginal || inv.kind === "storno") ? { onMail: (file: File) => run("mail", file) } : {})}
+          draft={previewDraft}
+          disabled={disabled || busy || settings.isLoading}
+        />
       </div>
       {render && (
         <div aria-hidden style={{ position: "fixed", left: "-10000px", top: 0, width: "190mm" }}>
           <style>{SERVICE_REPORT_CSS}</style>
           <div ref={ref} className="sr-page" style={{ background: "#fff", padding: "0" }}>
             <header className="sr-header">
-              <img className="sr-logo" src={COMPANY.logoUrl} alt={company} />
+              <img className="sr-logo" src={shown.company.logo_url} alt={shown.company.name} />
               <div className="sr-co">
-                <strong>{company}</strong>
-                {COMPANY.street}, {COMPANY.zipCity}<br />
-                {COMPANY.phone}<br />
-                {COMPANY.email}<br />
-                {COMPANY.website}
+                <strong>{shown.company.name}</strong>
+                {shown.company.street}, {shown.company.zip_city}<br />
+                {shown.company.phone}<br />
+                {shown.company.email}<br />
+                {shown.company.website}
               </div>
             </header>
-            <h1 className="sr-title">{draft ? `Entwurf · ${label}` : label}</h1>
-            <p className="sr-sub">{job.title}</p>
+            <h1 className="sr-title">{pageDraft ? `Entwurf · ${pageLabel}` : pageLabel}</h1>
+            <p className="sr-sub">{shown.title}</p>
             <div className="sr-grid">
               <div className="sr-box">
                 <h3>Rechnungsadresse</h3>
@@ -621,16 +788,17 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
               <div className="sr-box">
                 <h3>Rechnung</h3>
                 <dl>
-                  <dt>Rechnungsnr.:</dt><dd>{inv.number}</dd>
-                  <dt>Datum:</dt><dd>{formatISODate(inv.invoice_date)}</dd>
-                  <dt>Zahlbar bis:</dt><dd>{formatISODate(inv.due_date)}</dd>
-                  <dt>Objekt:</dt><dd>{address(job) || "–"}</dd>
-                  {job.job_type !== "service" && <><dt>Offerte:</dt><dd>{offerNumber(job)}</dd></>}
-                  {job.job_type === "service" && job.report_number && <><dt>Rapport:</dt><dd>{job.report_number}</dd></>}
+                  <dt>Rechnungsnr.:</dt><dd>{shown.number}</dd>
+                  <dt>Datum:</dt><dd>{formatISODate(shown.invoice_date)}</dd>
+                  {shown.kind !== "storno" && <><dt>Zahlbar bis:</dt><dd>{formatISODate(shown.due_date)}</dd></>}
+                  <dt>Objekt:</dt><dd>{shown.site || "–"}</dd>
+                  {shown.job_type !== "service" && shown.offer_number && <><dt>Offerte:</dt><dd>{shown.offer_version ? `${shown.offer_number} · Version ${shown.offer_version}` : shown.offer_number}</dd></>}
+                  {shown.job_type === "service" && shown.report_number && <><dt>Rapport:</dt><dd>{shown.report_number}</dd></>}
+                  {shown.cancels_number && <><dt>Bezug:</dt><dd>{shown.cancels_number}</dd></>}
                 </dl>
               </div>
             </div>
-            {job.job_type === "service" ? <>
+            {shown.job_type === "service" ? <>
               <InvoiceTable title="Arbeit" qtyLabel="Std." lines={offerLines.filter((l) => l.kind === "arbeit")} />
               <InvoiceTable title="Material" qtyLabel="Menge" lines={offerLines.filter((l) => l.kind === "material")} />
               <InvoiceTable title="Fahrzeug & Zusatzkosten" qtyLabel="Menge" lines={extraLines} />
@@ -644,26 +812,111 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
               <table><tbody>
                 {rabatt !== 0 && <tr><td>Offerte vor Rabatt:</td><td className="num">{formatCHF(sumLines(offerLines))}</td></tr>}
                 {rabatt !== 0 && <tr><td>Rabatt:</td><td className="num">−{formatCHF(-rabatt)}</td></tr>}
-                {extraLines.length > 0 && job.job_type !== "service" && <tr><td>Nachverrechnung:</td><td className="num">{formatCHF(sumLines(extraLines))}</td></tr>}
-                <tr><td>Total netto:</td><td className="num">{formatCHF(Number(inv.net))}</td></tr>
-                <tr><td>MWST {Number(inv.vat_rate)}%:</td><td className="num">{formatCHF(Number(inv.vat))}</td></tr>
-                {round2(Number(inv.total) - round2(Number(inv.net) + Number(inv.vat))) !== 0 && <tr><td>Zwischentotal inkl. MWST:</td><td className="num">{formatCHF(round2(Number(inv.net) + Number(inv.vat)))}</td></tr>}
-                {round2(Number(inv.total) - round2(Number(inv.net) + Number(inv.vat))) !== 0 && <tr><td>Rundungsdifferenz:</td><td className="num">{formatCHF(round2(Number(inv.total) - round2(Number(inv.net) + Number(inv.vat))))}</td></tr>}
-                <tr><td>Total inkl. MWST:</td><td className="num">{formatCHF(Number(inv.total))}</td></tr>
-                {Number(inv.akonto_deducted) > 0 && <tr><td>abzüglich Akontozahlungen:</td><td className="num">− {formatCHF(Number(inv.akonto_deducted))}</td></tr>}
-                <tr className="grand"><td>Zu bezahlen:</td><td className="num">{formatCHF(Number(inv.amount_due))}</td></tr>
+                {extraLines.length > 0 && shown.job_type !== "service" && <tr><td>Nachverrechnung:</td><td className="num">{formatCHF(sumLines(extraLines))}</td></tr>}
+                <tr><td>Total netto:</td><td className="num">{formatCHF(shown.net)}</td></tr>
+                <tr><td>MWST {shown.vat_rate}%:</td><td className="num">{formatCHF(shown.vat)}</td></tr>
+                {shown.rounding !== 0 && <tr><td>Zwischentotal inkl. MWST:</td><td className="num">{formatCHF(round2(shown.net + shown.vat))}</td></tr>}
+                {shown.rounding !== 0 && <tr><td>Rundungsdifferenz:</td><td className="num">{formatCHF(shown.rounding)}</td></tr>}
+                <tr><td>Total inkl. MWST:</td><td className="num">{formatCHF(shown.total)}</td></tr>
+                {shown.akonto_deducted !== 0 && <tr><td>{shown.akonto_deducted > 0 ? "abzüglich Akontozahlungen:" : "Akontozahlungen aufgehoben:"}</td><td className="num">{shown.akonto_deducted > 0 ? `− ${formatCHF(shown.akonto_deducted)}` : formatCHF(-shown.akonto_deducted)}</td></tr>}
+                <tr className="grand"><td>{shown.kind === "storno" ? "Stornobetrag:" : "Zu bezahlen:"}</td><td className="num">{formatCHF(shown.amount_due)}</td></tr>
               </tbody></table>
             </div>
             <p style={{ marginTop: 14 }}>
-              {inv.terms_text && <>{inv.terms_text}<br /></>}
-              Zahlbar innert {payDaysInv} Tagen bis {formatISODate(inv.due_date)}.
-              {ibanStatus(s?.iban) === "ok" ? " Der QR-Einzahlungsschein befindet sich auf der letzten Seite." : ""} Vielen Dank für Ihren Auftrag.
+              {shown.terms_text && <>{shown.terms_text}<br /></>}
+              {shown.cancel_reason && <>Stornogrund: {shown.cancel_reason}<br /></>}
+              {shown.kind === "storno"
+                ? <>Die ursprüngliche Forderung{shown.cancels_number ? ` aus ${shown.cancels_number}` : ""} ist aufgehoben. Es ist kein Betrag zu zahlen.</>
+                : <>Zahlbar innert {payDaysInv} Tagen bis {formatISODate(shown.due_date)}.{shown.qr ? " Der QR-Einzahlungsschein befindet sich auf der letzten Seite." : ""} Vielen Dank für Ihren Auftrag.</>}
             </p>
-            <footer className="sr-foot"><span>{company}</span><span>{inv.number}</span></footer>
+            <footer className="sr-foot"><span>{shown.company.name}</span><span>{shown.number}</span></footer>
           </div>
         </div>
       )}
+      <OpenInvoiceSheet
+        open={editOpen}
+        invoice={inv}
+        job={job}
+        onClose={() => setEditOpen(false)}
+        onSave={(next) => void saveOpenInvoice(next)}
+      />
+      <Sheet open={stornoOpen} onOpenChange={setStornoOpen}>
+        <SheetContent side="bottom" className="rounded-t-2xl">
+          <SheetHeader><SheetTitle>Rechnung stornieren</SheetTitle></SheetHeader>
+          <div className="space-y-4 p-4 pt-0">
+            <p className="text-sm text-muted-foreground">Die Originalrechnung und ihr PDF bleiben erhalten. Danach kann eine korrigierte Rechnung erstellt werden.</p>
+            <Field label="Stornogrund">
+              <Textarea className="min-h-24 text-base" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="z.B. falscher Betrag" />
+            </Field>
+            <button disabled={busy || !reason.trim()} onClick={() => void storno()} className="flex h-12 w-full items-center justify-center rounded-xl bg-primary text-[15px] font-semibold text-primary-foreground disabled:opacity-50">
+              Stornierung bestätigen
+            </button>
+          </div>
+        </SheetContent>
+      </Sheet>
     </div>
+  );
+}
+
+function OpenInvoiceSheet({ open, invoice, job, onClose, onSave }: {
+  open: boolean; invoice: Invoice; job: JobWithCustomer; onClose: () => void;
+  onSave: (next: { invoice_date: string; due_date: string; billing_address: string | null; terms_text: string | null; net?: number }) => void;
+}) {
+  const [date, setDate] = useState(invoice.invoice_date);
+  const [days, setDays] = useState(String(daysBetween(invoice.invoice_date, invoice.due_date)));
+  const [addr, setAddr] = useState(invoice.billing_address ?? "");
+  const [terms, setTerms] = useState(invoice.terms_text ?? "");
+  const [net, setNet] = useState(String(invoice.net));
+  const [lastOpen, setLastOpen] = useState(false);
+  if (open !== lastOpen) {
+    setLastOpen(open);
+    if (open) {
+      setDate(invoice.invoice_date);
+      setDays(String(daysBetween(invoice.invoice_date, invoice.due_date)));
+      setAddr(invoice.billing_address ?? customerAddressText(job.customers));
+      setTerms(invoice.terms_text ?? "");
+      setNet(String(invoice.net));
+    }
+  }
+  const d = Math.max(0, Number(days) || 0);
+  return (
+    <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
+      <SheetContent side="bottom" className="max-h-[92vh] overflow-y-auto rounded-t-2xl">
+        <SheetHeader><SheetTitle>{invoiceKindLabel(invoice.kind)} {invoice.number}</SheetTitle></SheetHeader>
+        <div className="space-y-4 p-4 pt-0">
+          {invoice.kind === "akonto" && (
+            <Field label="Betrag netto CHF">
+              <Input className="h-12 text-base tabular" type="number" inputMode="decimal" aria-label="Betrag netto CHF" value={net} onChange={(e) => setNet(e.target.value)} />
+            </Field>
+          )}
+          <Field label="Rechnungsdatum">
+            <Input className="h-12 text-base" type="date" aria-label="Rechnungsdatum" value={date} onChange={(e) => setDate(e.target.value)} />
+          </Field>
+          <Field label="Zahlungsfrist">
+            <Input className="h-12 text-base tabular" type="number" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} aria-label="Tage" />
+            <p className="mt-1 text-xs text-muted-foreground">Zahlbar bis {formatISODate(addDays(date, d))}</p>
+          </Field>
+          <Field label="Rechnungsadresse">
+            <Textarea className="min-h-24 text-base" value={addr} onChange={(e) => setAddr(e.target.value)} />
+          </Field>
+          <Field label="Bemerkung / Konditionen (optional)">
+            <Textarea className="min-h-20 text-base" aria-label="Bemerkung / Konditionen" value={terms} onChange={(e) => setTerms(e.target.value)} />
+          </Field>
+          <button
+            disabled={!date}
+            onClick={() => onSave({
+              invoice_date: date, due_date: addDays(date, d),
+              billing_address: addr.trim() || customerAddressText(job.customers) || null,
+              terms_text: terms.trim() || null,
+              ...(invoice.kind === "akonto" ? { net: Number(net) || 0 } : {}),
+            })}
+            className="flex h-12 w-full items-center justify-center rounded-xl bg-primary text-[15px] font-semibold text-primary-foreground disabled:opacity-50"
+          >
+            Speichern
+          </button>
+        </div>
+      </SheetContent>
+    </Sheet>
   );
 }
 

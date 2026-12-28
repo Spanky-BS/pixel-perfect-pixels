@@ -454,7 +454,7 @@ describe("Auftrag 13: Bestätigung und historische Ist-Mengen", () => {
     db().rows("jobs")[0].status = "Rechnung";
     db().rows("material_requirements")[0].actual_quantity = 1;
     const t = invoiceTotals(1500, 8.1, 0);
-    db().tables.customer_invoices = [invoiceDraft({ id: "inv", number: "RE-2026-001", job_id: "job", title: "Bad", lines: [], net: t.net, vat_rate: 8.1, vat: t.vat, total: t.total, amount_due: t.amountDue })];
+    db().tables.customer_invoices = [invoiceDraft({ id: "inv", number: "RE-2026-001", job_id: "job", title: "Bad", lines: [], net: t.net, vat_rate: 8.1, vat: t.vat, total: t.total, amount_due: t.amountDue, released_at: "2026-12-02T10:00:00Z" })];
     const before = structuredClone(db().tables);
     await openInvoice();
     expect(screen.queryByText(/noch nicht bestätigt/)).toBeNull();

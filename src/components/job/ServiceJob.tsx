@@ -32,6 +32,7 @@ import { documentRateBlockReason, hoursError, settingsHourlyRate } from "@/lib/m
 import { customerAddressText } from "@/lib/job-party";
 import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/Rechnung";
 import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
+import { invoiceEditable } from "@/lib/invoice-snapshot";
 import { cancelJob } from "@/lib/lifecycle";
 import { invalidateJobDocuments, settingsQuery } from "@/lib/queries";
 import { StepBar } from "@/components/job/StatusStepper";
@@ -343,8 +344,10 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   const b = serviceBill(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? [], vatRate);
   const lines = serviceInvoiceLines(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? []);
   const totals = invoiceTotals(sumLines(lines), vatRate, 0);
-  const inv = (invoices.data ?? []).find((i) => i.kind === "schluss" && i.status !== "storniert");
-  const outdated = !!inv && (Math.abs(Number(inv.amount_due) - totals.amountDue) >= 0.01 || serviceInvoiceLabelsChanged(inv.lines, lines));
+  const list = invoices.data ?? [];
+  const inv = list.find((i) => i.kind === "schluss" && i.status !== "storniert");
+  const editable = !!inv && invoiceEditable(inv);
+  const outdated = editable && (Math.abs(Number(inv.amount_due) - totals.amountDue) >= 0.01 || serviceInvoiceLabelsChanged(inv.lines, lines));
   const iban = ibanStatus(s?.iban);
   const refresh = () => {
     void invalidateJobDocuments(qc, job.id);
@@ -364,6 +367,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
         number: nextInvoiceNumber((data ?? []).map((r) => r.number), new Date().getFullYear()),
         invoice_date: today, due_date: addDays(today, Number(s?.invoice_payment_days ?? 30)),
         billing_address: customerAddressText(job.customers) || null,
+        released_at: null,
         ...amounts,
       });
       if (error) throw error;
@@ -375,7 +379,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
     } finally { setBusy(false); }
   }
   async function recalc() {
-    if (!inv) return;
+    if (!inv || !invoiceEditable(inv)) return;
     const blocked = documentRateBlockReason(b.unresolvedRates, b.invalidQuantities);
     if (blocked) return toast.error(blocked);
     if (!confirm("Rechnung mit den aktuellen Positionen neu berechnen?")) return;
@@ -406,16 +410,17 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
           Ohne gültige IBAN wird kein QR-Einzahlungsschein angehängt. <Link to="/einstellungen" className="font-medium text-primary">IBAN erfassen</Link>
         </p>
       )}
-      {inv ? (
-        <div className="-mx-4 border-t">
-          <InvoiceRow inv={inv} job={job} onChange={refresh} />
-          {outdated && (
+      {list.length > 0 && (
+        <div className="list-group -mx-4 border-t">
+          {list.map((row) => <InvoiceRow key={row.id} inv={row} job={job} onChange={refresh} />)}
+          {inv && outdated && (
             <div className="px-4 pb-1">
               <Button variant="outline" className="h-11 w-full" onClick={() => void recalc()}>Positionen geändert – Rechnung neu berechnen</Button>
             </div>
           )}
         </div>
-      ) : (
+      )}
+      {!inv && (
         <>
         <InvoiceRow inv={invoiceDraft({ job_id: job.id, title: job.title, ...amounts, due_date: addDays(todayISO(), Number(s?.invoice_payment_days ?? 30)) })} job={job} onChange={() => {}} draft disabled={busy || !lines.length || t.lab.isLoading || t.mat.isLoading || t.ext.isLoading} />
         <Button data-workflow-target="service-invoice" className="h-12 w-full bg-workflow text-workflow-foreground hover:bg-workflow/90 font-semibold" disabled={busy} onClick={() => void create()}>
