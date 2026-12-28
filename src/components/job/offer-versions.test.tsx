@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   pdf: vi.fn(),
   download: vi.fn(),
   mail: vi.fn(),
+  preview: null as File | null,
   toast: { message: vi.fn(), warning: vi.fn(), success: vi.fn(), error: vi.fn(), loading: vi.fn(() => "t"), dismiss: vi.fn() },
 }));
 vi.mock("@/integrations/supabase/client", async () => {
@@ -32,21 +33,22 @@ vi.mock("@/lib/mail", () => ({ greeting: () => "", signature: () => "", sendPdfB
 vi.mock("@/components/job/PdfPreview", () => ({
   PdfPreview: ({ makeFile, onMail, disabled }: any) => (
     <>
-      <button disabled={disabled} onClick={() => void makeFile()}>Vorschau</button>
-      {onMail && <button disabled={disabled} onClick={async () => onMail(await makeFile())}>Aus Vorschau senden</button>}
+      <button disabled={disabled} onClick={async () => { h.preview = await makeFile(); }}>Vorschau</button>
+      {onMail && <button disabled={disabled} onClick={async () => onMail(h.preview ?? await makeFile())}>Aus Vorschau senden</button>}
     </>
   ),
 }));
 
-import { OfferteWorkspace } from "./Offerte";
+import { OfferteWorkspace, OFFER_PREVIEW_STALE } from "./Offerte";
 import { AusfuehrungWorkspace } from "./Ausfuehrung";
 import { RechnungWorkspace } from "./Rechnung";
 import { invoiceLinesFromActuals, invoiceTotals, sumLines } from "@/lib/customer-invoice";
 import { OFFER_BILLING_TEXT } from "@/lib/offer-editor";
 import { agreedMaterialChange, storedMaterialChange, withMaterialChange } from "@/lib/material-change";
 import { saveMaterialChange } from "@/lib/queries";
-import { buildOfferSnapshot, confirmedOffer, confirmedPositions, offerVersions } from "@/lib/offer-snapshot";
+import { buildOfferSnapshot, confirmedOffer, confirmedPositions, offerDocumentNumber, offerVersions } from "@/lib/offer-snapshot";
 import { OFFER_RELEASE_CONFLICT, OFFER_RELEASE_FAILED, releaseOffer } from "@/lib/offer-release";
+import { formatCHF, formatDate } from "@/lib/app";
 import { supabase } from "@/integrations/supabase/client";
 import type { createBatchDb } from "@/test/batch-db";
 
@@ -57,8 +59,16 @@ const mat = () => db().rows("material_requirements")[0];
 const quotes = () => db().rows("quotations");
 const versions = () => offerVersions(quotes());
 
+let qc: QueryClient;
 function mount(node: React.ReactNode) {
-  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{node}</QueryClientProvider>);
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}>{node}</QueryClientProvider>);
+}
+const pdfTexts: string[] = [];
+const mailedPdf = () => pdfTexts.at(-1) ?? "";
+async function refreshOffer() {
+  await act(async () => { await qc.invalidateQueries(); });
+  await settle();
 }
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 60)); });
 function Live({ view, onConfirmed }: { view: "offer" | "invoice" | "execution"; onConfirmed?: () => void }) {
@@ -101,7 +111,12 @@ async function openInvoice() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  h.pdf.mockImplementation(async () => new File(["pdf"], "o.pdf"));
+  h.preview = null;
+  pdfTexts.length = 0;
+  h.pdf.mockImplementation(async (el: HTMLElement) => {
+    pdfTexts.push(el.textContent ?? "");
+    return new File(["pdf"], "o.pdf");
+  });
   h.mail.mockResolvedValue(true);
   vi.spyOn(window, "confirm").mockReturnValue(true);
   db().reset({
@@ -468,6 +483,86 @@ describe("Auftrag 14: Offertversionen", () => {
     fireEvent.click(create);
     await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(expect.stringContaining("nicht vollständig geladen")));
     expect(db().rows("customer_invoices").filter((i) => i.kind === "schluss")).toHaveLength(0);
+  });
+
+  it("PDF-Versand entspricht dem gespeicherten Stand inklusive Version, Datum, Positionen, Preis und Kunde", async () => {
+    await openOffer();
+    await send();
+    const snapshot = versions()[0]!.snapshot;
+    const text = mailedPdf();
+    expect(text).toContain(offerDocumentNumber(snapshot));
+    expect(text).toContain(formatDate(snapshot.issued_at));
+    expect(text).toContain("Muster AG");
+    expect(text).toContain("Anna Muster");
+    expect(text).toContain("Wand-WC");
+    expect(text).toContain(formatCHF(1000));
+    expect(text).toContain(formatCHF(snapshot.totals.total));
+    expect(h.mail.mock.calls[0]![1]).toMatchObject({ to: snapshot.customer?.email, subject: `Offerte ${snapshot.number} – ${snapshot.title}` });
+    expect(snapshot).toMatchObject({ version: 1, customer: { company_name: "Muster AG", email: "a@example.com" } });
+    expect(snapshot.rows.find((r) => r.id === "m1")).toMatchObject({ quantity: 2, unit_price: 500, amount: 1000 });
+  });
+
+  it("PDF-Versand folgt dem gespeicherten Snapshot bei paralleler Freigabe und verlorener Antwort", async () => {
+    const view = await openOffer();
+    expect(view.pdf()).not.toContain("03.11.2026");
+    await releaseOffer({ jobId: "job", action: "send", expectedVersion: 0, snapshot: { ...draft(), issued_at: "2026-11-03T10:00:00Z" } });
+    h.pdf.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Per E-Mail senden" }));
+    await waitFor(() => expect(h.mail).toHaveBeenCalledTimes(1));
+    expect(quotes()).toHaveLength(1);
+    expect(versions()[0]!.snapshot.issued_at).toBe("2026-11-03T10:00:00Z");
+    expect(mailedPdf()).toContain("03.11.2026");
+    expect(mailedPdf()).toContain("OF-2026-JOB · Version 1");
+    expect(mailedPdf()).toContain("Muster AG");
+    cleanup();
+
+    db().tables.quotations = [];
+    await openOffer();
+    db().faults.push({ table: "quotations", op: "insert", lostResponse: true });
+    h.pdf.mockClear();
+    h.mail.mockClear();
+    await send();
+    const stored = versions()[0]!.snapshot;
+    expect(quotes()).toHaveLength(1);
+    expect(mailedPdf()).toContain(offerDocumentNumber(stored));
+    expect(mailedPdf()).toContain(formatDate(stored.issued_at));
+    expect(mailedPdf()).toContain("Muster AG");
+    expect(mailedPdf()).toContain("Wand-WC");
+    expect(h.mail.mock.calls[0]![1]).toMatchObject({ to: "a@example.com" });
+  });
+
+  it("PDF-Versand: eine veraltete, nicht gespeicherte Vorschau wird nicht versendet", async () => {
+    const offer = await openOffer();
+    fireEvent.click(screen.getByRole("button", { name: "Vorschau" }));
+    await waitFor(() => expect(h.preview).toBeTruthy());
+    mat().products.purchase_price = 800;
+    await refreshOffer();
+    expect(offer.pdf()).toContain(formatCHF(2000));
+    fireEvent.click(screen.getByRole("button", { name: "Aus Vorschau senden" }));
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(OFFER_PREVIEW_STALE));
+    expect(h.mail).not.toHaveBeenCalled();
+    expect(quotes()).toHaveLength(0);
+
+    mat().products.purchase_price = 400;
+    await refreshOffer();
+    h.preview = null;
+    fireEvent.click(screen.getByRole("button", { name: "Vorschau" }));
+    await waitFor(() => expect(h.preview).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Aus Vorschau senden" }));
+    await waitFor(() => expect(h.mail).toHaveBeenCalledTimes(1));
+    expect(versions()[0]!.snapshot.rows.find((r) => r.id === "m1")).toMatchObject({ unit_price: 500, amount: 1000 });
+    expect(mailedPdf()).toContain(formatCHF(1000));
+  });
+
+  it("PDF-Versand: ein Speicherfehler verhindert auch den Versand aus der Vorschau", async () => {
+    await openOffer();
+    fireEvent.click(screen.getByRole("button", { name: "Vorschau" }));
+    await waitFor(() => expect(h.preview).toBeTruthy());
+    db().faults.push({ table: "quotations", op: "insert" });
+    fireEvent.click(screen.getByRole("button", { name: "Aus Vorschau senden" }));
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(OFFER_RELEASE_FAILED, expect.anything()));
+    expect(h.mail).not.toHaveBeenCalled();
+    expect(quotes()).toHaveLength(0);
   });
 
   it("D: eine neue Offerte mit Snapshot braucht keine zusätzliche Sicherung", async () => {

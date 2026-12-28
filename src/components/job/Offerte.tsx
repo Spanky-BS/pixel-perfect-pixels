@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { CheckCircle2, Download, Mail, XCircle } from "lucide-react";
@@ -29,8 +30,8 @@ import { round5 } from "@/lib/customer-invoice";
 import { documentRateBlockReason, isBillableQuantity, settingsHourlyRate } from "@/lib/money";
 import { ExclusionsSection, OfferRubrics } from "@/components/job/OfferRubrics";
 import { OFFER_BILLING_TEXT, hasOfferBillingMark, offerBillingText, offerRows } from "@/lib/offer-editor";
-import { buildOfferSnapshot, confirmedOffer, legacyConfirmation, offerDocumentNumber, offerNumber, offerVersions, sameOfferContent, snapshotRows, type OfferSnapshot, type OfferVersion } from "@/lib/offer-snapshot";
-import { OFFER_RELEASE_CONFLICT, offerInputsCurrent, releaseOffer } from "@/lib/offer-release";
+import { buildOfferSnapshot, canonical, confirmedOffer, legacyConfirmation, offerDocumentNumber, offerNumber, offerVersions, parseOfferSnapshot, sameOfferContent, snapshotRows, type OfferSnapshot, type OfferVersion, type QuotationLike } from "@/lib/offer-snapshot";
+import { OFFER_RELEASE_CONFLICT, OFFER_RELEASE_FAILED, offerInputsCurrent, releaseOffer } from "@/lib/offer-release";
 import { groupByRubric, rubricByCode } from "@/lib/rubrics";
 import { JobHints } from "@/components/job/JobHints";
 import { EstimateSuggestions } from "@/components/job/EstimateSuggestions";
@@ -106,17 +107,22 @@ export function OfferteWorkspace({
   const needsChoice = candidates.length > 1 || (candidates.length === 1 && !stored);
   const chosen = choice === "draft" && !stored ? "draft" : candidates.find((v) => v.id === choice) ?? null;
 
-  async function release(action: "send" | "confirm" | "secure", target: OfferVersion | OfferSnapshot) {
+  async function release(action: "send" | "confirm" | "secure", target: OfferVersion | OfferSnapshot): Promise<QuotationLike> {
     if ("snapshot" in target) {
-      await releaseOffer({ jobId, action, expectedVersion, quotationId: target.id });
-    } else {
-      if (!(await offerInputsCurrent(jobId, target.inputs))) {
-        await Promise.all(["job", "labour", "materials"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
-        throw new Error(OFFER_RELEASE_CONFLICT);
-      }
-      if (target.billing_text === OFFER_BILLING_TEXT && !hasOfferBillingMark(job.offer_text_rows)) await rememberOfferBillingText(jobId);
-      await releaseOffer({ jobId, action, expectedVersion, snapshot: target });
+      return releaseOffer({ jobId, action, expectedVersion, quotationId: target.id });
     }
+    if (!(await offerInputsCurrent(jobId, target.inputs))) {
+      await Promise.all(["job", "labour", "materials"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
+      throw new Error(OFFER_RELEASE_CONFLICT);
+    }
+    if (target.billing_text === OFFER_BILLING_TEXT && !hasOfferBillingMark(job.offer_text_rows)) await rememberOfferBillingText(jobId);
+    return releaseOffer({ jobId, action, expectedVersion, snapshot: target });
+  }
+
+  function storedSnapshot(row: { snapshot?: unknown }) {
+    const snapshot = parseOfferSnapshot(row.snapshot);
+    if (!snapshot) throw new Error(OFFER_RELEASE_FAILED);
+    return snapshot;
   }
 
   async function decide(action: "confirm" | "secure", target: OfferVersion | OfferSnapshot) {
@@ -288,10 +294,15 @@ export function OfferteWorkspace({
         ready={ready}
         stored={!!stored}
         onRelease={async (shown) => {
-          if (stored) return;
-          if (locked) return;
-          await release("send", shown);
+          if (stored) {
+            const { data, error } = await supabase.from("quotations").select("snapshot").eq("id", stored.id).maybeSingle();
+            if (error) throw new Error(OFFER_RELEASE_FAILED);
+            return storedSnapshot({ ...stored, snapshot: data?.snapshot });
+          }
+          if (locked) return shown;
+          const row = await release("send", shown);
           await invalidateJobDocuments(qc, jobId);
+          return storedSnapshot(row);
         }}
       />
 
@@ -532,29 +543,46 @@ function OfferVersionList({ versions }: { versions: OfferVersion[] }) {
   );
 }
 
+export const OFFER_PREVIEW_STALE = "Die PDF-Vorschau ist nicht mehr aktuell. Bitte die Offerte erneut senden.";
+
 function OffertePdfActions({ doc, ready, stored, onRelease }: {
   doc: OfferSnapshot;
   ready: boolean;
   stored: boolean;
-  onRelease: (shown: OfferSnapshot) => Promise<void>;
+  onRelease: (shown: OfferSnapshot) => Promise<OfferSnapshot>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
+  const [pdfDoc, setPdfDoc] = useState<OfferSnapshot | null>(null);
   const running = useRef(false);
   const sources = useRef(new WeakMap<File, OfferSnapshot>());
+  const renderDoc = pdfDoc ?? doc;
   const { totals, itemized, number: nr } = doc;
 
+  async function pdfOf(snapshot: OfferSnapshot) {
+    flushSync(() => setPdfDoc(snapshot));
+    try {
+      if (!ref.current) throw new Error("Offerte nicht bereit");
+      const file = await elementToPdf(ref.current, pdfFilename(snapshot));
+      sources.current.set(file, snapshot);
+      return file;
+    } finally {
+      flushSync(() => setPdfDoc(null));
+    }
+  }
+
   async function makePdf() {
-    if (!ref.current) throw new Error("Offerte nicht bereit");
-    const shown = doc;
-    const file = await elementToPdf(ref.current, pdfFilename(shown));
-    sources.current.set(file, shown);
-    return file;
+    return pdfOf(doc);
   }
 
   async function run(mode: "download" | "mail", previewFile?: File) {
     if (!ref.current || !ready || running.current) return;
-    const shown = (previewFile && sources.current.get(previewFile)) || doc;
+    const preview = previewFile ? sources.current.get(previewFile) : undefined;
+    if (previewFile && (!preview || canonical(preview) !== canonical(doc))) {
+      toast.error(OFFER_PREVIEW_STALE);
+      return;
+    }
+    const shown = preview ?? doc;
     const blocked = mode === "mail" ? offerReleaseBlockReason(shown.totals) : documentRateBlockReason(shown.totals.unresolvedRates, shown.totals.invalidQuantities);
     if (blocked) {
       toast.error(blocked);
@@ -564,20 +592,22 @@ function OffertePdfActions({ doc, ready, stored, onRelease }: {
     setBusy(true);
     const t = toast.loading("PDF wird erstellt…");
     try {
-      const file = previewFile ?? await makePdf();
-      toast.dismiss(t);
       if (mode === "download") {
+        const file = previewFile ?? await makePdf();
+        toast.dismiss(t);
         downloadFile(file);
         toast.success("PDF gespeichert");
         return;
       }
-      // The released state is stored before the PDF leaves the app.
-      await onRelease(shown);
-      const c = shown.customer;
+      // Store first, then render the PDF from the snapshot the database actually kept.
+      const issued = await onRelease(shown);
+      const file = await pdfOf(issued);
+      toast.dismiss(t);
+      const c = issued.customer;
       await sendPdfByMail(file, {
         to: c?.email,
-        subject: `Offerte ${shown.number} – ${shown.title}`,
-        body: `${greeting(c)}\n\nIm Anhang erhalten Sie unsere Offerte ${shown.number} für «${shown.title}».\nDie Offerte ist ${shown.valid_days} Tage gültig. Für Fragen stehe ich Ihnen gerne zur Verfügung.\n\n${signature({ technician: shown.company.technician, company: shown.company.name, phone: shown.company.technician_phone })}`,
+        subject: `Offerte ${issued.number} – ${issued.title}`,
+        body: `${greeting(c)}\n\nIm Anhang erhalten Sie unsere Offerte ${issued.number} für «${issued.title}».\nDie Offerte ist ${issued.valid_days} Tage gültig. Für Fragen stehe ich Ihnen gerne zur Verfügung.\n\n${signature({ technician: issued.company.technician, company: issued.company.name, phone: issued.company.technician_phone })}`,
       });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "PDF fehlgeschlagen", { id: t });
@@ -600,7 +630,7 @@ function OffertePdfActions({ doc, ready, stored, onRelease }: {
       </div>
       {totals.unpriced > 0 && <p className="px-1 text-xs text-muted-foreground">{itemized ? "Material ohne Preis erscheint im PDF mit «–»." : "Material ohne Preis fehlt im Rubriktotal des PDF."} Vorschau und Download sind möglich, der Versand erst mit vollständigen Preisen.</p>}
       {totals.unresolvedRates > 0 && <p className="px-1 text-xs text-muted-foreground">Positionen ohne gültigen Stundenansatz erscheinen im PDF mit «–».</p>}
-      <OfferDocument doc={doc} pageRef={ref} />
+      <OfferDocument doc={renderDoc} pageRef={ref} />
     </>
   );
 }
