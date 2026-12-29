@@ -6,6 +6,8 @@ import { CheckCircle2, Download, Mail, XCircle } from "lucide-react";
 import { elementToPdf, downloadFile } from "@/lib/pdf";
 import { PdfPreview } from "@/components/job/PdfPreview";
 import { greeting, sendPdfByMail, signature } from "@/lib/mail";
+import { signatureOf } from "@/lib/company";
+import { DocumentHeader } from "@/components/job/DocumentHeader";
 import { SERVICE_REPORT_CSS } from "@/lib/service-report";
 import { supabase } from "@/integrations/supabase/client";
 import { useLabour } from "@/components/job/LabourList";
@@ -111,6 +113,7 @@ export function OfferteWorkspace({
     if ("snapshot" in target) {
       return releaseOffer({ jobId, action, expectedVersion, quotationId: target.id });
     }
+    if (!settings.data) throw new Error("Einstellungen konnten nicht geladen werden. Bitte erneut versuchen.");
     if (!(await offerInputsCurrent(jobId, target.inputs))) {
       await Promise.all(["job", "labour", "materials"].map((k) => qc.invalidateQueries({ queryKey: [k, jobId] })));
       throw new Error(OFFER_RELEASE_CONFLICT);
@@ -427,16 +430,7 @@ function OfferDocument({ doc, pageRef }: { doc: OfferSnapshot; pageRef: React.Re
     <div aria-hidden style={{ position: "fixed", left: "-10000px", top: 0, width: "190mm" }}>
       <style>{SERVICE_REPORT_CSS}</style>
         <div ref={pageRef} className="sr-page" style={{ background: "#fff", padding: "0" }}>
-          <header className="sr-header">
-            <img className="sr-logo" src={co.logo_url} alt={company} />
-            <div className="sr-co">
-              <strong>{company}</strong>
-              {co.street}, {co.zip_city}<br />
-              {co.phone}<br />
-              {co.email}<br />
-              {co.website}
-            </div>
-          </header>
+          <DocumentHeader company={co} />
           <h1 className="sr-title">Offerte</h1>
           <p className="sr-sub">{doc.title}</p>
           <div className="sr-grid">
@@ -607,7 +601,7 @@ function OffertePdfActions({ doc, ready, stored, onRelease }: {
       await sendPdfByMail(file, {
         to: c?.email,
         subject: `Offerte ${issued.number} – ${issued.title}`,
-        body: `${greeting(c)}\n\nIm Anhang erhalten Sie unsere Offerte ${issued.number} für «${issued.title}».\nDie Offerte ist ${issued.valid_days} Tage gültig. Für Fragen stehe ich Ihnen gerne zur Verfügung.\n\n${signature({ technician: issued.company.technician, company: issued.company.name, phone: issued.company.technician_phone })}`,
+        body: `${greeting(c)}\n\nIm Anhang erhalten Sie unsere Offerte ${offerDocumentNumber(issued)} für «${issued.title}».\nDie Offerte ist ${issued.valid_days} Tage gültig. Für Fragen stehe ich Ihnen gerne zur Verfügung.\n\n${signature(signatureOf(issued.company))}`,
       });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "PDF fehlgeschlagen", { id: t });

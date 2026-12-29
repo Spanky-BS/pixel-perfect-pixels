@@ -76,7 +76,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(window, "confirm").mockReturnValue(true);
   db().reset({
-    settings: [{ user_id: "u", company_name: "Firma A", iban: "CH9300762011623852957", default_hourly_rate: 130, vat_rate: 8.1, default_material_markup: 0, invoice_payment_days: 30, akonto_payment_days: 14, default_technician: "T" }],
+    settings: [{ user_id: "u", company_name: "Firma A", company_street: "Firmenweg 3", company_zip: "4051", company_city: "Basel", iban: "CH9300762011623852957", default_hourly_rate: 130, vat_rate: 8.1, default_material_markup: 0, invoice_payment_days: 30, akonto_payment_days: 14, default_technician: "T" }],
     jobs: [
       { id: "job", title: "Bad", job_type: "project", status: "Rechnung", lifecycle_status: "completed", completed_at: "2026-12-20T10:00:00Z", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-20T10:00:00Z", street: "Weg 1", zip: "4051", city: "Basel", customer_id: "c", customers: customer, offer_discount_percent: 0, offer_rubric_texts: {}, offer_text_rows: [] },
       { id: "regie", title: "Ventil", job_type: "service", status: "Verrechnet", report_number: "RA-2026-001", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-10T10:00:00Z", customer_id: "c", customers: customer },

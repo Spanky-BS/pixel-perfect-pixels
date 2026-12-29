@@ -3,7 +3,7 @@ import type { Json } from "@/integrations/supabase/types";
 import { requireUserId } from "@/lib/app";
 import {
   INVOICE_AKONTO_CHANGED, INVOICE_AKONTO_DRAFTS, INVOICE_PDF_BUCKET, INVOICE_RELEASE_CONFLICT, INVOICE_RELEASE_FAILED, JOB_DELETE_BLOCKED,
-  invoicePdfPath, releasedJobInvoices, snapshotJson, type InvoiceRecord, type InvoiceSnapshot,
+  invoicePaymentBlockReason, invoicePdfPath, releasedJobInvoices, snapshotJson, type InvoiceRecord, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
 
 function releaseError(message: string) {
@@ -36,6 +36,8 @@ async function readInvoice(id: string) {
 /** Speichert Stand und Original, bevor Download oder E-Mail übergeben werden. Wiederholung liefert denselben Beleg. */
 export async function releaseCustomerInvoice(invoice: InvoiceRecord, snapshot: InvoiceSnapshot, file: File): Promise<InvoiceRecord> {
   if (invoice.released_at && invoice.pdf_path) return invoice;
+  const blocked = invoicePaymentBlockReason(snapshot);
+  if (blocked) throw new Error(blocked);
   let path = "";
   try {
     path = await uploadInvoicePdf(invoice.job_id, invoice.id, file);

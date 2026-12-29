@@ -16,7 +16,10 @@ import {
   type ServiceReportModel,
 } from "@/lib/service-report";
 import { trimSignatureImage } from "@/lib/signature";
-import { downloadFile, elementToPdf, shareOrDownload } from "@/lib/pdf";
+import { downloadFile, elementToPdf } from "@/lib/pdf";
+import { greeting, sendPdfByMail, signature } from "@/lib/mail";
+import { signatureOf } from "@/lib/company";
+import { DocumentHeader } from "@/components/job/DocumentHeader";
 import { documentRateBlockReason } from "@/lib/money";
 import { serviceBill } from "@/lib/service-billing";
 
@@ -65,16 +68,7 @@ export function ServiceReportDocument({ model }: { model: ServiceReportModel }) 
   const pageLabel = "Seite 1 von 1";
   return (
     <div className="sr-page">
-      <header className="sr-header">
-        <img className="sr-logo" src={model.logoUrl} alt={model.companyName} />
-        <div className="sr-co">
-          <strong>{model.companyName}</strong>
-          {model.companyAddress}<br />
-          {model.companyPhone}<br />
-          {model.companyEmail}<br />
-          {model.companyWebsite}
-        </div>
-      </header>
+      <DocumentHeader company={model.company} />
       <h1 className="sr-title">Regierapport</h1>
       <p className="sr-sub">Digitaler Service-Rapport</p>
 
@@ -367,6 +361,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
 
   async function finalizeReport() {
     if (releaseBlocked) throw new Error(releaseBlocked);
+    if (!settings.data) throw new Error("Einstellungen konnten nicht geladen werden. Bitte erneut versuchen.");
     if (rapportNr || job.report_number) return rapportNr ?? job.report_number;
     const { data, error } = await supabase.rpc("assign_service_report_number", { p_job_id: job.id });
     if (error) throw error;
@@ -421,9 +416,16 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
     setBusy(true);
     const t = toast.loading("PDF wird erstellt…");
     try {
-      const r = await shareOrDownload(await makePdf(true), "Regierapport");
-      if (r === "downloaded") toast.success("PDF heruntergeladen", { id: t });
-      else toast.dismiss(t);
+      const file = await makePdf(true);
+      const nr = file.name.replace(/^Regierapport-/, "").replace(/\.pdf$/, "");
+      toast.dismiss(t);
+      const company = model.company;
+      const sender = model.technician === company.technician ? company : { ...company, technician: model.technician, technician_phone: "" };
+      await sendPdfByMail(file, {
+        to: job.customers?.email,
+        subject: `Regierapport ${nr} – ${model.title}`,
+        body: `${greeting(job.customers)}\n\nIm Anhang erhalten Sie unseren Regierapport ${nr} für «${model.title}».\n\n${signature(signatureOf(sender))}`,
+      });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Teilen fehlgeschlagen", { id: t });
     } finally {

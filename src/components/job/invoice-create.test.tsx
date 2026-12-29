@@ -84,7 +84,7 @@ beforeEach(() => {
     billingText: OFFER_BILLING_TEXT,
   });
   db().reset({
-    settings: [{ user_id: "u", company_name: "Firma A", iban: "CH9300762011623852957", default_hourly_rate: 130, vat_rate: 8.1, default_material_markup: 0, invoice_payment_days: 30, akonto_payment_days: 14, default_technician: "T" }],
+    settings: [{ user_id: "u", company_name: "Firma A", company_street: "Firmenweg 3", company_zip: "4051", company_city: "Basel", iban: "CH9300762011623852957", default_hourly_rate: 130, vat_rate: 8.1, default_material_markup: 0, invoice_payment_days: 30, akonto_payment_days: 14, default_technician: "T" }],
     jobs: [{ id: "job", title: "Bad", job_type: "project", status: "Ausführung", created_at: "2026-12-01T10:00:00Z", street: "Weg 1", zip: "4051", city: "Basel", customer_id: "c",
       customers: { id: "c", company_name: "Muster AG", first_name: "Anna", last_name: "Muster", street: "Weg 1", zip: "4051", city: "Basel", email: "a@example.com" },
       offer_discount_percent: 0, offer_pricing_mode: "itemized", offer_rubric_texts: { "250": "Montage" }, offer_text_rows: [], offer_exclusions: [] }],
@@ -120,7 +120,7 @@ async function openAkonto(amount = "500") {
 
 function serviceJob() {
   db().reset({
-    settings: [{ user_id: "u", company_name: "Firma A", iban: "CH9300762011623852957", vat_rate: 8.1, invoice_payment_days: 30, default_technician: "T" }],
+    settings: [{ user_id: "u", company_name: "Firma A", company_street: "Firmenweg 3", company_zip: "4051", company_city: "Basel", iban: "CH9300762011623852957", vat_rate: 8.1, invoice_payment_days: 30, default_technician: "T" }],
     jobs: [{ id: "job", title: "Ventil", job_type: "service", status: "Erledigt", created_at: "2026-12-01T10:00:00Z", customer_id: "c",
       customers: { id: "c", company_name: "Muster AG", street: "Weg 1", zip: "4051", city: "Basel" } }],
     service_labour_entries: [{ id: "s1", job_id: "job", description: "Ventil", hours: 2, hourly_rate: 130 }],

@@ -1,7 +1,7 @@
-import { address, customerName, defaultTechnician, type Customer, type Job } from "@/lib/app";
-import { COMPANY } from "@/lib/company";
-import { INVOICE_KIND_LABEL, ibanStatus, qrBillData, round2, type InvoiceLine } from "@/lib/customer-invoice";
-import { customerAddressText, invoiceRecipientAddress } from "@/lib/job-party";
+import { address, customerName, type Customer, type Job } from "@/lib/app";
+import { LEGACY_COMPANY, companyProfile, type CompanySettings, type DocumentCompany } from "@/lib/company";
+import { INVOICE_KIND_LABEL, paymentSettingsError, qrBillError, qrDataFromSnapshot, qrReferenceFor, qrSnapshotFor, round2, type InvoiceLine, type QrSnapshot } from "@/lib/customer-invoice";
+import { customerAddressText, invoiceRecipientAddress, invoiceRecipientParts } from "@/lib/job-party";
 import { offerNumber } from "@/lib/offer-snapshot";
 import type { Json } from "@/integrations/supabase/types";
 
@@ -52,10 +52,7 @@ export type InvoiceSnapshot = {
   billing_address: string;
   recipient_name: string;
   recipient: { name: string; street: string | null; zip: string | null; city: string | null; email: string | null };
-  company: {
-    name: string; street: string; zip_city: string; phone: string; email: string; website: string;
-    logo_url: string; account_holder: string; technician: string; technician_phone: string;
-  };
+  company: DocumentCompany & { account_holder: string };
   lines: InvoiceLine[];
   rubric_texts: Record<string, string>;
   terms_text: string | null;
@@ -70,14 +67,9 @@ export type InvoiceSnapshot = {
   offer_version: number | null;
   quotation_id: string | null;
   report_number: string | null;
-  qr: null | {
-    iban: string;
-    amount: number;
-    creditor_name: string;
-    message: string;
-    reference: string | null;
-    debtor: { name: string; street: string; zip: string; city: string } | null;
-  };
+  qr: QrSnapshot | null;
+  /** Set on snapshots from Auftrag 18 on; older snapshots keep their original wording. */
+  payment_layout?: 2;
   cancels_number: string | null;
   cancel_reason: string | null;
 };
@@ -85,12 +77,7 @@ export type InvoiceSnapshot = {
 type JobLike = Pick<Job, "id" | "title" | "job_type"> & Partial<Pick<Job, "street" | "zip" | "city" | "report_number" | "created_at">> & {
   customers?: Partial<Customer> | null;
 };
-type SettingsLike = {
-  company_name?: string | null;
-  iban?: string | null;
-  technician_phone?: string | null;
-  default_technician?: string | null;
-} | null | undefined;
+export type InvoiceSettings = CompanySettings | null | undefined;
 
 function textsOf(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
@@ -213,7 +200,7 @@ export function invoicePdfPath(userId: string, jobId: string, invoiceId: string,
 export function buildInvoiceSnapshot(input: {
   invoice: InvoiceRecord;
   job: JobLike;
-  settings: SettingsLike;
+  settings: InvoiceSettings;
   offer?: { id: string; version: number; number: string } | null;
   cancelsNumber?: string | null;
   cancelReason?: string | null;
@@ -221,20 +208,17 @@ export function buildInvoiceSnapshot(input: {
   const { invoice, job, settings } = input;
   const customer = job.customers;
   const billing = invoiceRecipientAddress(invoice.billing_address, customer) || customerAddressText(customer);
-  const companyName = settings?.company_name?.trim() || COMPANY.name;
-  const qrOk = ibanStatus(settings?.iban) === "ok";
-  const debtor = customer?.street?.trim() && customer.zip?.trim() && customer.city?.trim()
-    ? { name: customerName(customer as Customer), street: customer.street, zip: customer.zip, city: customer.city }
-    : null;
-  const qr = qrOk ? qrBillData({
-    iban: settings!.iban!,
-    companyName: COMPANY.accountHolder,
-    amount: Number(invoice.amount_due),
-    number: invoice.number,
-    debtor: customer ? { name: customerName(customer as Customer), street: customer.street, zip: customer.zip, city: customer.city } : null,
-  }) : null;
+  const company = companyProfile(settings);
   const kind = (invoice.kind === "storno" || invoice.kind === "akonto" ? invoice.kind : "schluss") as InvoiceKind;
   const payable = kind !== "storno" && Number(invoice.amount_due) > 0;
+  const qr = payable ? qrSnapshotFor({
+    iban: company.iban,
+    creditor: { name: company.accountHolder, street: company.document.street, zip: company.zip, city: company.city },
+    amount: Number(invoice.amount_due),
+    number: invoice.number,
+    debtor: invoiceRecipientParts(billing, customer),
+  }) : null;
+  const qrOk = !!qr && !!company.document.name && !qrBillError(qrDataFromSnapshot(qr, company.document));
   return {
     schema: 1,
     number: invoice.number,
@@ -254,18 +238,7 @@ export function buildInvoiceSnapshot(input: {
       city: customer?.city ?? null,
       email: customer?.email ?? null,
     },
-    company: {
-      name: companyName,
-      street: COMPANY.street,
-      zip_city: COMPANY.zipCity,
-      phone: COMPANY.phone,
-      email: COMPANY.email,
-      website: COMPANY.website,
-      logo_url: COMPANY.logoUrl,
-      account_holder: COMPANY.accountHolder,
-      technician: defaultTechnician(settings),
-      technician_phone: settings?.technician_phone || COMPANY.phone,
-    },
+    company: { ...company.document, account_holder: company.accountHolder },
     lines: linesOf(invoice.lines),
     rubric_texts: textsOf(invoice.rubric_texts),
     terms_text: invoice.terms_text ?? null,
@@ -280,17 +253,44 @@ export function buildInvoiceSnapshot(input: {
     offer_version: input.offer?.version ?? null,
     quotation_id: input.offer?.id ?? null,
     report_number: job.report_number ?? null,
-    qr: payable && qr ? {
-      iban: qr.creditor.account,
-      amount: Number(qr.amount ?? invoice.amount_due),
-      creditor_name: qr.creditor.name,
-      message: qr.message ?? `Rechnung ${invoice.number}`,
-      reference: qr.reference ?? null,
-      debtor,
-    } : null,
+    qr: qrOk ? qr : null,
+    payment_layout: 2,
     cancels_number: input.cancelsNumber ?? null,
     cancel_reason: input.cancelReason ?? null,
   };
+}
+
+export function settingsPaymentIssue(settings: InvoiceSettings) {
+  const c = companyProfile(settings);
+  if (!c.document.name) return "In den Einstellungen fehlt der Firmenname.";
+  return paymentSettingsError({ iban: c.iban, accountHolder: c.accountHolder, street: c.document.street, zip: c.zip, city: c.city });
+}
+
+/** Whether this document asks for a payment and therefore carries a QR part. */
+export function invoicePayable(doc: Pick<InvoiceSnapshot, "kind" | "amount_due">) {
+  return doc.kind !== "storno" && Number(doc.amount_due) > 0;
+}
+
+/** Blocks the definitive release of an invoice whose payment data are missing or inconsistent. */
+export function invoicePaymentBlockReason(doc: InvoiceSnapshot, settings?: InvoiceSettings): string | null {
+  if (!doc.company.name?.trim()) return "In den Einstellungen fehlt der Firmenname.";
+  if (!invoicePayable(doc)) return doc.qr ? "Diese Rechnung darf keinen QR-Zahlteil enthalten." : null;
+  if (!doc.qr) {
+    const c = companyProfile(settings);
+    const probe = qrSnapshotFor({
+      iban: c.iban, creditor: { name: c.accountHolder, street: c.document.street, zip: c.zip, city: c.city },
+      amount: Number(doc.amount_due), number: doc.number,
+    });
+    return qrBillError(qrDataFromSnapshot(probe, doc.company)) ?? "Die Zahlungsdaten für den QR-Einzahlungsschein sind unvollständig.";
+  }
+  const qr = doc.qr;
+  if (!qr.creditor || !qr.currency || !qr.reference_type) return "Die Zahlungsdaten für den QR-Einzahlungsschein sind unvollständig.";
+  const error = qrBillError(qrDataFromSnapshot(qr, doc.company));
+  if (error) return error;
+  if (Number(qr.amount) !== round2(Number(doc.amount_due))) return "Der QR-Betrag stimmt nicht mit dem Rechnungsbetrag überein.";
+  if (!qr.message.includes(doc.number)) return "Die QR-Mitteilung enthält nicht die Rechnungsnummer.";
+  if ((qr.reference_type === "QRR") !== !!qr.reference || (qr.reference && qr.reference !== qrReferenceFor(doc.number))) return "Die QR-Referenz passt nicht zur Rechnungsnummer.";
+  return null;
 }
 
 /** Anzeige aus gespeichertem Stand; ohne Snapshot nur die bereits gespeicherten Rechnungsfelder. */
@@ -312,8 +312,8 @@ export function invoiceView(inv: InvoiceRecord, fallback?: Partial<InvoiceSnapsh
     recipient_name: fallback?.recipient_name ?? "",
     recipient: fallback?.recipient ?? { name: "", street: null, zip: null, city: null, email: null },
     company: fallback?.company ?? {
-      name: COMPANY.name, street: COMPANY.street, zip_city: COMPANY.zipCity, phone: COMPANY.phone, email: COMPANY.email,
-      website: COMPANY.website, logo_url: COMPANY.logoUrl, account_holder: COMPANY.accountHolder, technician: "", technician_phone: COMPANY.phone,
+      name: LEGACY_COMPANY.name, street: LEGACY_COMPANY.street, zip_city: LEGACY_COMPANY.zipCity, phone: LEGACY_COMPANY.phone, email: LEGACY_COMPANY.email,
+      website: LEGACY_COMPANY.website, logo_url: LEGACY_COMPANY.logoUrl, account_holder: LEGACY_COMPANY.accountHolder, technician: "", technician_phone: LEGACY_COMPANY.phone,
     },
     lines,
     rubric_texts: textsOf(inv.rubric_texts),

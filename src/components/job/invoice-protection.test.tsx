@@ -104,7 +104,7 @@ beforeEach(() => {
     billingText: OFFER_BILLING_TEXT,
   });
   db().reset({
-    settings: [{ user_id: "u", company_name: "Firma A", iban: "CH9300762011623852957", default_hourly_rate: 130, vat_rate: 8.1, default_material_markup: 0, invoice_payment_days: 30, akonto_payment_days: 14, default_technician: "T" }],
+    settings: [{ user_id: "u", company_name: "Firma A", company_street: "Firmenweg 3", company_zip: "4051", company_city: "Basel", iban: "CH9300762011623852957", default_hourly_rate: 130, vat_rate: 8.1, default_material_markup: 0, invoice_payment_days: 30, akonto_payment_days: 14, default_technician: "T" }],
     jobs: [{ id: "job", title: "Bad", job_type: "project", status: "Ausführung", created_at: "2026-12-01T10:00:00Z", street: "Weg 1", zip: "4051", city: "Basel", customer_id: "c",
       customers: { id: "c", company_name: "Muster AG", first_name: "Anna", last_name: "Muster", street: "Weg 1", zip: "4051", city: "Basel", email: "a@example.com" },
       offer_discount_percent: 0, offer_pricing_mode: "itemized", offer_rubric_texts: { "250": "Montage" }, offer_text_rows: [], offer_exclusions: [] }],
@@ -133,7 +133,7 @@ describe("Auftrag 15: Rechnungen sichern", () => {
 
   it("2: Regierechnung sichert das Original beim Versand, ohne den Versandstatus vorzuziehen", async () => {
     db().reset({
-      settings: [{ user_id: "u", company_name: "Firma A", iban: "CH9300762011623852957", vat_rate: 8.1, invoice_payment_days: 30, default_technician: "T" }],
+      settings: [{ user_id: "u", company_name: "Firma A", company_street: "Firmenweg 3", company_zip: "4051", company_city: "Basel", iban: "CH9300762011623852957", vat_rate: 8.1, invoice_payment_days: 30, default_technician: "T" }],
       jobs: [{ id: "job", title: "Ventil", job_type: "service", status: "Erledigt", report_number: "RR-1", created_at: "2026-12-01T10:00:00Z", street: "Weg 1", zip: "4051", city: "Basel", customers: { company_name: "Muster AG", street: "Weg 1", zip: "4051", city: "Basel", email: "a@example.com" } }],
       service_labour_entries: [{ id: "s1", job_id: "job", description: "Ventil", hours: 2, hourly_rate: 130 }],
       service_material_entries: [],
@@ -445,7 +445,7 @@ describe("Auftrag 15: Rechnungen sichern", () => {
 
   it("lässt stornierte Regierechnungen und den Korrekturbeleg samt PDF-Sicherung abrufbar", async () => {
     db().reset({
-      settings: [{ user_id: "u", company_name: "Firma A", iban: "CH9300762011623852957", vat_rate: 8.1, invoice_payment_days: 30, default_technician: "T" }],
+      settings: [{ user_id: "u", company_name: "Firma A", company_street: "Firmenweg 3", company_zip: "4051", company_city: "Basel", iban: "CH9300762011623852957", vat_rate: 8.1, invoice_payment_days: 30, default_technician: "T" }],
       jobs: [{ id: "job", title: "Ventil", job_type: "service", status: "Erledigt", report_number: "RR-1", created_at: "2026-12-01T10:00:00Z", street: "Weg 1", zip: "4051", city: "Basel", customers: { company_name: "Muster AG", street: "Weg 1", zip: "4051", city: "Basel", email: "a@example.com" } }],
       service_labour_entries: [{ id: "s1", job_id: "job", description: "Ventil", hours: 2, hourly_rate: 130 }],
       service_material_entries: [],
@@ -481,5 +481,62 @@ describe("Auftrag 15: Rechnungen sichern", () => {
     expect(invoices()[0].number).toMatch(/^RE-/);
     fireEvent.click(screen.getByRole("button", { name: "Löschen" }));
     await waitFor(() => expect(invoices()).toHaveLength(0));
+  });
+});
+
+describe("Auftrag 18: Zahlungsdaten und Absender", () => {
+  it("lässt den Entwurf zu, gibt aber ohne gültige Zahlungsdaten nicht frei", async () => {
+    settings().iban = null;
+    await createSchluss();
+    expect(await screen.findByText(/Freigabe erst nach Korrektur/)).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Vorschau" })[0]!);
+    await waitFor(() => expect(h.preview).toBeTruthy());
+    expect(h.pdf.mock.calls.at(-1)?.[2]).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "PDF" }));
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(expect.stringMatching(/fehlt die IBAN/), expect.anything()));
+    expect(invoices()[0].released_at).toBeNull();
+    expect(invoices()[0].pdf_path).toBeFalsy();
+    expect(h.download).not.toHaveBeenCalled();
+  });
+
+  it("übernimmt beim Freigeben die aktuellen Firmendaten und erzeugt den QR-Teil daraus", async () => {
+    await createSchluss();
+    Object.assign(settings(), { company_name: "Firma Neu", company_street: "Neuweg 8", account_holder: "Konto Inhaber" });
+    await releasePdf();
+    const stored = invoices()[0].snapshot;
+    expect(stored.company).toMatchObject({ name: "Firma Neu", street: "Neuweg 8", account_holder: "Konto Inhaber" });
+    expect(stored.qr).toMatchObject({ creditor_name: "Konto Inhaber", creditor: { street: "Neuweg", building_number: "8" }, amount: Number(invoices()[0].amount_due) });
+    expect(pdfText()).toContain("Neuweg 8, 4051 Basel");
+    const { appendQrBillPage } = await import("@/lib/pdf");
+    await h.pdf.mock.calls.at(-1)![2]({});
+    expect(vi.mocked(appendQrBillPage).mock.calls.at(-1)![1]).toContain("Konto Inhaber");
+  });
+
+  it("gibt eine Rechnung über CHF 0 ohne QR-Teil und mit passendem E-Mail-Text frei", async () => {
+    settings().iban = null;
+    db().tables.customer_invoices = [invoiceDraft({
+      id: "zero", number: "RE-2026-020", job_id: "job", title: "Bad", lines: [], net: 0, vat_rate: 8.1, vat: 0, total: 0, amount_due: 0,
+    })];
+    await openInvoice();
+    fireEvent.click(screen.getByRole("button", { name: "E-Mail" }));
+    await waitFor(() => expect(h.mail).toHaveBeenCalled());
+    expect(invoices()[0].released_at).toBeTruthy();
+    expect(invoices()[0].snapshot.qr).toBeNull();
+    expect(h.pdf.mock.calls.at(-1)?.[2]).toBeUndefined();
+    expect(pdfText()).toContain("Es ist kein Betrag zu zahlen.");
+    expect(h.mail.mock.calls[0]![1].body).toMatch(/kein Betrag zu zahlen/);
+    expect(h.mail.mock.calls[0]![1].body).not.toMatch(/QR/);
+  });
+
+  it("stellt eine abweichende Rechnungsadresse wieder auf den Kunden zurück", async () => {
+    await createSchluss();
+    cleanup();
+    invoices()[0].billing_address = "Verwaltung AG\nHauptstrasse 1\n3000 Bern";
+    mount(<RechnungWorkspace job={job()} />);
+    await settle();
+    fireEvent.click(await screen.findByRole("button", { name: "Konditionen" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Wie Kunde" }));
+    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(invoices()[0].billing_address).toContain("Muster AG"));
   });
 });

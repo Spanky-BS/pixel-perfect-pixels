@@ -48,6 +48,7 @@ export function greeting(c?: { first_name?: string | null; last_name?: string | 
   return person ? `Guten Tag ${person}` : "Guten Tag";
 }
 
-export function signature(s: { technician: string; company: string; phone?: string | null }) {
-  return ["Freundliche Grüsse", s.technician, s.company, s.phone].filter(Boolean).join("\n");
+export function signature(s: { technician: string; company: string; phone?: string | null; email?: string | null; website?: string | null }) {
+  const company = s.company && s.company !== s.technician ? s.company : "";
+  return ["Freundliche Grüsse", s.technician, company, s.phone, s.email, s.website].filter(Boolean).join("\n");
 }

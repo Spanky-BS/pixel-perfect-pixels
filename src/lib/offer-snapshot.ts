@@ -1,5 +1,5 @@
-import { address, defaultTechnician, isOfferMaterial, type Customer, type Job, type Labour, type Material } from "@/lib/app";
-import { COMPANY } from "@/lib/company";
+import { address, isOfferMaterial, type Customer, type Job, type Labour, type Material } from "@/lib/app";
+import { companyProfile, type CompanySettings, type DocumentCompany } from "@/lib/company";
 import { classifyHourlyRate } from "@/lib/money";
 import { offerRows, parseOfferTextRows, type OfferRow } from "@/lib/offer-editor";
 import { unitSalesPrice, type Product } from "@/lib/products";
@@ -8,10 +8,9 @@ import { asStringList, effectiveExclusions, rubricByCode } from "@/lib/rubrics";
 
 type CustomerLike = Partial<Pick<Customer, "id" | "company_name" | "first_name" | "last_name" | "street" | "zip" | "city" | "email" | "phone">>;
 type JobLike = Pick<Job, "id" | "created_at" | "title"> & Partial<Pick<Job, "street" | "zip" | "city" | "customer_id" | "offer_discount_percent" | "offer_pricing_mode" | "offer_rubric_texts" | "offer_text_rows" | "offer_exclusions">> & { customers?: CustomerLike | null | undefined };
-type SettingsLike = {
-  company_name?: string | null; default_technician?: string | null; technician_phone?: string | null;
+type SettingsLike = (CompanySettings & {
   vat_rate?: number | null; default_material_markup?: number | null; offer_valid_days?: number | null; offer_exclusions?: unknown;
-} | null | undefined;
+}) | null | undefined;
 type MaterialLike = Material & { products?: Product | Product[] | null };
 
 export type SnapshotRow = {
@@ -39,7 +38,7 @@ export type OfferSnapshot = {
   title: string;
   site: string;
   customer: { id: string | null; company_name: string | null; first_name: string | null; last_name: string | null; street: string | null; zip: string | null; city: string | null; email: string | null; phone: string | null } | null;
-  company: { name: string; street: string; zip_city: string; phone: string; email: string; website: string; logo_url: string; technician: string; technician_phone: string };
+  company: DocumentCompany;
   rows: SnapshotRow[];
   rubrics: Record<string, { title: string; group: string; group_title: string }>;
   rubric_texts: Record<string, string>;
@@ -136,11 +135,7 @@ export function buildOfferSnapshot(input: {
       id: c.id ?? job.customer_id ?? null, company_name: c.company_name ?? null, first_name: c.first_name ?? null, last_name: c.last_name ?? null,
       street: c.street ?? null, zip: c.zip ?? null, city: c.city ?? null, email: c.email ?? null, phone: c.phone ?? null,
     } : null,
-    company: {
-      name: settings?.company_name?.trim() || COMPANY.name, street: COMPANY.street, zip_city: COMPANY.zipCity, phone: COMPANY.phone,
-      email: COMPANY.email, website: COMPANY.website, logo_url: COMPANY.logoUrl,
-      technician: defaultTechnician(settings), technician_phone: settings?.technician_phone || COMPANY.phone,
-    },
+    company: companyProfile(settings).document,
     rows,
     rubrics,
     rubric_texts: rubricTexts(job.offer_rubric_texts),
