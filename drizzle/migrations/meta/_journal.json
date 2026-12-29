@@ -211,6 +211,13 @@
       "when": 1798488265036,
       "tag": "0029_delete_job_with_draft_invoices",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798495864000,
+      "tag": "0030_secure_invoice_creation",
+      "breakpoints": true
     }
   ]
 }

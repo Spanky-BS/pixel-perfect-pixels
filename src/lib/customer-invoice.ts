@@ -101,13 +101,6 @@ export function sumLines(lines: InvoiceLine[]) {
   return sumAmounts(lines.map((l) => l.amount));
 }
 
-/** RE-2026-001, counting up within the year across all of the user's invoices. */
-export function nextInvoiceNumber(existing: string[], year: number) {
-  const prefix = `RE-${year}-`;
-  const max = existing.filter((n) => n.startsWith(prefix)).reduce((m, n) => Math.max(m, Number(n.slice(prefix.length)) || 0), 0);
-  return `${prefix}${String(max + 1).padStart(3, "0")}`;
-}
-
 /** ISO date (YYYY-MM-DD) plus n days, timezone-safe. */
 export function addDays(isoDate: string, days: number) {
   const [y, m, d] = isoDate.split("-").map(Number);

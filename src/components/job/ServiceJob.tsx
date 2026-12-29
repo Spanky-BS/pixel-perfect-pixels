@@ -31,7 +31,9 @@ import { isTravelLabour, serviceBill, serviceInvoiceLines, serviceInvoiceLabelsC
 import { documentRateBlockReason, hoursError, settingsHourlyRate } from "@/lib/money";
 import { customerAddressText } from "@/lib/job-party";
 import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/Rechnung";
-import { addDays, ibanStatus, invoiceTotals, nextInvoiceNumber, sumLines, todayISO } from "@/lib/customer-invoice";
+import { useInvoiceCreate } from "@/components/job/useInvoiceCreate";
+import { BILLING_LOAD_FAILED, INVOICE_ALREADY_EXISTS, loaded, loadedJob, readBillingData, readInvoiceJob, type NewInvoice } from "@/lib/invoice-create";
+import { addDays, ibanStatus, invoiceTotals, sumLines, todayISO } from "@/lib/customer-invoice";
 import { invoiceEditable } from "@/lib/invoice-snapshot";
 import { cancelJob } from "@/lib/lifecycle";
 import { invalidateJobDocuments, settingsQuery } from "@/lib/queries";
@@ -333,12 +335,25 @@ function InfoRow({ label, children }: { label: string; children: React.ReactNode
   );
 }
 
+function readServiceBilling(jobId: string) {
+  return readBillingData(async () => {
+    const [job, lab, mat, ext, invoices, settings] = await Promise.all([
+      readInvoiceJob(jobId),
+      supabase.from("service_labour_entries").select("*").eq("job_id", jobId).order("created_at"),
+      supabase.from("service_material_entries").select("*").eq("job_id", jobId).order("created_at"),
+      supabase.from("service_additional_costs").select("*").eq("job_id", jobId).order("created_at"),
+      supabase.from("customer_invoices").select("*").eq("job_id", jobId),
+      supabase.from("settings").select("*").maybeSingle(),
+    ]);
+    return { job: loadedJob(job), lab: loaded(lab), mat: loaded(mat), ext: loaded(ext), invoices: loaded(invoices), settings: loaded(settings) };
+  });
+}
+
 export function ServiceBilling({ job }: { job: ServiceJob }) {
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
   const t = useServiceTotals(job.id);
   const invoices = useCustomerInvoices(job.id);
-  const [busy, setBusy] = useState(false);
   const s = settings.data;
   const vatRate = Number(s?.vat_rate ?? 8.1);
   const b = serviceBill(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? [], vatRate);
@@ -352,34 +367,39 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   const refresh = () => {
     void invalidateJobDocuments(qc, job.id);
   };
+  const creator = useInvoiceCreate(job.id, () => invalidateJobDocuments(qc, job.id));
+  const busy = creator.saving;
+  const billingReady = [t.lab, t.mat, t.ext, invoices, settings].every((q) => q.data != null && !q.isError);
   const amounts = { lines: lines as never, net: totals.net, vat_rate: vatRate, vat: totals.vat, total: totals.total, akonto_deducted: 0, amount_due: totals.amountDue };
 
   async function create() {
-    const blocked = documentRateBlockReason(b.unresolvedRates, b.invalidQuantities);
-    if (blocked) return toast.error(blocked);
-    if (!lines.length) return toast.error("Noch keine Arbeit oder kein Material erfasst");
-    setBusy(true);
-    try {
-      const { data } = await supabase.from("customer_invoices").select("number");
+    await creator.create("Rechnung erstellt", async (): Promise<NewInvoice | null> => {
+      const stop = (message: string) => { toast.error(message); return null; };
+      const fresh = await readServiceBilling(job.id);
+      if (fresh.invoices.some((i) => i.kind === "schluss" && i.status !== "storniert")) {
+        refresh();
+        return stop(INVOICE_ALREADY_EXISTS);
+      }
+      const freshVat = Number(fresh.settings.vat_rate ?? 8.1);
+      const bill = serviceBill(fresh.lab, fresh.mat, fresh.ext, freshVat);
+      const blocked = documentRateBlockReason(bill.unresolvedRates, bill.invalidQuantities);
+      if (blocked) return stop(blocked);
+      const freshLines = serviceInvoiceLines(fresh.lab, fresh.mat, fresh.ext);
+      if (!freshLines.length) return stop("Noch keine Arbeit oder kein Material erfasst");
+      const sum = invoiceTotals(sumLines(freshLines), freshVat, 0);
       const today = todayISO();
-      const { error } = await supabase.from("customer_invoices").insert({
-        job_id: job.id, kind: "schluss", title: job.title,
-        number: nextInvoiceNumber((data ?? []).map((r) => r.number), new Date().getFullYear()),
-        invoice_date: today, due_date: addDays(today, Number(s?.invoice_payment_days ?? 30)),
-        billing_address: customerAddressText(job.customers) || null,
-        released_at: null,
-        ...amounts,
-      });
-      if (error) throw error;
-      await supabase.from("jobs").update({ status: "Verrechnet", completed_at: job.completed_at ?? new Date().toISOString() }).eq("id", job.id);
-      toast.success("Rechnung erstellt");
-      refresh();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Fehler");
-    } finally { setBusy(false); }
+      const days = Number(fresh.settings.invoice_payment_days ?? 30);
+      return {
+        kind: "schluss", title: fresh.job.title,
+        invoice_date: today, due_date: addDays(today, days),
+        billing_address: customerAddressText(fresh.job.customers) || null,
+        lines: freshLines, net: sum.net, vat_rate: freshVat, vat: sum.vat, total: sum.total, akonto_deducted: 0, amount_due: sum.amountDue,
+      };
+    });
   }
   async function recalc() {
     if (!inv || !invoiceEditable(inv)) return;
+    if (!billingReady) return toast.error(BILLING_LOAD_FAILED);
     const blocked = documentRateBlockReason(b.unresolvedRates, b.invalidQuantities);
     if (blocked) return toast.error(blocked);
     if (!confirm("Rechnung mit den aktuellen Positionen neu berechnen?")) return;

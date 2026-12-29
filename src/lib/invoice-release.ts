@@ -3,7 +3,7 @@ import type { Json } from "@/integrations/supabase/types";
 import { requireUserId } from "@/lib/app";
 import {
   INVOICE_AKONTO_CHANGED, INVOICE_PDF_BUCKET, INVOICE_RELEASE_CONFLICT, INVOICE_RELEASE_FAILED, JOB_DELETE_BLOCKED,
-  invoicePdfPath, parseInvoiceSnapshot, releasedJobInvoices, snapshotJson, type InvoiceRecord, type InvoiceSnapshot,
+  invoicePdfPath, releasedJobInvoices, snapshotJson, type InvoiceRecord, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
 
 function releaseError(message: string) {
@@ -75,7 +75,8 @@ export async function cancelCustomerInvoice(invoice: InvoiceRecord, reason: stri
   });
   if (!error && data) return data as InvoiceRecord;
   const { data: rows } = await supabase.from("customer_invoices").select("*").eq("cancels_invoice_id", invoice.id);
-  const hit = (rows ?? []).find((row) => parseInvoiceSnapshot(row.snapshot)?.number === creditNumber || row.number === creditNumber);
+  // There is at most one credit note per invoice; the database assigns its number.
+  const hit = (rows ?? []).find((row) => row.cancels_invoice_id === invoice.id);
   if (hit) return hit as InvoiceRecord;
   throw new Error(error?.message || "Stornierung fehlgeschlagen. Bitte erneut versuchen.");
 }

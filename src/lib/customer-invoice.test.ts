@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, ibanStatus, invoiceLinesFromActuals, invoiceTotals, nextInvoiceNumber, qrBillData, qrReferenceFor } from "./customer-invoice";
+import { addDays, ibanStatus, invoiceLinesFromActuals, invoiceTotals, qrBillData, qrReferenceFor } from "./customer-invoice";
 import { withMaterialChange } from "./material-change";
 import { isQRReferenceValid } from "swissqrbill/utils";
 
@@ -54,11 +54,6 @@ describe("customer invoice", () => {
     expect(t.total).toBe(1081);
     expect(t.amountDue).toBe(581);
     expect(invoiceTotals(100.01, 8.1).total).toBe(108.1);
-  });
-
-  it("numbers invoices per year", () => {
-    expect(nextInvoiceNumber(["RE-2026-001", "RE-2026-009", "RE-2025-044"], 2026)).toBe("RE-2026-010");
-    expect(nextInvoiceNumber([], 2027)).toBe("RE-2027-001");
   });
 
   it("due dates: 30 days for invoices, 14 for Akonto", () => {

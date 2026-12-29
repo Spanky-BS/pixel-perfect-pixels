@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { round2 } from "./money";
-import { buildInvoiceSnapshot, buildStornoSnapshot, historicalOriginalMissing, invoiceEditable, invoiceReleased, nextCreditNumber, releasedJobInvoices } from "./invoice-snapshot";
+import { buildInvoiceSnapshot, buildStornoSnapshot, historicalOriginalMissing, invoiceEditable, invoiceReleased, releasedJobInvoices } from "./invoice-snapshot";
 
 const invoice = {
   id: "inv", job_id: "job", kind: "schluss", number: "RE-2026-001", invoice_date: "2026-12-01", due_date: "2026-12-31",
@@ -38,10 +38,6 @@ describe("invoice snapshot", () => {
     });
     expect(snapshot.qr?.iban).toBe("CH9300762011623852957");
     expect(snapshot.lines[0]).toMatchObject({ description: "Montage", amount: 200 });
-  });
-
-  it("vergibt eigene Stornonummern", () => {
-    expect(nextCreditNumber(["RE-2026-001", "GS-2026-001"], 2026)).toBe("GS-2026-002");
   });
 
   it("hebt beim Storno Beträge, MWST und Akonto auf und lässt den QR-Zahlteil weg", () => {

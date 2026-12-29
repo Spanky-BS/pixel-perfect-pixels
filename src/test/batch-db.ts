@@ -2,6 +2,8 @@
 /** In-memory Supabase stand-in for batch-save tests, with injectable write failures. */
 import { releaseOfferInDb } from "./offer-release-db";
 
+const BEFORE_RECHNUNG = ["Begehung", "Grobkosten", "Offerte", "Ausführung", "Neu", "Aufnahme", "Analyse", "Materialauswahl", "Produktauswahl", "Kalkulation", "Auftrag"];
+
 const INVOICE_CONTENT = ["number", "kind", "job_id", "invoice_date", "due_date", "title", "lines", "net", "vat_rate", "vat", "total", "akonto_deducted", "amount_due", "billing_address", "terms_text", "rubric_texts", "snapshot", "released_at"] as const;
 
 function invoiceLocked(row: Row) {
@@ -260,7 +262,42 @@ export function createBatchDb() {
       });
       return false;
     };
+    // Mirrors the counters of migration 0030, which survive the deletion of draft invoices.
+    const allocate = (prefix: "RE" | "GS") => {
+      const year = new Date().getFullYear();
+      const head = `${prefix}-${year}-`;
+      const counters = db.rows("customer_invoice_counters");
+      let counter = counters.find((c) => c.prefix === prefix && c.year === year);
+      if (!counter) counters.push((counter = { prefix, year, last_seq: 0 }));
+      for (const r of db.rows("customer_invoices")) {
+        if (String(r.number).startsWith(head)) counter.last_seq = Math.max(counter.last_seq, Number(String(r.number).slice(head.length)) || 0);
+      }
+      counter.last_seq += 1;
+      return `${head}${String(counter.last_seq).padStart(3, "0")}`;
+    };
     const handlers: Record<string, () => any> = {
+      create_customer_invoice: () => {
+        const job = db.rows("jobs").find((r) => r.id === jobId);
+        if (!job) throw new Error("Auftrag nicht gefunden");
+        if (begin(jobId)) return true;
+        const own = db.rows("customer_invoices").filter((r) => r.job_id === jobId && r.status !== "storniert");
+        const schluss = own.find((r) => r.kind === "schluss");
+        if (p.kind === "schluss") {
+          if (schluss) throw new Error("Es gibt bereits eine Schlussrechnung.");
+          const sum = own.filter((r) => r.kind === "akonto").reduce((total, r) => total + Number(r.total), 0);
+          if (Math.abs(sum - Number(p.akonto_deducted ?? 0)) >= 0.01) throw new Error("Die Akontorechnungen haben sich geändert. Bitte erneut versuchen.");
+        } else if (schluss && invoiceLocked(schluss)) {
+          throw new Error("Nach einer freigegebenen Schlussrechnung kann keine Akontorechnung mehr erstellt werden.");
+        }
+        insert("customer_invoices", {
+          id: args.p_operation_id, user_id: "u", job_id: jobId, status: "offen", akonto_deducted: 0, rubric_texts: {}, terms_text: null,
+          sent_at: null, paid_at: null, released_at: null, snapshot: null, pdf_path: null, cancelled_at: null, cancel_reason: null, cancels_invoice_id: null,
+          ...p, number: allocate("RE"),
+        });
+        if (job.job_type === "service" && p.kind === "schluss") update("jobs", jobId, { status: "Verrechnet", completed_at: job.completed_at ?? db.stamp() });
+        else if (BEFORE_RECHNUNG.includes(job.status) && db.rows("quotations").some((q) => q.job_id === jobId && q.status === "Bestätigt")) update("jobs", jobId, { status: "Rechnung" });
+        return false;
+      },
       release_customer_invoice: () => {
         const inv = db.rows("customer_invoices").find((r) => r.id === args.p_invoice_id);
         if (!inv) throw new Error("Rechnung nicht gefunden");
@@ -294,11 +331,12 @@ export function createBatchDb() {
         if (inv.kind === "akonto" && db.rows("customer_invoices").some((r) => r.job_id === inv.job_id && r.kind === "schluss" && r.released_at && r.status !== "storniert")) {
           throw new Error("Akonto zuerst über die Schlussrechnung klären");
         }
+        const number = allocate("GS");
         const issued = new Date().toLocaleDateString("en-CA");
         const lines = negateLines(inv.lines);
         const base = inv.snapshot && typeof inv.snapshot === "object" ? inv.snapshot : (args.p_snapshot ?? {});
         const snapshot = {
-          ...base, schema: 1, number: args.p_credit_number, kind: "storno", job_id: inv.job_id,
+          ...base, schema: 1, number, kind: "storno", job_id: inv.job_id,
           invoice_date: issued, due_date: issued, title: `Storno ${inv.number}`, lines,
           net: -Number(inv.net), vat_rate: Number(inv.vat_rate), vat: -Number(inv.vat),
           rounding: -Number(base.rounding ?? (Number(inv.total) - Number(inv.net) - Number(inv.vat))),
@@ -306,7 +344,7 @@ export function createBatchDb() {
           qr: null, cancels_number: inv.number, cancel_reason: reason,
         };
         const credit = insert("customer_invoices", {
-          user_id: "u", job_id: inv.job_id, kind: "storno", number: args.p_credit_number, invoice_date: issued, due_date: issued,
+          user_id: "u", job_id: inv.job_id, kind: "storno", number, invoice_date: issued, due_date: issued,
           title: `Storno ${inv.number}`, lines, net: -Number(inv.net), vat_rate: inv.vat_rate, vat: -Number(inv.vat),
           total: -Number(inv.total), akonto_deducted: -Number(inv.akonto_deducted), amount_due: -Number(inv.amount_due), status: "offen",
           billing_address: inv.billing_address, terms_text: inv.terms_text, rubric_texts: inv.rubric_texts ?? {},
