@@ -40,9 +40,9 @@ export async function saveInvoicePayment(inv: PayableInvoice, paid: boolean, now
 }
 
 /** Writes the stored payment state into the job and overview caches at once. */
-export async function setInvoicePaid(qc: QueryClient, inv: PayableInvoice, paid: boolean) {
+export async function setInvoicePaid(qc: QueryClient, inv: PayableInvoice, paid: boolean, at = new Date()) {
   try {
-    const saved = await saveInvoicePayment(inv, paid);
+    const saved = await saveInvoicePayment(inv, paid, at);
     const patch = <T extends { id: string }>(rows: T[] | undefined) =>
       rows?.map((row) => (row.id === saved.id ? { ...row, status: saved.status, paid_at: saved.paid_at } : row));
     qc.setQueryData<Invoice[]>(customerInvoicesQueryKey(inv.job_id), patch);

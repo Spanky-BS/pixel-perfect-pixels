@@ -1,7 +1,6 @@
 import { address, customerName, formatCHF, type Customer, type Job } from "@/lib/app";
 import { todayISO } from "@/lib/customer-invoice";
 import { invoiceReleased, type InvoiceRecord } from "@/lib/invoice-snapshot";
-import { isActiveJob } from "@/lib/lifecycle";
 import { round2, sumAmounts } from "@/lib/money";
 
 export type InvoiceStatus = "offen" | "ueberfaellig" | "bezahlt" | "entwurf" | "storniert";
@@ -20,8 +19,8 @@ export const INVOICE_TYPE_LABEL: Record<InvoiceType, string> = { projekt: "Proje
 export type OverviewInvoice = Pick<InvoiceRecord, "id" | "job_id" | "kind" | "number" | "invoice_date" | "due_date" | "title" | "total" | "akonto_deducted" | "amount_due" | "status">
   & Pick<InvoiceRecord, "paid_at" | "released_at" | "billing_address" | "cancel_reason" | "cancels_invoice_id" | "created_at">;
 
-export type OverviewJob = Pick<Job, "id" | "title" | "job_type" | "status">
-  & Partial<Pick<Job, "street" | "zip" | "city" | "report_number" | "lifecycle_status">>
+export type OverviewJob = Pick<Job, "id" | "title" | "job_type">
+  & Partial<Pick<Job, "street" | "zip" | "city" | "report_number">>
   & { customers?: Pick<Customer, "company_name" | "first_name" | "last_name"> | null };
 
 export type Clarification = { kind: "ueberzahlung" | "bezahlt_storniert"; amount: number; text: string };
@@ -32,7 +31,6 @@ export type OverviewRow = {
   type: InvoiceType;
   customer: string;
   jobTitle: string;
-  jobClosed: boolean;
   amount: number;
   creditNumber: string | null;
   clarification: Clarification | null;
@@ -95,7 +93,6 @@ export function invoiceOverviewRows(invoices: OverviewInvoice[], jobs: OverviewJ
         type,
         customer,
         jobTitle,
-        jobClosed: !!job && !isActiveJob(job),
         amount: round2(Number(invoice.amount_due)),
         creditNumber,
         clarification: invoiceClarification(invoice),

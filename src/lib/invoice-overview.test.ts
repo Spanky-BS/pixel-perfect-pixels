@@ -8,7 +8,7 @@ import {
 
 const today = "2026-12-29";
 const customer = { company_name: "Muster AG", first_name: null, last_name: null };
-const jobs: OverviewJob[] = [
+const jobs: Array<OverviewJob & { status: string; lifecycle_status?: string }> = [
   { id: "p", title: "Badumbau", job_type: "project", status: "Rechnung", customers: customer },
   { id: "s", title: "Ventil", job_type: "service", status: "Verrechnet", report_number: "RA-2026-007", customers: { company_name: null, first_name: "Eva", last_name: "Keller" } },
   { id: "done", title: "Küche", job_type: "project", status: "Abgeschlossen", lifecycle_status: "completed", customers: customer },
@@ -55,8 +55,8 @@ describe("Rechnungsübersicht", () => {
   it("zeigt Projekt-, Regie- und Akontorechnungen auch aus abgeschlossenen Aufträgen", () => {
     const list = rows([inv({ kind: "akonto" }), inv({ job_id: "s" }), inv({ job_id: "done" })]);
     expect(list.map((r) => r.type).sort()).toEqual(["akonto", "projekt", "regie"]);
-    expect(list.find((r) => r.invoice.job_id === "done")).toMatchObject({ jobTitle: "Küche", jobClosed: true, customer: "Muster AG" });
-    expect(list.find((r) => r.type === "regie")).toMatchObject({ customer: "Eva Keller", jobClosed: true });
+    expect(list.find((r) => r.invoice.job_id === "done")).toMatchObject({ jobTitle: "Küche", customer: "Muster AG", status: "offen" });
+    expect(list.find((r) => r.type === "regie")).toMatchObject({ customer: "Eva Keller", status: "offen" });
   });
 
   it("sucht nach Kunde, Auftrag und Nummer und filtert nach Status und Art", () => {

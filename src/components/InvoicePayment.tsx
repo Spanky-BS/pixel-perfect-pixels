@@ -5,7 +5,7 @@ import { AlertTriangle } from "lucide-react";
 import { INVOICE_STATUS_LABEL, type Clarification, type InvoiceStatus, type OverviewInvoice } from "@/lib/invoice-overview";
 import { PAYMENT_SAVE_FAILED, setInvoicePaid } from "@/lib/invoice-payment";
 
-type PayableInvoice = Pick<OverviewInvoice, "id" | "job_id" | "kind" | "number" | "status" | "released_at">;
+type PayableInvoice = Pick<OverviewInvoice, "id" | "job_id" | "kind" | "number" | "status" | "released_at" | "paid_at">;
 
 /** Payment toggle shared by the job view and the invoice overview. */
 export function useInvoicePayment(inv: PayableInvoice) {
@@ -14,16 +14,18 @@ export function useInvoicePayment(inv: PayableInvoice) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function save(target: PayableInvoice, paid: boolean, undoable: boolean) {
+  async function save(target: PayableInvoice, paid: boolean, undoable: boolean, at?: Date) {
     if (running.current) return;
     running.current = true;
     setSaving(true);
     setError(null);
     try {
-      const saved = await setInvoicePaid(qc, target, paid);
+      const previous = target.paid_at ? new Date(target.paid_at) : undefined;
+      const saved = await setInvoicePaid(qc, target, paid, at);
       const message = `${saved.number} ${paid ? "als bezahlt markiert" : "wieder offen"}`;
       toast.success(message, undoable ? {
-        action: { label: "Rückgängig", onClick: () => void save(saved, !paid, false) },
+        // Undoing a reopening restores the original payment date.
+        action: { label: "Rückgängig", onClick: () => void save(saved, !paid, false, paid ? undefined : previous) },
       } : undefined);
     } catch (e) {
       const message = e instanceof Error && e.message ? e.message : PAYMENT_SAVE_FAILED;

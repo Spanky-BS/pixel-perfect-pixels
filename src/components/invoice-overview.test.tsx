@@ -166,6 +166,16 @@ describe("Zahlungseingang", () => {
     await waitFor(() => expect(stored("1").status).toBe("offen"));
   });
 
+  it("stellt beim Rückgängigmachen einer Wiedereröffnung das ursprüngliche Zahlungsdatum her", async () => {
+    Object.assign(stored("2"), { status: "bezahlt", paid_at: "2026-12-05T10:00:00.000Z" });
+    mount();
+    await screen.findByTestId("open-total");
+    fireEvent.click(box("2"));
+    await waitFor(() => expect(box("2")).not.toBeChecked());
+    await act(async () => { h.toast.success.mock.calls.at(-1)![1].action.onClick(); });
+    await waitFor(() => expect(stored("2")).toMatchObject({ status: "bezahlt", paid_at: "2026-12-05T10:00:00.000Z" }));
+  });
+
   it("hält Auftrag und Übersicht in beide Richtungen gleich", async () => {
     mount(<><InvoiceOverview /><JobInvoices /></>);
     const job = () => within(screen.getByTestId("job"));

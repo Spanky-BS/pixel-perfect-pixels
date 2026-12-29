@@ -14,7 +14,7 @@ import { invoiceOverviewQuery, jobsQuery } from "@/lib/queries";
 
 const STATUSES = Object.keys(INVOICE_STATUS_LABEL) as InvoiceStatus[];
 const TYPES = Object.keys(INVOICE_TYPE_LABEL) as InvoiceType[];
-const COLUMNS = "xl:grid-cols-[2.5rem_minmax(0,1.6fr)_8.5rem_5.5rem_7rem_8.5rem_6.5rem_1rem]";
+const COLUMNS = "xl:grid xl:grid-cols-[minmax(0,1.6fr)_8.5rem_5.5rem_7rem_8.5rem_6.5rem_1rem] xl:items-center xl:gap-3";
 
 export function useInvoiceOverview() {
   const invoices = useQuery(invoiceOverviewQuery());
@@ -93,7 +93,7 @@ export function InvoiceOverview() {
           <div className="flex gap-2">
             <div className="relative min-w-0 flex-1">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Rechnungen suchen" placeholder="Kunde, Auftrag oder Nummer"
+              <Input value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Rechnungen suchen" placeholder="Rechnung suchen"
                 className="h-11 rounded-xl border-border bg-card pl-9 pr-9 text-base shadow-none" />
               {query && (
                 <button type="button" onClick={() => setQuery("")} aria-label="Suche leeren" className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground">
@@ -102,7 +102,7 @@ export function InvoiceOverview() {
               )}
             </div>
             <select value={type} onChange={(e) => setType(e.target.value as InvoiceType | "alle")} aria-label="Rechnungsart"
-              className="h-11 w-28 shrink-0 rounded-xl border border-border bg-card px-2 text-base sm:w-36">
+              className="h-11 w-[6.75rem] shrink-0 rounded-xl border border-border bg-card px-2 text-base sm:w-36">
               <option value="alle">Alle Arten</option>
               {TYPES.map((t) => <option key={t} value={t}>{INVOICE_TYPE_LABEL[t]}</option>)}
             </select>
@@ -117,8 +117,8 @@ export function InvoiceOverview() {
 
           {shown.length ? (
             <div className="list-group">
-              <div className={`hidden items-center gap-3 bg-muted/50 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground xl:grid ${COLUMNS}`}>
-                <span className="sr-only">Bezahlt</span><span className="col-start-2">Kunde / Auftrag</span><span>Nummer</span><span>Art</span><span>Fällig</span><span className="text-right">Betrag</span><span>Status</span><span />
+              <div className={`hidden bg-muted/50 py-2 pl-[3.25rem] pr-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground ${COLUMNS}`}>
+                <span>Kunde / Auftrag</span><span>Nummer</span><span>Art</span><span>Fällig</span><span className="text-right">Betrag</span><span>Status</span><span />
               </div>
               <ul className="divide-y divide-border">
                 {shown.map((r) => <OverviewItem key={r.invoice.id} row={r} />)}
@@ -157,57 +157,58 @@ function OverviewItem({ row }: { row: OverviewRow }) {
   const paid = row.status === "bezahlt";
   const cancelled = row.status === "storniert";
   const deducted = Number(inv.akonto_deducted) > 0;
-  const due = formatISODate(inv.due_date);
-  const job = `${row.jobTitle}${row.jobClosed ? " · Archiv" : ""}`;
+  const notes = [
+    paid && inv.paid_at ? `Bezahlt am ${formatDate(inv.paid_at)}` : null,
+    row.creditNumber ? `Stornobeleg ${row.creditNumber}` : null,
+  ].filter(Boolean).join(" · ");
 
   return (
-    <li data-invoice={inv.number} className="px-3 py-2.5">
-      <div className={`grid grid-cols-[2.25rem_minmax(0,1fr)] items-center gap-x-2 xl:gap-3 ${COLUMNS}`}>
-        <div className="flex justify-center xl:justify-start">
+    <li data-invoice={inv.number}>
+      <div className="flex items-stretch">
+        <div className="flex w-[3.25rem] shrink-0 items-center justify-center">
           {canMarkPaid(inv) ? (
-            <label className="-m-1 flex h-10 w-10 cursor-pointer items-center justify-center">
+            <label className="flex h-11 w-11 cursor-pointer items-center justify-center">
               <input type="checkbox" checked={paid} disabled={payment.saving} onChange={() => void payment.toggle()}
                 aria-label={`${inv.number} bezahlt`}
-                className="h-5 w-5 cursor-pointer rounded accent-[var(--success)] disabled:cursor-wait disabled:opacity-50" />
+                className="h-5 w-5 cursor-pointer accent-[var(--success)] disabled:cursor-wait disabled:opacity-50" />
             </label>
           ) : <span className="h-5 w-5" aria-hidden />}
         </div>
 
         <Link to="/baustellen/$id" params={{ id: inv.job_id }} search={{ ansicht: "rechnung" }}
           aria-label={`Auftrag ${row.jobTitle} öffnen, ${row.customer}, ${inv.number}`}
-          className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 rounded-lg hover:text-primary xl:contents">
+          className={`grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2.5 pr-3 transition-colors hover:bg-muted/40 active:bg-muted/60 ${COLUMNS}`}>
           <span className="min-w-0">
             <span className="block truncate text-[15px] font-semibold leading-tight">{row.customer}</span>
-            <span className="block truncate text-sm text-muted-foreground">{job}</span>
+            <span className="block truncate text-sm text-muted-foreground">{row.jobTitle}</span>
           </span>
-          <span className={`text-right text-[15px] font-semibold tabular xl:order-5 ${cancelled ? "text-muted-foreground line-through" : ""}`}>
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground tabular max-xl:order-3 xl:contents xl:text-sm">
+            <span className="xl:text-foreground">{inv.number}</span>
+            <span>{INVOICE_TYPE_LABEL[row.type]}</span>
+            <span className={row.status === "ueberfaellig" ? "font-medium text-destructive" : ""}>
+              <span className="xl:hidden">fällig </span>{formatISODate(inv.due_date)}
+            </span>
+          </span>
+          <span className={`text-right text-[15px] font-semibold tabular ${cancelled ? "text-muted-foreground line-through" : ""}`}>
             {formatCHF(row.amount)}
             {deducted && <span className="hidden text-[11px] font-normal text-muted-foreground xl:block">nach Akonto</span>}
           </span>
-          <span className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular xl:contents xl:text-sm">
-            <span className="xl:order-1 xl:text-foreground">{inv.number}</span>
-            <span className="xl:order-2">{INVOICE_TYPE_LABEL[row.type]}</span>
-            <span className={`xl:order-3 ${row.status === "ueberfaellig" ? "font-medium text-destructive" : ""}`}>
-              <span className="xl:hidden">fällig </span>{due}
-            </span>
-            <span className="ml-auto xl:order-6 xl:ml-0"><InvoiceStatusBadge status={row.status} /></span>
-          </span>
-          <ChevronRight className="hidden h-4 w-4 text-muted-foreground/50 xl:order-7 xl:block" aria-hidden />
+          <span className="text-right max-xl:order-4 xl:text-left"><InvoiceStatusBadge status={row.status} /></span>
+          <ChevronRight className="hidden h-4 w-4 text-muted-foreground/50 xl:block" aria-hidden />
         </Link>
       </div>
-      <div className="pl-11 xl:pl-[3.25rem]">
-        {(paid && inv.paid_at) || row.creditNumber || deducted ? (
-          <p className={`text-xs text-muted-foreground tabular ${!paid && !row.creditNumber ? "xl:hidden" : ""}`}>
-            {[
-              paid && inv.paid_at ? `Bezahlt am ${formatDate(inv.paid_at)}` : null,
-              row.creditNumber ? `Stornobeleg ${row.creditNumber}` : null,
-            ].filter(Boolean).join(" · ")}
-            {deducted && <span className="xl:hidden">{(paid && inv.paid_at) || row.creditNumber ? " · " : ""}nach Akontoabzug {formatCHF(Number(inv.akonto_deducted))}</span>}
-          </p>
-        ) : null}
-        {row.clarification && <ClarificationNote clarification={row.clarification} />}
-        <PaymentError error={payment.error} />
-      </div>
+      {(notes || deducted || row.clarification || payment.error) && (
+        <div className={`-mt-1.5 pb-2.5 pl-[3.25rem] pr-3 ${!notes && !row.clarification && !payment.error ? "xl:hidden" : ""}`}>
+          {(notes || deducted) && (
+            <p className="text-xs text-muted-foreground tabular">
+              {notes}
+              {deducted && <span className="xl:hidden">{notes ? " · " : ""}nach Akontoabzug {formatCHF(Number(inv.akonto_deducted))}</span>}
+            </p>
+          )}
+          {row.clarification && <ClarificationNote clarification={row.clarification} />}
+          <PaymentError error={payment.error} />
+        </div>
+      )}
     </li>
   );
 }
