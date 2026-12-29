@@ -180,6 +180,28 @@ export type Database = {
           },
         ]
       }
+      customer_invoice_counters: {
+        Row: {
+          last_seq: number
+          prefix: string
+          user_id: string
+          year: number
+        }
+        ComputedFields: never
+        Insert: {
+          last_seq?: number
+          prefix: string
+          user_id?: string
+          year: number
+        }
+        Update: {
+          last_seq?: number
+          prefix?: string
+          user_id?: string
+          year?: number
+        }
+        Relationships: []
+      }
       customer_invoices: {
         Row: {
           akonto_deducted: number
@@ -1720,6 +1742,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      allocate_customer_invoice_number: {
+        Args: { p_prefix: string; p_user_id: string; p_year: number }
+        Returns: string
+      }
       apply_supplier_invoice_match: {
         Args: { p_item_id: string; p_payload: Json }
         Returns: boolean
@@ -1814,6 +1840,10 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      create_customer_invoice: {
+        Args: { p_job_id: string; p_operation_id: string; p_payload: Json }
+        Returns: boolean
       }
       invoice_akonto_locked: {
         Args: {

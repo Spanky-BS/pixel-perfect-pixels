@@ -218,6 +218,13 @@
       "when": 1798495864000,
       "tag": "0030_secure_invoice_creation",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798539779107,
+      "tag": "0031_apply_secure_invoice_creation",
+      "breakpoints": true
     }
   ]
 }
