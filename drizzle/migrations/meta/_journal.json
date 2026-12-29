@@ -232,6 +232,13 @@
       "when": 1798548734246,
       "tag": "0032_deduct_released_akontos",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798549210437,
+      "tag": "0033_apply_deduct_released_akontos",
+      "breakpoints": true
     }
   ]
 }
