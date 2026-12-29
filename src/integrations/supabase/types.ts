@@ -1815,10 +1815,6 @@ export type Database = {
           isSetofReturn: false
         }
       }
-      create_customer_invoice: {
-        Args: { p_job_id: string; p_operation_id: string; p_payload: Json }
-        Returns: boolean
-      }
       invoice_akonto_locked: {
         Args: {
           inv: Omit<
