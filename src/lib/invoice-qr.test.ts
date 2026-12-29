@@ -43,8 +43,21 @@ describe("Auftrag 18: Absender", () => {
     const partial = { company_name: "X", technician_street: "Privatweg 1", technician_phone: "079" };
     const empty = companyProfile(partial);
     expect(empty.document).toMatchObject({ street: "", zip_city: "", phone: "", email: "", website: "", technician_phone: "079" });
-    expect(signatureOf(empty.document).phone).toBe("079");
+    expect(signatureOf(empty.document).phone).toBe("");
     expect(companyProfile({ ...settings, account_holder: "" }).accountHolder).toBe("Sanitär Muster");
+  });
+
+  it("verwendet in der E-Mail-Signatur die Firmentelefonnummer und im Rapport die Monteurtelefonnummer", () => {
+    const s = { ...settings, company_phone: "061 000 00 00", technician_phone: "079 999 99 99" };
+    const offer = buildOfferSnapshot({ job, labour: [], materials: [], settings: s, billingText: "" });
+    const inv = snap({}, s);
+    const report = buildServiceReport({ job: { ...job, job_type: "service" } as unknown as Job, customer, settings: s, labour: [], material: [], extras: [] });
+    for (const company of [offer.company, inv.company, report.company]) {
+      expect(company.phone).toBe("061 000 00 00");
+      expect(signatureOf(company).phone).toBe(company.phone);
+      expect(signature(signatureOf(company))).not.toContain("079 999 99 99");
+    }
+    expect(report.technicianPhone).toBe("079 999 99 99");
   });
 
   it("lässt gespeicherte Stände und Altbelege unverändert", () => {

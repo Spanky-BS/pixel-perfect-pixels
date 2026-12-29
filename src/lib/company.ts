@@ -70,7 +70,7 @@ export function signatureOf(c: Partial<DocumentCompany>) {
   return {
     technician: c.technician ?? "",
     company: c.name ?? "",
-    phone: c.technician_phone || c.phone || "",
+    phone: c.phone || "",
     email: c.email || "",
     website: c.website || "",
   };

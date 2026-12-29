@@ -420,7 +420,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
       const nr = file.name.replace(/^Regierapport-/, "").replace(/\.pdf$/, "");
       toast.dismiss(t);
       const company = model.company;
-      const sender = model.technician === company.technician ? company : { ...company, technician: model.technician, technician_phone: "" };
+      const sender = { ...company, technician: model.technician };
       await sendPdfByMail(file, {
         to: job.customers?.email,
         subject: `Regierapport ${nr} – ${model.title}`,
