@@ -34,7 +34,7 @@ import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/
 import { useInvoiceCreate } from "@/components/job/useInvoiceCreate";
 import { BILLING_LOAD_FAILED, INVOICE_ALREADY_EXISTS, loaded, loadedJob, readBillingData, readInvoiceJob, type NewInvoice } from "@/lib/invoice-create";
 import { addDays, ibanStatus, invoiceTotals, sumLines, todayISO } from "@/lib/customer-invoice";
-import { invoiceEditable } from "@/lib/invoice-snapshot";
+import { invoiceEditable, settingsPaymentIssue } from "@/lib/invoice-snapshot";
 import { cancelJob } from "@/lib/lifecycle";
 import { invalidateJobDocuments, settingsQuery } from "@/lib/queries";
 import { StepBar } from "@/components/job/StatusStepper";
@@ -366,6 +366,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   const editable = !!inv && invoiceEditable(inv);
   const outdated = editable && (Math.abs(Number(inv.amount_due) - totals.amountDue) >= 0.01 || serviceInvoiceLabelsChanged(inv.lines, lines));
   const iban = ibanStatus(s?.iban);
+  const paymentIssue = iban === "ok" ? settingsPaymentIssue(s) : null;
   const refresh = () => {
     void invalidateJobDocuments(qc, job.id);
   };
@@ -427,9 +428,14 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
       {b.unresolvedRates > 0 && <p className="text-xs text-muted-foreground">{b.unresolvedRates} Arbeitsposition ohne gültigen Stundenansatz – vor der Rechnung klären.</p>}
       {b.invalidQuantities > 0 && <p className="text-xs text-muted-foreground">{b.invalidQuantities} Position mit negativen Stunden, Mengen oder Beträgen – vor der Rechnung korrigieren.</p>}
       </div>
-      {iban !== "ok" && (
+      {s && iban !== "ok" && (
         <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
-          Ohne gültige IBAN wird kein QR-Einzahlungsschein angehängt. <Link to="/einstellungen" className="font-medium text-primary">IBAN erfassen</Link>
+          Ohne gültige IBAN kann die Rechnung nicht freigegeben werden. <Link to="/einstellungen" className="font-medium text-primary">IBAN erfassen</Link>
+        </p>
+      )}
+      {paymentIssue && (
+        <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
+          {paymentIssue} <Link to="/einstellungen" className="font-medium text-primary">Prüfen</Link>
         </p>
       )}
       {list.length > 0 && (

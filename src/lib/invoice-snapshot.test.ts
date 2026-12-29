@@ -29,7 +29,7 @@ describe("invoice snapshot", () => {
     const snapshot = buildInvoiceSnapshot({
       invoice,
       job: { id: "job", title: "Bad", job_type: "project", created_at: "2026-12-01T10:00:00Z", street: "Weg 1", zip: "4051", city: "Basel", customers: { company_name: "Muster AG", first_name: "Anna", last_name: "Muster", street: "Weg 1", zip: "4051", city: "Basel", email: "a@example.com" } },
-      settings: { company_name: "Firma A", iban: "CH9300762011623852957", default_technician: "T" },
+      settings: { company_name: "Firma A", company_street: "Firmenweg 3", company_zip: "4051", company_city: "Basel", iban: "CH9300762011623852957", default_technician: "T" },
       offer: { id: "q1", version: 1, number: "OF-2026-JOB" },
     });
     expect(snapshot).toMatchObject({
@@ -44,7 +44,7 @@ describe("invoice snapshot", () => {
     const original = buildInvoiceSnapshot({
       invoice: { ...invoice, akonto_deducted: 50, amount_due: 166.2, total: 216.2 },
       job: { id: "job", title: "Bad", job_type: "project", customers: { company_name: "Muster AG", street: "Weg 1", zip: "4051", city: "Basel" } },
-      settings: { company_name: "Firma A", iban: "CH9300762011623852957" },
+      settings: { company_name: "Firma A", company_street: "Firmenweg 3", company_zip: "4051", company_city: "Basel", iban: "CH9300762011623852957" },
     });
     const credit = buildStornoSnapshot(original, "GS-2026-001", "Betrag falsch", "2026-12-28");
     expect(credit).toMatchObject({

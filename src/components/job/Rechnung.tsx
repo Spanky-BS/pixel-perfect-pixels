@@ -15,8 +15,10 @@ import { useMaterials } from "@/components/job/MaterialList";
 import { useTimeEntries } from "@/components/job/Ausfuehrung";
 import { offerNumber } from "@/components/job/Offerte";
 import { customerInvoicesQuery, invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
-import { COMPANY } from "@/lib/company";
-import { address, customerName, defaultTechnician, formatCHF, formatDate, type Customer, type Job } from "@/lib/app";
+import { companyProfile, signatureOf } from "@/lib/company";
+import { DocumentHeader } from "@/components/job/DocumentHeader";
+import { invoiceMailText } from "@/lib/invoice-mail";
+import { address, customerName, formatCHF, formatDate, type Customer, type Job } from "@/lib/app";
 import { isActiveJob } from "@/lib/lifecycle";
 import { OFFER_NOT_CONFIRMED, computeQuote, hasOfferConfirmation } from "@/lib/project-quote";
 import { groupByRubric } from "@/lib/rubrics";
@@ -27,15 +29,15 @@ import { PdfPreview } from "@/components/job/PdfPreview";
 import { greeting, sendPdfByMail, signature } from "@/lib/mail";
 import {
   addDays, formatISODate, ibanStatus, invoiceLinesFromActuals, invoiceTotals,
-  qrBillData, round2, sumLines, todayISO, type InvoiceLine,
+  qrDataFromSnapshot, round2, sumLines, todayISO, type InvoiceLine,
 } from "@/lib/customer-invoice";
 import { documentRateBlockReason, settingsHourlyRate } from "@/lib/money";
-import { customerAddressText, invoiceRecipientAddress } from "@/lib/job-party";
+import { customerAddressText } from "@/lib/job-party";
 import {
   INVOICE_AKONTO_CHANGED, INVOICE_INCOMPLETE, INVOICE_MASTER_INCOMPLETE, INVOICE_ORIGINAL_MISSING, INVOICE_RELEASE_CONFLICT,
   INVOICE_AKONTO_DRAFTS, STORNO_AKONTO_BLOCKED, akontoBasisChanged, akontoDeduction, hasAkontoDrafts, buildInvoiceSnapshot, buildStornoSnapshot,
   historicalOriginalMissing, invoiceEditable, invoiceHasOriginal, invoiceKindLabel, invoiceReleased, invoiceStandChanged, invoiceView,
-  parseInvoiceSnapshot, type InvoiceRecord, type InvoiceSnapshot,
+  invoicePayable, invoicePaymentBlockReason, settingsPaymentIssue, parseInvoiceSnapshot, type InvoiceRecord, type InvoiceSettings, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
 import { cancelCustomerInvoice, completeInvoicePdf, downloadInvoicePdf, releaseCustomerInvoice } from "@/lib/invoice-release";
 import { useInvoiceCreate } from "@/components/job/useInvoiceCreate";
@@ -113,6 +115,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const markup = Number(s?.default_material_markup ?? 0);
   const payDays = Number(s?.invoice_payment_days ?? 30);
   const iban = ibanStatus(s?.iban);
+  const paymentIssue = iban === "ok" ? settingsPaymentIssue(s) : null;
   const list = invoices.data ?? [];
   const akontos = list.filter((i) => i.kind === "akonto" && i.status !== "storniert");
   const schluss = list.find((i) => i.kind === "schluss" && i.status !== "storniert");
@@ -277,12 +280,13 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         </div>
       )}
 
-      {(iban !== "ok" || actual.unpriced > 0 || actual.unresolvedRates > 0 || actual.invalidQuantities > 0) && (
+      {(iban !== "ok" || paymentIssue || actual.unpriced > 0 || actual.unresolvedRates > 0 || actual.invalidQuantities > 0) && (
         <div className="flex gap-2.5 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <div className="space-y-0.5">
             {iban === "missing" && <p>Für den QR-Einzahlungsschein fehlt die IBAN. <Link to="/einstellungen" className="font-medium text-primary">In Einstellungen erfassen</Link></p>}
             {iban === "invalid" && <p>Die IBAN in den Einstellungen ist ungültig. <Link to="/einstellungen" className="font-medium text-primary">Prüfen</Link></p>}
+            {paymentIssue && <p>{paymentIssue} <Link to="/einstellungen" className="font-medium text-primary">Prüfen</Link></p>}
             {actual.unpriced > 0 && <p>{actual.unpriced} Material ohne Preis – wird nicht verrechnet.</p>}
             {actual.unresolvedRates > 0 && <p>{actual.unresolvedRates} Arbeitsposition ohne gültigen Stundenansatz – vor der Rechnung klären.</p>}
             {actual.invalidQuantities > 0 && <p>{actual.invalidQuantities} Position mit negativen Stunden, Mengen oder Beträgen – vor der Rechnung korrigieren.</p>}
@@ -401,6 +405,7 @@ function ConditionsSheet({ open, onClose, job, invoice, defaultDays, busy, onSav
     }
   }
   const d = Math.max(0, Number(days) || 0);
+  const billing = other && addr.trim() ? addr.trim() : customerAddressText(job.customers) || invoice?.billing_address?.trim() || null;
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
       <SheetContent side="bottom" className="max-h-[92vh] overflow-y-auto rounded-t-2xl">
@@ -434,10 +439,10 @@ function ConditionsSheet({ open, onClose, job, invoice, defaultDays, busy, onSav
           <Field label="Bemerkung / Konditionen (optional)">
             <Textarea className="min-h-20 text-base" value={terms} onChange={(e) => setTerms(e.target.value)} placeholder="z.B. Zahlbar netto ohne Abzug. Bei Zahlung innert 10 Tagen 2% Skonto." />
           </Field>
-          {date && <InvoiceRow inv={{ ...(invoice ?? draft), invoice_date: date, due_date: addDays(date, d), billing_address: other && addr.trim() ? addr.trim() : invoiceRecipientAddress(invoice?.billing_address, job.customers) || null, terms_text: terms.trim() || null }} job={job} onChange={() => {}} draft />}
+          {date && <InvoiceRow inv={{ ...(invoice ?? draft), invoice_date: date, due_date: addDays(date, d), billing_address: billing, terms_text: terms.trim() || null }} job={job} onChange={() => {}} draft />}
           <button
             disabled={busy || !date}
-            onClick={() => onSave({ invoice_date: date, due_date: addDays(date, d), billing_address: other && addr.trim() ? addr.trim() : (invoice?.billing_address?.trim() || customerAddressText(job.customers) || null), terms_text: terms.trim() || null })}
+            onClick={() => onSave({ invoice_date: date, due_date: addDays(date, d), billing_address: billing, terms_text: terms.trim() || null })}
             className="flex h-12 w-full items-center justify-center rounded-xl bg-primary text-[15px] font-semibold text-primary-foreground disabled:opacity-50"
           >
             {invoice ? "Speichern" : "Schlussrechnung erstellen"}
@@ -530,7 +535,7 @@ function AkontoSheet({ confirmed, open, onClose, job, count }: { confirmed: Offe
   );
 }
 
-function liveSnapshot(inv: Invoice, job: JobWithCustomer, settings: { company_name?: string | null; iban?: string | null; technician_phone?: string | null; default_technician?: string | null } | null | undefined, offer: { id: string; version: number } | null) {
+function liveSnapshot(inv: Invoice, job: JobWithCustomer, settings: InvoiceSettings, offer: { id: string; version: number } | null) {
   return buildInvoiceSnapshot({
     invoice: inv as InvoiceRecord,
     job,
@@ -568,16 +573,15 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
   const filename = `Rechnung_${inv.number}`;
   const previewDraft = draft || !released;
   const label = invoiceKindLabel(inv.kind);
+  const paymentBlock = !released && s ? invoicePaymentBlockReason(view, s) : null;
 
   async function renderPdf(doc: InvoiceSnapshot, asDraft: boolean) {
     flushSync(() => { setPrinted(doc); setPrintDraft(asDraft); setRender(true); });
     if (!ref.current) throw new Error("PDF nicht bereit");
     const heading = `${asDraft ? "Entwurf · " : ""}${invoiceKindLabel(doc.kind)} ${doc.number}`;
-    return elementToPdf(ref.current, filename, doc.qr ? async (pdf) => {
-      const svg = new SwissQRBill(qrBillData({
-        iban: doc.qr!.iban, companyName: doc.qr!.creditor_name, amount: doc.qr!.amount, number: doc.number,
-        debtor: doc.qr!.debtor,
-      }), { language: "DE" }).toString();
+    const qr = doc.qr && invoicePayable(doc) ? doc.qr : null;
+    return elementToPdf(ref.current, filename, qr ? async (pdf) => {
+      const svg = new SwissQRBill(qrDataFromSnapshot(qr, doc.company), { language: "DE" }).toString();
       await appendQrBillPage(pdf, svg, `Zahlteil · ${heading}`);
     } : undefined);
   }
@@ -625,6 +629,8 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
     }
     const freshOffer = confirmedOffer(freshQuotations.data);
     const snapshot = liveSnapshot(current, freshJob.data as JobWithCustomer, freshSettings.data, freshOffer);
+    const blocked = invoiceReleased(current) ? null : invoicePaymentBlockReason(snapshot, freshSettings.data);
+    if (blocked) throw new Error(`${blocked} Bitte die Einstellungen prüfen.`);
     const file = await renderPdf(snapshot, false);
     try {
       const saved = await releaseCustomerInvoice(current as InvoiceRecord, snapshot, file);
@@ -647,12 +653,11 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
       toast.dismiss(t);
       if (mode === "download") { downloadFile(ready.file); toast.success("PDF gespeichert"); return; }
       const mailView = parseInvoiceSnapshot(ready.invoice.snapshot) ?? view;
+      const company = mailView.company.technician ? mailView.company : { ...mailView.company, technician: companyProfile(s).document.technician };
       const ok = await sendPdfByMail(ready.file, {
-        to: mailView.recipient.email ?? job.customers?.email,
+        to: mailView.recipient?.email ?? job.customers?.email,
         subject: `${invoiceKindLabel(ready.invoice.kind)} ${ready.invoice.number} – ${mailView.title}`,
-        body: ready.invoice.kind === "storno"
-          ? `${greeting(job.customers)}\n\nIm Anhang erhalten Sie unseren Stornobeleg ${ready.invoice.number} zu ${mailView.cancels_number ?? "der ursprünglichen Rechnung"}. Die ursprüngliche Forderung ist damit aufgehoben.\n\n${signature({ technician: mailView.company.technician || defaultTechnician(s), company: mailView.company.name, phone: mailView.company.technician_phone || COMPANY.phone })}`
-          : `${greeting(job.customers)}\n\nIm Anhang erhalten Sie unsere ${invoiceKindLabel(ready.invoice.kind)} ${ready.invoice.number} über ${formatCHF(Number(ready.invoice.amount_due))}, zahlbar bis ${formatISODate(ready.invoice.due_date)}.\nDer QR-Einzahlungsschein befindet sich auf der letzten Seite.\n\nVielen Dank für Ihren Auftrag.\n\n${signature({ technician: mailView.company.technician || defaultTechnician(s), company: mailView.company.name, phone: mailView.company.technician_phone || COMPANY.phone })}`,
+        body: `${greeting(job.customers)}\n\n${invoiceMailText(mailView, ready.invoice.status)}\n\n${signature(signatureOf(company))}`,
       });
       if (ok) { await supabase.from("customer_invoices").update({ sent_at: new Date().toISOString() }).eq("id", inv.id); onChange(); }
     } catch (e) {
@@ -729,6 +734,7 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
   const payDaysInv = daysBetween(shown.invoice_date, shown.due_date);
   const pageDraft = printed ? printDraft : previewDraft;
   const pageLabel = invoiceKindLabel(shown.kind);
+  const nothingDue = shown.payment_layout === 2 && shown.kind !== "storno" && !invoicePayable(shown);
 
   return (
     <div className={draft ? "" : "px-4 py-3"}>
@@ -749,6 +755,7 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
           </div>
           <PaymentError error={payment.error} />
           {clarification && <ClarificationNote clarification={clarification} />}
+          {paymentBlock && <p className="mt-1 text-xs text-destructive">{paymentBlock} Freigabe erst nach Korrektur in den <Link to="/einstellungen" className="font-medium text-primary">Einstellungen</Link>.</p>}
           {missingOriginal && inv.kind !== "storno" && <p className="mt-1 text-xs text-muted-foreground">{INVOICE_ORIGINAL_MISSING}</p>}
           {incomplete && <p className="mt-1 text-xs text-muted-foreground">{INVOICE_INCOMPLETE}</p>}
           {inv.kind === "storno" && <p className="mt-1 text-xs text-muted-foreground">Korrekturbeleg{view.cancels_number ? ` zu ${view.cancels_number}` : ""}{inv.cancel_reason ? ` · ${inv.cancel_reason}` : ""}</p>}
@@ -782,16 +789,7 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
         <div aria-hidden style={{ position: "fixed", left: "-10000px", top: 0, width: "190mm" }}>
           <style>{SERVICE_REPORT_CSS}</style>
           <div ref={ref} className="sr-page" style={{ background: "#fff", padding: "0" }}>
-            <header className="sr-header">
-              <img className="sr-logo" src={shown.company.logo_url} alt={shown.company.name} />
-              <div className="sr-co">
-                <strong>{shown.company.name}</strong>
-                {shown.company.street}, {shown.company.zip_city}<br />
-                {shown.company.phone}<br />
-                {shown.company.email}<br />
-                {shown.company.website}
-              </div>
-            </header>
+            <DocumentHeader company={shown.company} />
             <h1 className="sr-title">{pageDraft ? `Entwurf · ${pageLabel}` : pageLabel}</h1>
             <p className="sr-sub">{shown.title}</p>
             <div className="sr-grid">
@@ -804,7 +802,7 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
                 <dl>
                   <dt>Rechnungsnr.:</dt><dd>{shown.number}</dd>
                   <dt>Datum:</dt><dd>{formatISODate(shown.invoice_date)}</dd>
-                  {shown.kind !== "storno" && <><dt>Zahlbar bis:</dt><dd>{formatISODate(shown.due_date)}</dd></>}
+                  {shown.kind !== "storno" && !nothingDue && <><dt>Zahlbar bis:</dt><dd>{formatISODate(shown.due_date)}</dd></>}
                   <dt>Objekt:</dt><dd>{shown.site || "–"}</dd>
                   {shown.job_type !== "service" && shown.offer_number && <><dt>Offerte:</dt><dd>{shown.offer_version ? `${shown.offer_number} · Version ${shown.offer_version}` : shown.offer_number}</dd></>}
                   {shown.job_type === "service" && shown.report_number && <><dt>Rapport:</dt><dd>{shown.report_number}</dd></>}
@@ -841,6 +839,8 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
               {shown.cancel_reason && <>Stornogrund: {shown.cancel_reason}<br /></>}
               {shown.kind === "storno"
                 ? <>Die ursprüngliche Forderung{shown.cancels_number ? ` aus ${shown.cancels_number}` : ""} ist aufgehoben. Es ist kein Betrag zu zahlen.</>
+                : nothingDue
+                ? <>Es ist kein Betrag zu zahlen. Vielen Dank für Ihren Auftrag.</>
                 : <>Zahlbar innert {payDaysInv} Tagen bis {formatISODate(shown.due_date)}.{shown.qr ? " Der QR-Einzahlungsschein befindet sich auf der letzten Seite." : ""} Vielen Dank für Ihren Auftrag.</>}
             </p>
             <footer className="sr-foot"><span>{shown.company.name}</span><span>{shown.number}</span></footer>

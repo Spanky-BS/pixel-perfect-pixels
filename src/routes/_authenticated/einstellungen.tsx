@@ -11,6 +11,7 @@ import { PageHeader } from "@/components/Brand";
 import { IconBtn } from "@/components/job/MaterialList";
 import { categoriesQuery, productsQuery, settingsQuery } from "@/lib/queries";
 import { ibanStatus, normalizeIBAN } from "@/lib/customer-invoice";
+import { settingsPaymentIssue } from "@/lib/invoice-snapshot";
 import { hourlyRateError, settingsRatesToSave } from "@/lib/money";
 import { DEFAULT_EXCLUSIONS, asStringList } from "@/lib/rubrics";
 import { formatCHF, requireUserId, signedUrls, uploadProfileMedia, BUCKET } from "@/lib/app";
@@ -55,6 +56,13 @@ function SettingsPage() {
     technician_zip: "",
     technician_city: "",
     iban: "",
+    company_street: "",
+    company_zip: "",
+    company_city: "",
+    company_phone: "",
+    company_email: "",
+    company_website: "",
+    account_holder: "",
     invoice_payment_days: 30,
     akonto_payment_days: 14,
     offer_valid_days: 30,
@@ -81,6 +89,13 @@ function SettingsPage() {
       technician_zip: settings.data.technician_zip ?? "",
       technician_city: settings.data.technician_city ?? "",
       iban: settings.data.iban ?? "",
+      company_street: settings.data.company_street ?? "",
+      company_zip: settings.data.company_zip ?? "",
+      company_city: settings.data.company_city ?? "",
+      company_phone: settings.data.company_phone ?? "",
+      company_email: settings.data.company_email ?? "",
+      company_website: settings.data.company_website ?? "",
+      account_holder: settings.data.account_holder ?? "",
       invoice_payment_days: Number(settings.data.invoice_payment_days ?? 30),
       akonto_payment_days: Number(settings.data.akonto_payment_days ?? 14),
       offer_valid_days: Number(settings.data.offer_valid_days ?? 30),
@@ -88,10 +103,19 @@ function SettingsPage() {
   }, [settings.data]);
 
   async function saveCompany() {
+    if (!settings.data) return toast.error("Einstellungen werden noch geladen. Bitte danach speichern.");
+    if (!s.company_name.trim()) return toast.error("Bitte den Firmennamen angeben.");
     const user_id = await requireUserId();
     const { error } = await supabase.from("settings").upsert({
       user_id,
-      company_name: s.company_name,
+      company_name: s.company_name.trim(),
+      company_street: blank(s.company_street),
+      company_zip: blank(s.company_zip),
+      company_city: blank(s.company_city),
+      company_phone: blank(s.company_phone),
+      company_email: blank(s.company_email),
+      company_website: blank(s.company_website),
+      account_holder: blank(s.account_holder),
       vat_rate: s.vat_rate,
       default_material_markup: s.default_material_markup,
       estimate_tolerance: s.estimate_tolerance,
@@ -121,6 +145,14 @@ function SettingsPage() {
       <section className="space-y-4 rounded-2xl border border-border/70 bg-card p-4">
         <h2 className="section-title">Firma</h2>
         <Field label="Firma"><Input className="h-12 text-base" value={s.company_name} onChange={(e) => setS({ ...s, company_name: e.target.value })} /></Field>
+        <Field label="Strasse und Nr."><Input className="h-12 text-base" value={s.company_street} onChange={(e) => setS({ ...s, company_street: e.target.value })} /></Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="PLZ"><Input className="h-12 text-base" inputMode="numeric" value={s.company_zip} onChange={(e) => setS({ ...s, company_zip: e.target.value })} /></Field>
+          <Field label="Ort"><Input className="h-12 text-base" value={s.company_city} onChange={(e) => setS({ ...s, company_city: e.target.value })} /></Field>
+        </div>
+        <Field label="Telefon"><Input className="h-12 text-base" type="tel" value={s.company_phone} onChange={(e) => setS({ ...s, company_phone: e.target.value })} /></Field>
+        <Field label="E-Mail"><Input className="h-12 text-base" type="email" value={s.company_email} onChange={(e) => setS({ ...s, company_email: e.target.value })} /></Field>
+        <Field label="Website"><Input className="h-12 text-base" inputMode="url" autoCapitalize="none" value={s.company_website} onChange={(e) => setS({ ...s, company_website: e.target.value })} /></Field>
         <Field label="Währung"><Input className="h-12 text-base" value="CHF" disabled /></Field>
         <Button className="h-12 w-full font-medium" onClick={saveCompany}>Firma speichern</Button>
       </section>
@@ -143,6 +175,11 @@ function SettingsPage() {
           <Input className="h-12 text-base tabular" value={s.iban} onChange={(e) => setS({ ...s, iban: e.target.value })} placeholder="CH00 0000 0000 0000 0000 0" autoCapitalize="characters" />
         </Field>
         {s.iban.trim() && ibanStatus(s.iban) === "invalid" && <p className="-mt-2 text-sm text-destructive">IBAN ungültig – bitte prüfen.</p>}
+        <Field label="Kontoinhaber (Zahlbar an)">
+          <Input className="h-12 text-base" value={s.account_holder} onChange={(e) => setS({ ...s, account_holder: e.target.value })} placeholder={s.company_name} />
+        </Field>
+        <p className="-mt-2 text-xs text-muted-foreground">Name wie beim Bankkonto hinterlegt. Leer gilt der Firmenname.</p>
+        {settings.data && ibanStatus(s.iban) === "ok" && settingsPaymentIssue(s) && <p className="text-sm text-destructive">{settingsPaymentIssue(s)}</p>}
         <div className="grid grid-cols-3 gap-3">
           <Field label="Rechnung Tage"><Input className="h-12 text-base" type="number" inputMode="numeric" value={s.invoice_payment_days} onChange={(e) => setS({ ...s, invoice_payment_days: Number(e.target.value) })} /></Field>
           <Field label="Akonto Tage"><Input className="h-12 text-base" type="number" inputMode="numeric" value={s.akonto_payment_days} onChange={(e) => setS({ ...s, akonto_payment_days: Number(e.target.value) })} /></Field>

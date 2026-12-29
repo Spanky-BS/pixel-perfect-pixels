@@ -14,7 +14,7 @@ vi.mock("@/components/job/MaterialList", () => ({ useMaterials: () => ({ data: [
 vi.mock("@/components/job/Ausfuehrung", () => ({ useTimeEntries: () => ({ data: [] }) }));
 vi.mock("@/components/job/Offerte", () => ({ offerNumber: () => "OF-TEST" }));
 vi.mock("@/components/job/ServiceSections", () => ({ useServiceTotals: () => ({ lab: { data: [{ description: "Ventil ersetzt", hours: 2, hourly_rate: 130 }], isLoading: false }, mat: { data: [], isLoading: false }, ext: { data: [], isLoading: false } }) }));
-vi.mock("@/lib/pdf", () => ({ elementToPdf: mocks.pdf, appendQrBillPage: vi.fn(), downloadFile: mocks.download, shareOrDownload: vi.fn() }));
+vi.mock("@/lib/pdf", () => ({ elementToPdf: mocks.pdf, appendQrBillPage: vi.fn(), downloadFile: mocks.download }));
 vi.mock("@/components/job/PdfPreview", () => ({ PdfPreview: ({ makeFile, draft, open, onDownload }: { makeFile: () => Promise<File>; draft?: boolean; open?: boolean; onDownload?: (file: File) => Promise<void> }) => open === false ? null : <>
   <button onClick={() => void makeFile()}>{draft ? "Entwurf prüfen" : "PDF prüfen"}</button>
   {onDownload && <button onClick={() => void onDownload(new File([], "test.pdf"))}>Rapport speichern</button>}

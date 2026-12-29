@@ -80,6 +80,27 @@ export function invoiceRecipientAddress(stored: string | null | undefined, custo
   return customerAddressText(customer);
 }
 
+const addressLines = (value: string) => value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+/**
+ * Structured recipient of an invoice. Follows the stored billing address; a deviating
+ * address is used only when it can be read unambiguously. Never falls back to the site.
+ */
+export function invoiceRecipientParts(stored: string | null | undefined, customer: RecipientCustomer) {
+  const lines = addressLines(invoiceRecipientAddress(stored, customer));
+  if (!lines.length) return null;
+  if (customer && lines.join("\n") === addressLines(customerAddressText(customer)).join("\n")) {
+    return { name: customerName(customer as Customer), street: blank(customer.street), zip: blank(customer.zip), city: blank(customer.city) };
+  }
+  if (lines.length < 2) return null;
+  const last = lines.at(-1)!.match(/^(?:(?:CH|FL|LI)-)?(\d{4})\s+(.+)$/i);
+  if (!last) return null;
+  const name = lines[0]!;
+  const before = lines.length > 2 ? lines.at(-2)! : "";
+  const street = /^(z\.?\s?h|zhd|zu handen|c\/o|herr|frau)\b/i.test(before) ? "" : before;
+  return { name, street, zip: last[1]!, city: last[2]!.trim() };
+}
+
 export function customerMasterBlockReason(jobs: {
   jobType: string;
   status: string;

@@ -1,5 +1,5 @@
 import { address, customerName, defaultTechnician, formatDate, type Customer, type Job } from "@/lib/app";
-import { COMPANY } from "@/lib/company";
+import { companyAddress, companyProfile, type CompanySettings, type DocumentCompany } from "@/lib/company";
 import { billedVehicleExtras, isTravelLabour, isVehicleExtra, serviceBill, serviceExtraLabel, type ServiceBill } from "@/lib/service-billing";
 import { classifyHourlyRate, isBillablePrice, isBillableQuantity, lineAmount } from "@/lib/money";
 
@@ -14,6 +14,7 @@ export type ServiceReportModel = {
   companyPhone: string;
   companyEmail: string;
   companyWebsite: string;
+  company: DocumentCompany;
   rapportNr: string;
   title: string;
   createdAt: string;
@@ -68,13 +69,10 @@ function contactPerson(c?: Pick<Customer, "first_name" | "last_name" | "company_
 export function buildServiceReport(input: {
   job: Job;
   customer?: (Pick<Customer, "company_name" | "first_name" | "last_name" | "phone" | "email" | "street" | "zip" | "city">) | null;
-  settings?: {
-    company_name?: string | null;
+  settings?: (CompanySettings & {
     vat_rate?: number | null;
-    default_technician?: string | null;
     technician_role?: string | null;
-    technician_phone?: string | null;
-  } | null;
+  }) | null;
   labour: Record<string, unknown>[];
   material: Record<string, unknown>[];
   extras: Record<string, unknown>[];
@@ -131,13 +129,15 @@ export function buildServiceReport(input: {
   const person = contactPerson(customer);
   const signer = person !== "–" ? person : customerName(customer);
 
+  const company = companyProfile(settings).document;
   return {
-    logoUrl: COMPANY.logoUrl,
-    companyName: settings?.company_name?.trim() || COMPANY.name,
-    companyAddress: `${COMPANY.street}, ${COMPANY.zipCity}`,
-    companyPhone: COMPANY.phone,
-    companyEmail: COMPANY.email,
-    companyWebsite: COMPANY.website,
+    logoUrl: company.logo_url,
+    companyName: company.name,
+    companyAddress: companyAddress(company),
+    companyPhone: company.phone,
+    companyEmail: company.email,
+    companyWebsite: company.website,
+    company,
     rapportNr,
     title: job.title,
     createdAt: formatDate(reportDate),

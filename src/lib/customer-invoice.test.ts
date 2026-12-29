@@ -69,9 +69,9 @@ describe("customer invoice", () => {
 
   it("uses a valid QR reference only with a QR-IBAN", () => {
     expect(isQRReferenceValid(qrReferenceFor("RE-2026-007"))).toBe(true);
-    const normal = qrBillData({ iban: "CH9300762011623852957", companyName: "Haustechnik", amount: 581, number: "RE-2026-007" });
+    const normal = qrBillData({ iban: "CH9300762011623852957", creditor: { name: "Haustechnik", street: "Weg 1", zip: "4051", city: "Basel" }, amount: 581, number: "RE-2026-007" });
     expect(normal.reference).toBeUndefined();
-    const qr = qrBillData({ iban: "CH4431999123000889012", companyName: "Haustechnik", amount: 581, number: "RE-2026-007" });
+    const qr = qrBillData({ iban: "CH4431999123000889012", creditor: { name: "Haustechnik", street: "Weg 1", zip: "4051", city: "Basel" }, amount: 581, number: "RE-2026-007" });
     expect(qr.reference).toBe(qrReferenceFor("RE-2026-007"));
   });
 });

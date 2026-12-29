@@ -36,6 +36,14 @@ export async function appendQrBillPage(pdf: JsPdf, svg: string, heading: string)
   pdf.setFontSize(11);
   pdf.text(heading, 15, 20);
   pdf.addImage(canvas.toDataURL("image/png"), "PNG", 0, 192, 210, 105, undefined, "FAST");
+  // The SVG renderer only marks the receipt; PDF QR-bills also need the top separation line.
+  pdf.setFontSize(7);
+  pdf.text("Vor der Einzahlung abzutrennen", 105, 190.5, { align: "center" });
+  pdf.setDrawColor(0);
+  pdf.setLineWidth(0.25);
+  pdf.setLineDashPattern([0.8, 0.8], 0);
+  pdf.line(0, 192, 210, 192);
+  pdf.setLineDashPattern([], 0);
 }
 
 export function downloadFile(file: File) {
@@ -47,18 +55,4 @@ export function downloadFile(file: File) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
-}
-
-/** Share via iOS share sheet (Mail, WhatsApp…) or fall back to download. */
-export async function shareOrDownload(file: File, title: string) {
-  if (navigator.canShare?.({ files: [file] }) && navigator.share) {
-    try {
-      await navigator.share({ files: [file], title });
-      return "shared" as const;
-    } catch (e) {
-      if (e instanceof Error && e.name === "AbortError") return "aborted" as const;
-    }
-  }
-  downloadFile(file);
-  return "downloaded" as const;
 }
