@@ -36,6 +36,7 @@ import { unitSalesPrice } from "@/lib/products";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 export const Route = createFileRoute("/_authenticated/baustellen/$id")({
+  validateSearch: (s: Record<string, unknown>): { ansicht?: "rechnung" } => (s["ansicht"] === "rechnung" ? { ansicht: "rechnung" } : {}),
   head: () => ({
     meta: [
       { title: "Auftrag – Haustechnik Nordwestschweiz" },
@@ -53,7 +54,9 @@ function JobPage() {
   const { id } = Route.useParams();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [selectedWorkflowStep, setSelectedWorkflowStep] = useState<string | null>(null);
+  const { ansicht } = Route.useSearch();
+  const fromInvoices = ansicht === "rechnung";
+  const [selectedWorkflowStep, setSelectedWorkflowStep] = useState<string | null>(fromInvoices ? "Rechnung" : null);
   const [mat, setMat] = useState<(Partial<Material> & { job_id: string }) | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -150,8 +153,8 @@ function JobPage() {
   return (
     <div className="space-y-4">
       <div className="-mt-2 flex items-center justify-between">
-        <Link to="/baustellen" className="-ml-1 inline-flex h-10 items-center text-sm font-medium text-muted-foreground">
-          <ChevronLeft className="h-5 w-5" /> Aufträge
+        <Link to={fromInvoices ? "/rechnungen" : "/baustellen"} className="-ml-1 inline-flex h-10 items-center text-sm font-medium text-muted-foreground">
+          <ChevronLeft className="h-5 w-5" /> {fromInvoices ? "Rechnungen" : "Aufträge"}
         </Link>
         {isActiveJob(j) && (
           <DropdownMenu>
@@ -298,6 +301,7 @@ function JobPage() {
       {service && (
         <ServiceJobView
           job={j}
+          startWithBilling={fromInvoices}
           onUpload={files.openUpload}
           onCamera={files.openCamera}
           onVoice={capture.openVoice}

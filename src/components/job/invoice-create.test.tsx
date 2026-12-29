@@ -290,6 +290,7 @@ describe("Auftrag 16: Rechnungserstellung absichern", () => {
     expect(invoices()).toHaveLength(2);
 
     schluss.status = "storniert";
+    invoices()[1].released_at = "2026-12-28T11:00:00Z";
     cleanup();
     fireEvent.click(await openSchluss());
     await waitFor(() => expect(invoices().filter((i) => i.kind === "schluss")).toHaveLength(2));

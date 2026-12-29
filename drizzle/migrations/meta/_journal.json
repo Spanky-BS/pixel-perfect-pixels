@@ -225,6 +225,13 @@
       "when": 1798539779107,
       "tag": "0031_apply_secure_invoice_creation",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798548734246,
+      "tag": "0032_deduct_released_akontos",
+      "breakpoints": true
     }
   ]
 }

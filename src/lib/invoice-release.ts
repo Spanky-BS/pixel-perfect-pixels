@@ -2,13 +2,14 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { requireUserId } from "@/lib/app";
 import {
-  INVOICE_AKONTO_CHANGED, INVOICE_PDF_BUCKET, INVOICE_RELEASE_CONFLICT, INVOICE_RELEASE_FAILED, JOB_DELETE_BLOCKED,
+  INVOICE_AKONTO_CHANGED, INVOICE_AKONTO_DRAFTS, INVOICE_PDF_BUCKET, INVOICE_RELEASE_CONFLICT, INVOICE_RELEASE_FAILED, JOB_DELETE_BLOCKED,
   invoicePdfPath, releasedJobInvoices, snapshotJson, type InvoiceRecord, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
 
 function releaseError(message: string) {
   if (/inzwischen geändert/.test(message)) return INVOICE_RELEASE_CONFLICT;
   if (/Akontorechnungen haben sich geändert/.test(message)) return INVOICE_AKONTO_CHANGED;
+  if (/nicht freigegebene Akontorechnungen/.test(message)) return INVOICE_AKONTO_DRAFTS;
   return message || INVOICE_RELEASE_FAILED;
 }
 

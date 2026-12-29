@@ -58,8 +58,10 @@ export function ServiceJobView({
   onVoice,
   onText,
   onPhotoFiles,
+  startWithBilling = false,
 }: {
   job: ServiceJob;
+  startWithBilling?: boolean;
   onUpload: () => void;
   onCamera: () => void;
   onVoice: () => void;
@@ -67,7 +69,7 @@ export function ServiceJobView({
   onPhotoFiles: (files: FileList | File[] | null) => Promise<void> | void;
   onDeleted: () => void;
 }) {
-  const [section, setSection] = useState<Section>("auftrag");
+  const [section, setSection] = useState<Section>(startWithBilling ? "abrechnung" : "auftrag");
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
   const [labourStart, setLabourStart] = useState<"work" | null>(null);

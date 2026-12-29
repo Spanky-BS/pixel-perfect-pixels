@@ -93,6 +93,7 @@ beforeAll(async () => {
   `;
   notices.length = 0;
   await sql.unsafe(file("drizzle/migrations/0030_secure_invoice_creation.sql"));
+  await sql.unsafe(file("drizzle/migrations/0032_deduct_released_akontos.sql"));
 }, 30000);
 
 afterAll(async () => {
@@ -164,7 +165,7 @@ describe("Auftrag 16: Rechnungserstellung in der Datenbank", () => {
     await expect(create(job, payload("schluss", { lines: [] }))).rejects.toThrow(/unvollständig/);
     await expect(create(job, payload("schluss", { total: null }))).rejects.toThrow(/unvollständig/);
     await expect(create(job, payload("storno"))).rejects.toThrow(/Rechnungsart/);
-    await create(job, payload("akonto"));
+    await release((await create(job, payload("akonto"))).id);
     await expect(create(job)).rejects.toThrow(/Akontorechnungen haben sich geändert/);
     const schluss = await create(job, payload("schluss", { akonto_deducted: 108.1, amount_due: 0 }));
     expect(Number(schluss.inv["akonto_deducted"])).toBe(108.1);
@@ -193,8 +194,8 @@ describe("Auftrag 16: Rechnungserstellung in der Datenbank", () => {
 
   it("erlaubt mehrere Akontos bis zur freigegebenen Schlussrechnung und danach die Neuausstellung", async () => {
     const job = await newJob("project", "Offerte", false);
-    await create(job, payload("akonto"));
-    await create(job, payload("akonto"));
+    await release((await create(job, payload("akonto"))).id);
+    await release((await create(job, payload("akonto"))).id);
     expect((await sql`SELECT status FROM jobs WHERE id = ${job}::uuid`)[0]!["status"]).toBe("Offerte");
     await sql`INSERT INTO quotations (user_id, job_id, status) VALUES (${uid}::uuid, ${job}::uuid, 'Bestätigt')`;
     const schluss = await create(job, payload("schluss", { akonto_deducted: 216.2, amount_due: 0 }));
@@ -207,7 +208,8 @@ describe("Auftrag 16: Rechnungserstellung in der Datenbank", () => {
     const [today] = await sql`SELECT EXTRACT(YEAR FROM current_date)::int AS y`;
     expect(credit["number"]).toBe(invoiceNumber(1, "GS", Number(today!["y"])));
     expect((credit["snapshot"] as { number: string }).number).toBe(credit["number"]);
-    await create(job, payload("akonto"));
+    await release(third.id);
+    await release((await create(job, payload("akonto"))).id);
     const again = await create(job, payload("schluss", { akonto_deducted: 432.4, amount_due: 0 }));
     expect(seqOf(again.number)).toBe(seqOf(third.number) + 2);
     await release(again.id);
@@ -243,6 +245,51 @@ describe("Auftrag 16: Rechnungserstellung in der Datenbank", () => {
              has_function_privilege('anon', 'create_customer_invoice(uuid, uuid, jsonb)', 'EXECUTE') AS anon_exec
     `;
     expect(rights).toMatchObject({ anon_read: false, user_delete: false, anon_exec: false });
+  });
+
+  it("zieht nur freigegebene Akontos ab und sperrt die Freigabe bei Akontoentwürfen", async () => {
+    const releaseStored = async (id: string) => {
+      const [row] = await sql`SELECT to_jsonb(i) AS snap, job_id FROM customer_invoices i WHERE id = ${id}::uuid`;
+      const pdf = `${uid}/${row!["job_id"]}/${id}/a.pdf`;
+      await sql`INSERT INTO storage.objects (bucket_id, name) VALUES ('invoice-pdfs', ${pdf})`;
+      return asUser((tx) => tx`SELECT release_customer_invoice(${id}::uuid, ${tx.json(row!["snap"] as never)}, ${pdf})`);
+    };
+    const job = await newJob();
+    const paid = await create(job, payload("akonto"));
+    const open = await create(job, payload("akonto"));
+    const cancelled = await create(job, payload("akonto"));
+    const draft = await create(job, payload("akonto"));
+    for (const a of [paid, open, cancelled]) await releaseStored(a.id);
+    await asUser((tx) => tx`UPDATE customer_invoices SET status = 'bezahlt', paid_at = now() WHERE id = ${paid.id}::uuid`);
+    await cancel(cancelled.id);
+
+    await expect(create(job, payload("schluss", { akonto_deducted: 324.3, amount_due: 0 }))).rejects.toThrow(/Akontorechnungen haben sich geändert/);
+    const schluss = await create(job, payload("schluss", { akonto_deducted: 216.2, amount_due: 0 }));
+    await expect(releaseStored(schluss.id)).rejects.toThrow(/nicht freigegebene Akontorechnungen/);
+
+    await releaseStored(draft.id);
+    await expect(releaseStored(schluss.id)).rejects.toThrow(/Akontorechnungen haben sich geändert/);
+    await asUser((tx) => tx`UPDATE customer_invoices SET akonto_deducted = 324.3 WHERE id = ${schluss.id}::uuid`);
+    await releaseStored(schluss.id);
+    expect((await sql`SELECT released_at FROM customer_invoices WHERE id = ${schluss.id}::uuid`)[0]!["released_at"]).not.toBeNull();
+
+    const other = await newJob();
+    const leftover = await create(other, payload("akonto"));
+    const final = await create(other);
+    await asUser((tx) => tx`DELETE FROM customer_invoices WHERE id = ${leftover.id}::uuid`);
+    await releaseStored(final.id);
+  });
+
+  it("lässt früher freigegebene Schlussrechnungen beim Anwenden unverändert", async () => {
+    const job = await newJob();
+    await create(job, payload("akonto"));
+    const schluss = await create(job);
+    await asUser((tx) => tx`UPDATE customer_invoices SET akonto_deducted = 108.1, amount_due = 0 WHERE id = ${schluss.id}::uuid`);
+    await release(schluss.id);
+    const before = await sql`SELECT * FROM customer_invoices WHERE job_id = ${job}::uuid ORDER BY id`;
+    await sql.unsafe(file("drizzle/migrations/0032_deduct_released_akontos.sql"));
+    await asUser((tx) => tx`SELECT release_customer_invoice(${schluss.id}::uuid, '{}'::jsonb, 'x')`);
+    expect(await sql`SELECT * FROM customer_invoices WHERE job_id = ${job}::uuid ORDER BY id`).toEqual(before);
   });
 
   it("lässt sich erneut anwenden, ohne Zähler zurückzusetzen", async () => {

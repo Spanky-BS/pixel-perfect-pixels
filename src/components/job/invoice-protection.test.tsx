@@ -48,7 +48,8 @@ import { invoiceTotals } from "@/lib/customer-invoice";
 import { buildOfferSnapshot } from "@/lib/offer-snapshot";
 import { OFFER_BILLING_TEXT } from "@/lib/offer-editor";
 import { deleteJobIfAllowed } from "@/lib/invoice-release";
-import { JOB_DELETE_BLOCKED, invoicePdfPath } from "@/lib/invoice-snapshot";
+import { INVOICE_AKONTO_DRAFTS, JOB_DELETE_BLOCKED, invoicePdfPath } from "@/lib/invoice-snapshot";
+import { invoiceOverviewRows, openInvoiceTotals } from "@/lib/invoice-overview";
 import { supabase } from "@/integrations/supabase/client";
 import type { createBatchDb } from "@/test/batch-db";
 
@@ -361,9 +362,10 @@ describe("Auftrag 15: Rechnungen sichern", () => {
     await waitFor(() => expect(invoices().some((i) => i.kind === "schluss")).toBe(true));
     await settle();
     const schluss = invoices().find((i) => i.kind === "schluss")!;
-    fireEvent.click(within(invoiceCard(schluss.number)).getByRole("button", { name: "PDF" }));
-    await waitFor(() => expect(invoices().find((i) => i.id === schluss.id)?.released_at).toBeTruthy());
-    await settle();
+    // A final invoice released before Akonto drafts blocked its release.
+    schluss.released_at = "2026-12-28T10:00:00Z";
+    cleanup();
+    await openInvoice();
     const akonto = invoices().find((i) => i.kind === "akonto")!;
     expect(within(invoiceCard(akonto.number)).queryByRole("button", { name: "Konditionen" })).toBeNull();
     const changed = await supabase.from("customer_invoices").update({ terms_text: "nachträglich" }).eq("id", akonto.id);
@@ -371,6 +373,54 @@ describe("Auftrag 15: Rechnungen sichern", () => {
     const removed = await supabase.from("customer_invoices").delete().eq("id", akonto.id);
     expect(removed.error?.message).toMatch(/Schlussrechnung/);
     expect(invoices().some((i) => i.id === akonto.id)).toBe(true);
+  });
+
+  it("zieht Akontoentwürfe nicht ab und gibt die Schlussrechnung erst nach deren Bereinigung frei", async () => {
+    await openInvoice();
+    fireEvent.click(screen.getByRole("button", { name: "Akontorechnung" }));
+    fireEvent.change(await screen.findByPlaceholderText("z.B. 5000"), { target: { value: "500" } });
+    fireEvent.click(screen.getByRole("button", { name: "Akontorechnung erstellen" }));
+    await waitFor(() => expect(invoices()).toHaveLength(1));
+    await settle();
+    const akontoId = invoices()[0].id;
+    const akonto = () => invoices().find((i) => i.id === akontoId)!;
+    expect(screen.queryByText("Bereits verrechnete Akontos")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Schlussrechnung erstellen" }));
+    await waitFor(() => expect(invoices().some((i) => i.kind === "schluss")).toBe(true));
+    await settle();
+    const schluss = () => invoices().find((i) => i.kind === "schluss")!;
+    expect(schluss()).toMatchObject({ akonto_deducted: 0, amount_due: schluss().total });
+
+    fireEvent.click(within(invoiceCard(schluss().number)).getByRole("button", { name: "PDF" }));
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(INVOICE_AKONTO_DRAFTS, { id: "t" }));
+    expect(schluss().released_at).toBeNull();
+    expect(h.pdf).not.toHaveBeenCalled();
+    const direct = await supabase.rpc("release_customer_invoice", { p_invoice_id: schluss().id, p_snapshot: schluss(), p_pdf_path: "x" });
+    expect(direct.error?.message).toMatch(/nicht freigegebene Akontorechnungen/);
+
+    fireEvent.click(within(invoiceCard(akonto().number)).getByRole("button", { name: "PDF" }));
+    await waitFor(() => expect(akonto().released_at).toBeTruthy());
+    fireEvent.click(await screen.findByRole("button", { name: /neu berechnen/ }));
+    await waitFor(() => expect(Number(schluss().akonto_deducted)).toBe(Number(akonto().total)));
+    await settle();
+    fireEvent.click(within(invoiceCard(schluss().number)).getByRole("button", { name: "PDF" }));
+    await waitFor(() => expect(schluss().released_at).toBeTruthy());
+    expect(schluss().snapshot).toMatchObject({ akonto_deducted: akonto().total, amount_due: schluss().amount_due });
+    expect(pdfText()).toMatch(/abzüglich Akontozahlungen/);
+    expect(openInvoiceTotals(invoiceOverviewRows(invoices(), [job()])).open).toBe(Number(schluss().total));
+  });
+
+  it("lässt den Akontoabzug einer früher freigegebenen Schlussrechnung unverändert", async () => {
+    db().tables.customer_invoices = [
+      invoiceDraft({ id: "a1", job_id: "job", kind: "akonto", number: "RE-2026-001", title: "Akonto", lines: [], net: 462, vat_rate: 8.1, vat: 38, total: 500, amount_due: 500 }),
+      invoiceDraft({ id: "s1", job_id: "job", number: "RE-2026-002", title: "Bad", lines: [], net: 2000, vat_rate: 8.1, vat: 162, total: 2162, akonto_deducted: 500, amount_due: 1662, released_at: "2026-12-02T10:00:00Z" }),
+    ];
+    const before = structuredClone(invoices());
+    await openInvoice();
+    expect(screen.getByText("Bereits verrechnete Akontos")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /neu berechnen/ })).toBeNull();
+    expect(invoices()).toEqual(before);
   });
 
   it("bricht die Freigabe ab, wenn die Rechnung inzwischen geändert wurde", async () => {

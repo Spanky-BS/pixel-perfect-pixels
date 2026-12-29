@@ -1,11 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { FolderPlus, Search, Wrench, X, FileText, HardHat, Hammer, ClipboardList } from "lucide-react";
+import { FolderPlus, Search, Wrench, X, FileText, HardHat, Hammer, ClipboardList, Receipt, ChevronRight } from "lucide-react";
+import { useInvoiceOverview } from "@/components/InvoiceOverview";
 import { Input } from "@/components/ui/input";
 import { JobCard, jobBadge } from "@/components/JobCard";
 import { jobsQuery } from "@/lib/queries";
-import { address, customerName } from "@/lib/app";
+import { address, customerName, formatCHF } from "@/lib/app";
 import { isActiveJob } from "@/lib/lifecycle";
 
 export const Route = createFileRoute("/_authenticated/uebersicht")({
@@ -86,6 +87,8 @@ function Dashboard() {
         </Link>
       </div>
 
+      <InvoicesEntry />
+
       <div className="relative">
         <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Auftrag, Kunde oder Rapportnummer suchen"
@@ -139,6 +142,26 @@ function Dashboard() {
         </>
       )}
     </div>
+  );
+}
+
+function InvoicesEntry() {
+  const { rows, totals, failed } = useInvoiceOverview();
+  return (
+    <Link to="/rechnungen"
+      className="flex min-h-14 items-center gap-3 rounded-xl border border-border bg-card px-4 py-2.5 transition-colors active:bg-muted"
+      style={{ boxShadow: "var(--shadow-card)" }}>
+      <Receipt className="h-5 w-5 shrink-0 text-primary" strokeWidth={1.75} />
+      <span className="min-w-0 flex-1">
+        <span className="block text-[15px] font-medium">Rechnungen</span>
+        <span className="block truncate text-xs text-muted-foreground tabular">
+          {failed ? "Offene Forderungen konnten nicht geladen werden"
+            : !rows ? "Laden…"
+            : <>{formatCHF(totals.open)} offen{totals.overdue > 0 && <span className="font-medium text-destructive"> · {formatCHF(totals.overdue)} überfällig</span>}</>}
+        </span>
+      </span>
+      <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/50" />
+    </Link>
   );
 }
 

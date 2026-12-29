@@ -16,7 +16,7 @@ import { useTimeEntries } from "@/components/job/Ausfuehrung";
 import { offerNumber } from "@/components/job/Offerte";
 import { customerInvoicesQuery, invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
 import { COMPANY } from "@/lib/company";
-import { address, customerName, defaultTechnician, formatCHF, type Customer, type Job } from "@/lib/app";
+import { address, customerName, defaultTechnician, formatCHF, formatDate, type Customer, type Job } from "@/lib/app";
 import { isActiveJob } from "@/lib/lifecycle";
 import { OFFER_NOT_CONFIRMED, computeQuote, hasOfferConfirmation } from "@/lib/project-quote";
 import { groupByRubric } from "@/lib/rubrics";
@@ -33,12 +33,14 @@ import { documentRateBlockReason, settingsHourlyRate } from "@/lib/money";
 import { customerAddressText, invoiceRecipientAddress } from "@/lib/job-party";
 import {
   INVOICE_AKONTO_CHANGED, INVOICE_INCOMPLETE, INVOICE_MASTER_INCOMPLETE, INVOICE_ORIGINAL_MISSING, INVOICE_RELEASE_CONFLICT,
-  STORNO_AKONTO_BLOCKED, akontoBasisChanged, buildInvoiceSnapshot, buildStornoSnapshot,
+  INVOICE_AKONTO_DRAFTS, STORNO_AKONTO_BLOCKED, akontoBasisChanged, akontoDeduction, hasAkontoDrafts, buildInvoiceSnapshot, buildStornoSnapshot,
   historicalOriginalMissing, invoiceEditable, invoiceHasOriginal, invoiceKindLabel, invoiceReleased, invoiceStandChanged, invoiceView,
   parseInvoiceSnapshot, type InvoiceRecord, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
 import { cancelCustomerInvoice, completeInvoicePdf, downloadInvoicePdf, releaseCustomerInvoice } from "@/lib/invoice-release";
 import { useInvoiceCreate } from "@/components/job/useInvoiceCreate";
+import { ClarificationNote, InvoiceStatusBadge, PaymentError, useInvoicePayment } from "@/components/InvoicePayment";
+import { invoiceClarification, invoiceStatus } from "@/lib/invoice-overview";
 import {
   AKONTO_AFTER_SCHLUSS, BILLING_LOAD_FAILED, INVOICE_ALREADY_EXISTS, loaded, loadedJob, readBillingData, readInvoiceJob, type NewInvoice,
 } from "@/lib/invoice-create";
@@ -113,9 +115,10 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const iban = ibanStatus(s?.iban);
   const list = invoices.data ?? [];
   const akontos = list.filter((i) => i.kind === "akonto" && i.status !== "storniert");
-  const akontoSum = round2(akontos.reduce((sum, i) => sum + Number(i.total), 0));
   const schluss = list.find((i) => i.kind === "schluss" && i.status !== "storniert");
   const schlussEditable = !!schluss && invoiceEditable(schluss);
+  // A released final invoice keeps the deduction it was issued with.
+  const akontoSum = schluss && invoiceReleased(schluss) ? Number(schluss.akonto_deducted) : akontoDeduction(list);
   const positions = offer
     ? confirmedPositions(offer, jobId, labour.data ?? [], materials.data ?? [])
     : { labour: labour.data ?? [], materials: materials.data ?? [] };
@@ -192,8 +195,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         discountPercent: freshOffer ? freshOffer.discount_percent : Number(fresh.job.offer_discount_percent ?? 0),
         materialChanges: fresh.job.offer_text_rows,
       });
-      const freshAkontos = fresh.invoices.filter((i) => i.kind === "akonto" && i.status !== "storniert");
-      const freshPreview = invoiceTotals(sumLines(freshActual.lines), freshVat, round2(freshAkontos.reduce((sum, i) => sum + Number(i.total), 0)));
+      const freshPreview = invoiceTotals(sumLines(freshActual.lines), freshVat, akontoDeduction(fresh.invoices));
       const freshVatChanged = !!freshOffer && freshOffer.vat_rate !== freshVat;
       const freshVatHint = freshOffer && freshVatChanged ? `Die Offerte wurde mit ${freshOffer.vat_rate}% MWST bestätigt. Die Rechnung verwendet den aktuellen Satz von ${freshVat}%.` : "";
       const freshReview = `${freshActual.unreviewedChanges} Materialmenge${freshActual.unreviewedChanges === 1 ? "" : "n"} aus der Ausführung noch nicht geprüft. Bitte im Schritt «Ausführung» entscheiden, ob die Abweichung vereinbart ist.`;
@@ -549,6 +551,8 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
   const [reason, setReason] = useState("");
   const [printed, setPrinted] = useState<InvoiceSnapshot | null>(null);
   const [printDraft, setPrintDraft] = useState(false);
+  const payment = useInvoicePayment(inv);
+  const clarification = draft ? null : invoiceClarification(inv);
   const paid = inv.status === "bezahlt";
   const cancelled = inv.status === "storniert";
   const released = !draft && invoiceReleased(inv);
@@ -611,6 +615,10 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
       onChange();
       throw new Error(INVOICE_RELEASE_CONFLICT);
     }
+    if (current.kind === "schluss" && !invoiceReleased(current) && hasAkontoDrafts(freshInvoices.data)) {
+      onChange();
+      throw new Error(INVOICE_AKONTO_DRAFTS);
+    }
     if (akontoBasisChanged(current, freshInvoices.data)) {
       onChange();
       throw new Error(INVOICE_AKONTO_CHANGED);
@@ -624,7 +632,7 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
       onChange();
       return { invoice: saved, file: await downloadInvoicePdf(saved.pdf_path, `${filename}.pdf`) };
     } catch (e) {
-      if (e instanceof Error && (e.message === INVOICE_RELEASE_CONFLICT || e.message === INVOICE_AKONTO_CHANGED)) onChange();
+      if (e instanceof Error && (e.message === INVOICE_RELEASE_CONFLICT || e.message === INVOICE_AKONTO_CHANGED || e.message === INVOICE_AKONTO_DRAFTS)) onChange();
       throw e;
     }
   }
@@ -656,8 +664,7 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
 
   async function togglePaid() {
     if (cancelled || inv.kind === "storno" || !released) return;
-    await supabase.from("customer_invoices").update(paid ? { status: "offen", paid_at: null } : { status: "bezahlt", paid_at: new Date().toISOString() }).eq("id", inv.id);
-    onChange();
+    await payment.toggle();
   }
   async function remove() {
     if (!editable) return toast.error("Freigegebene Rechnungen können nicht gelöscht werden.");
@@ -728,15 +735,20 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
       {!draft && <>
       <div className="flex items-start gap-3">
         {inv.kind !== "storno" && !cancelled && (released || paid) ? (
-          <button type="button" onClick={() => void togglePaid()} disabled={!released} aria-label={paid ? "Als offen markieren" : "Als bezahlt markieren"} className="-ml-1 mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center disabled:opacity-60">
+          <button type="button" onClick={() => void togglePaid()} disabled={!released || payment.saving} aria-label={paid ? "Als offen markieren" : "Als bezahlt markieren"} className="-ml-1 mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center disabled:opacity-60">
             {paid ? <CheckCircle2 className="h-5 w-5 text-success" /> : <Circle className="h-5 w-5 text-muted-foreground" />}
           </button>
         ) : <span className="mt-1 h-5 w-5 shrink-0" />}
         <div className="min-w-0 flex-1">
-          <div className="text-[15px] font-medium">{label} <span className="text-muted-foreground tabular">{inv.number}</span></div>
-          <div className="text-xs text-muted-foreground tabular">
-            {formatISODate(inv.invoice_date)} · {cancelled ? "storniert" : paid ? "bezahlt" : `fällig ${formatISODate(inv.due_date)}`}{inv.sent_at ? " · versendet" : ""}{released ? "" : " · noch nicht freigegeben"}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[15px] font-medium">
+            <span>{label} <span className="text-muted-foreground tabular">{inv.number}</span></span>
+            {inv.kind !== "storno" && <InvoiceStatusBadge status={invoiceStatus(inv)} />}
           </div>
+          <div className="text-xs text-muted-foreground tabular">
+            {formatISODate(inv.invoice_date)} · {cancelled ? "storniert" : paid ? `bezahlt${inv.paid_at ? ` am ${formatDate(inv.paid_at)}` : ""}` : `fällig ${formatISODate(inv.due_date)}`}{inv.sent_at ? " · versendet" : ""}{released ? "" : " · noch nicht freigegeben"}
+          </div>
+          <PaymentError error={payment.error} />
+          {clarification && <ClarificationNote clarification={clarification} />}
           {missingOriginal && inv.kind !== "storno" && <p className="mt-1 text-xs text-muted-foreground">{INVOICE_ORIGINAL_MISSING}</p>}
           {incomplete && <p className="mt-1 text-xs text-muted-foreground">{INVOICE_INCOMPLETE}</p>}
           {inv.kind === "storno" && <p className="mt-1 text-xs text-muted-foreground">Korrekturbeleg{view.cancels_number ? ` zu ${view.cancels_number}` : ""}{inv.cancel_reason ? ` · ${inv.cancel_reason}` : ""}</p>}
