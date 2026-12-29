@@ -6,6 +6,7 @@ import { isOfferLocked } from "@/lib/app";
 import { hasOfferBillingMark, storedOfferTextRows, withOfferBillingMark, type OfferTextRow } from "@/lib/offer-editor";
 import { sameMaterialChange, storedMaterialChange, withMaterialChangeEntry, type MaterialChangeEntry } from "@/lib/material-change";
 import { confirmedOffer } from "@/lib/offer-snapshot";
+import type { OverviewInvoice } from "@/lib/invoice-overview";
 
 export const customerInvoicesQueryKey = (jobId: string) => ["customer_invoices", jobId] as const;
 export const quotationsQueryKey = (jobId: string) => ["quotations", jobId] as const;
@@ -17,6 +18,26 @@ export const customerInvoicesQuery = (jobId: string) =>
       const { data, error } = await supabase.from("customer_invoices").select("*").eq("job_id", jobId).order("created_at");
       if (error) throw error;
       return data;
+    },
+  });
+
+export const invoiceOverviewQueryKey = ["customer_invoices_overview"] as const;
+const OVERVIEW_COLUMNS = "id, job_id, kind, number, invoice_date, due_date, title, total, akonto_deducted, amount_due, status, paid_at, released_at, billing_address, cancel_reason, cancels_invoice_id, created_at";
+const OVERVIEW_PAGE = 500;
+
+/** All customer invoices of the user, across active and archived jobs. */
+export const invoiceOverviewQuery = () =>
+  queryOptions({
+    queryKey: invoiceOverviewQueryKey,
+    queryFn: async () => {
+      const all: OverviewInvoice[] = [];
+      for (let from = 0; ; from += OVERVIEW_PAGE) {
+        const { data, error } = await supabase.from("customer_invoices").select(OVERVIEW_COLUMNS)
+          .order("id").range(from, from + OVERVIEW_PAGE - 1);
+        if (error) throw error;
+        all.push(...data);
+        if (data.length < OVERVIEW_PAGE) return all;
+      }
     },
   });
 
@@ -150,6 +171,7 @@ export async function saveMaterialChange(jobId: string, materialId: string, entr
 export function invalidateJobDocuments(qc: QueryClient, jobId: string) {
   return Promise.all([
     qc.invalidateQueries({ queryKey: customerInvoicesQueryKey(jobId) }),
+    qc.invalidateQueries({ queryKey: invoiceOverviewQueryKey }),
     qc.invalidateQueries({ queryKey: quotationsQueryKey(jobId) }),
     qc.invalidateQueries({ queryKey: ["customer-documents"] }),
     qc.invalidateQueries({ queryKey: ["job", jobId] }),

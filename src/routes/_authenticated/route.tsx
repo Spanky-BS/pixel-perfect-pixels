@@ -1,5 +1,5 @@
 import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router";
-import { Home, HardHat, Users, Settings, Archive, LogOut } from "lucide-react";
+import { Home, HardHat, Users, Settings, Archive, LogOut, Receipt } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Brand } from "@/components/Brand";
 
@@ -19,6 +19,8 @@ const tabs = [
   { to: "/archiv", label: "Archiv", icon: Archive },
   { to: "/einstellungen", label: "Einstellungen", icon: Settings },
 ] as const;
+// The mobile bar stays at five tabs; on small screens Rechnungen opens from the Übersicht.
+const sidebar = [tabs[0], tabs[1], { to: "/rechnungen", label: "Rechnungen", icon: Receipt }, ...tabs.slice(2)] as const;
 
 function Layout() {
   return (
@@ -29,7 +31,7 @@ function Layout() {
           <Link to="/uebersicht"><Brand /></Link>
         </div>
         <nav className="flex-1 space-y-0.5 p-3">
-          {tabs.map((t) => (
+          {sidebar.map((t) => (
             <Link key={t.to} to={t.to}
               className="flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               activeProps={{ className: "bg-primary/8 !text-primary" }}>

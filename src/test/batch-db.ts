@@ -113,6 +113,7 @@ export function createBatchDb() {
     let payload: any;
     let order: { col: string; asc: boolean } | null = null;
     let max = Infinity;
+    let start = 0;
     let single = false;
     let cols = "*";
     const exec = () => {
@@ -165,7 +166,7 @@ export function createBatchDb() {
           const { col, asc } = order;
           hit = [...hit].sort((a, b) => String(a[col]).localeCompare(String(b[col])) * (asc ? 1 : -1));
         }
-        hit = hit.slice(0, max);
+        hit = hit.slice(start, max);
       }
       if (fault?.lostResponse) return { data: null, error: { message: "Failed to fetch" }, count: null };
       const data = structuredClone(hit).map((r) => {
@@ -189,6 +190,7 @@ export function createBatchDb() {
       in: (c: string, v: unknown[]) => (filters.push((r) => v.includes(r[c])), chain),
       order: (col: string, o?: { ascending?: boolean }) => ((order ??= { col, asc: o?.ascending !== false }), chain),
       limit: (n: number) => ((max = n), chain),
+      range: (from: number, to: number) => ((start = from), (max = to + 1), chain),
       maybeSingle: () => ((single = true), chain),
       single: () => ((single = true), chain),
       then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>

@@ -17,6 +17,7 @@ import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as Char91DotwellKnownChar93OauthProtectedResourceRouteImport } from './routes/[.well-known]/oauth-protected-resource'
 import { Route as AuthenticatedArchivRouteImport } from './routes/_authenticated/archiv'
 import { Route as AuthenticatedEinstellungenRouteImport } from './routes/_authenticated/einstellungen'
+import { Route as AuthenticatedRechnungenRouteImport } from './routes/_authenticated/rechnungen'
 import { Route as AuthenticatedUebersichtRouteImport } from './routes/_authenticated/uebersicht'
 import { Route as DotlovableOauthConsentRouteImport } from './routes/[.]lovable.oauth.consent'
 import { Route as AuthenticatedBaustellenIndexRouteImport } from './routes/_authenticated/baustellen/index'
@@ -66,6 +67,11 @@ const AuthenticatedEinstellungenRoute =
     path: '/einstellungen',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedRechnungenRoute = AuthenticatedRechnungenRouteImport.update({
+  id: '/rechnungen',
+  path: '/rechnungen',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedUebersichtRoute = AuthenticatedUebersichtRouteImport.update({
   id: '/uebersicht',
   path: '/uebersicht',
@@ -114,6 +120,7 @@ export interface FileRoutesByFullPath {
   '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   '/archiv': typeof AuthenticatedArchivRoute
   '/einstellungen': typeof AuthenticatedEinstellungenRoute
+  '/rechnungen': typeof AuthenticatedRechnungenRoute
   '/uebersicht': typeof AuthenticatedUebersichtRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/baustellen/$id': typeof AuthenticatedBaustellenIdRoute
@@ -130,6 +137,7 @@ export interface FileRoutesByTo {
   '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   '/archiv': typeof AuthenticatedArchivRoute
   '/einstellungen': typeof AuthenticatedEinstellungenRoute
+  '/rechnungen': typeof AuthenticatedRechnungenRoute
   '/uebersicht': typeof AuthenticatedUebersichtRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/baustellen/$id': typeof AuthenticatedBaustellenIdRoute
@@ -148,6 +156,7 @@ export interface FileRoutesById {
   '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   '/_authenticated/archiv': typeof AuthenticatedArchivRoute
   '/_authenticated/einstellungen': typeof AuthenticatedEinstellungenRoute
+  '/_authenticated/rechnungen': typeof AuthenticatedRechnungenRoute
   '/_authenticated/uebersicht': typeof AuthenticatedUebersichtRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/_authenticated/baustellen/$id': typeof AuthenticatedBaustellenIdRoute
@@ -166,6 +175,7 @@ export interface FileRouteTypes {
     | '/.well-known/oauth-protected-resource'
     | '/archiv'
     | '/einstellungen'
+    | '/rechnungen'
     | '/uebersicht'
     | '/.lovable/oauth/consent'
     | '/baustellen/$id'
@@ -182,6 +192,7 @@ export interface FileRouteTypes {
     | '/.well-known/oauth-protected-resource'
     | '/archiv'
     | '/einstellungen'
+    | '/rechnungen'
     | '/uebersicht'
     | '/.lovable/oauth/consent'
     | '/baustellen/$id'
@@ -199,6 +210,7 @@ export interface FileRouteTypes {
     | '/.well-known/oauth-protected-resource'
     | '/_authenticated/archiv'
     | '/_authenticated/einstellungen'
+    | '/_authenticated/rechnungen'
     | '/_authenticated/uebersicht'
     | '/.lovable/oauth/consent'
     | '/_authenticated/baustellen/$id'
@@ -276,6 +288,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedEinstellungenRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/rechnungen': {
+      id: '/_authenticated/rechnungen'
+      path: '/rechnungen'
+      fullPath: '/rechnungen'
+      preLoaderRoute: typeof AuthenticatedRechnungenRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/uebersicht': {
       id: '/_authenticated/uebersicht'
       path: '/uebersicht'
@@ -331,6 +350,7 @@ declare module '@tanstack/react-router' {
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedArchivRoute: typeof AuthenticatedArchivRoute
   AuthenticatedEinstellungenRoute: typeof AuthenticatedEinstellungenRoute
+  AuthenticatedRechnungenRoute: typeof AuthenticatedRechnungenRoute
   AuthenticatedUebersichtRoute: typeof AuthenticatedUebersichtRoute
   AuthenticatedBaustellenIdRoute: typeof AuthenticatedBaustellenIdRoute
   AuthenticatedBaustellenNeuRoute: typeof AuthenticatedBaustellenNeuRoute
@@ -342,6 +362,7 @@ interface AuthenticatedRouteRouteChildren {
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedArchivRoute: AuthenticatedArchivRoute,
   AuthenticatedEinstellungenRoute: AuthenticatedEinstellungenRoute,
+  AuthenticatedRechnungenRoute: AuthenticatedRechnungenRoute,
   AuthenticatedUebersichtRoute: AuthenticatedUebersichtRoute,
   AuthenticatedBaustellenIdRoute: AuthenticatedBaustellenIdRoute,
   AuthenticatedBaustellenNeuRoute: AuthenticatedBaustellenNeuRoute,
