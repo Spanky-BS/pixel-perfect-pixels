@@ -247,11 +247,13 @@ describe("Storno und Akonto", () => {
     expect(screen.getByRole("region", { name: "Klärfälle" })).toHaveTextContent("Vor dem Storno als bezahlt markiert");
   });
 
-  it("zeigt eine Überzahlung als Klärfall", async () => {
+  it("zeigt zu hohe Akontos als neutralen Klärfall", async () => {
     Object.assign(stored("3"), { released_at: "2026-12-02T10:00:00Z", total: 800, amount_due: 0 });
     mount();
     await screen.findByTestId("open-total");
-    expect(screen.getByRole("region", { name: "Klärfälle" })).toHaveTextContent("Überzahlung");
+    const cases = screen.getByRole("region", { name: "Klärfälle" });
+    expect(cases).toHaveTextContent("Die abgezogenen Akontos liegen");
+    expect(cases).not.toHaveTextContent("Überzahlung");
     expect(openTotal()).toBe(formatCHF(1281));
   });
 

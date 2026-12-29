@@ -92,6 +92,7 @@ describe("Akonto in der Übersicht", () => {
     expect(akontoBasisChanged(final, [akonto()])).toBe(false);
     expect(akontoBasisChanged(final, [akonto({ status: "bezahlt", paid_at: "2026-12-05T10:00:00Z" })])).toBe(false);
     expect(akontoBasisChanged(final, [akonto({ status: "storniert" })])).toBe(true);
+    expect(akontoBasisChanged(final, [akonto({ released_at: null })])).toBe(true);
     expect(final.amount_due).toBe(4324);
   });
 

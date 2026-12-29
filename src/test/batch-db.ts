@@ -286,7 +286,7 @@ export function createBatchDb() {
         const schluss = own.find((r) => r.kind === "schluss");
         if (p.kind === "schluss") {
           if (schluss) throw new Error("Es gibt bereits eine Schlussrechnung.");
-          const sum = own.filter((r) => r.kind === "akonto").reduce((total, r) => total + Number(r.total), 0);
+          const sum = own.filter((r) => r.kind === "akonto" && invoiceLocked(r)).reduce((total, r) => total + Number(r.total), 0);
           if (Math.abs(sum - Number(p.akonto_deducted ?? 0)) >= 0.01) throw new Error("Die Akontorechnungen haben sich geändert. Bitte erneut versuchen.");
         } else if (schluss && invoiceLocked(schluss)) {
           throw new Error("Nach einer freigegebenen Schlussrechnung kann keine Akontorechnung mehr erstellt werden.");
@@ -306,7 +306,9 @@ export function createBatchDb() {
         if (inv.released_at) return structuredClone(inv);
         if (!args.p_snapshot || !sameStand(inv, args.p_snapshot)) throw new Error("Rechnung wurde inzwischen geändert");
         if (inv.kind === "schluss") {
-          const sum = db.rows("customer_invoices").filter((r) => r.job_id === inv.job_id && r.kind === "akonto" && r.status !== "storniert").reduce((total, r) => total + Number(r.total), 0);
+          const akontos = db.rows("customer_invoices").filter((r) => r.job_id === inv.job_id && r.kind === "akonto" && r.status !== "storniert");
+          if (akontos.some((r) => !invoiceLocked(r))) throw new Error("Es gibt noch nicht freigegebene Akontorechnungen");
+          const sum = akontos.reduce((total, r) => total + Number(r.total), 0);
           if (Math.abs(sum - Number(inv.akonto_deducted)) >= 0.01) throw new Error("Die Akontorechnungen haben sich geändert");
         }
         if (!invoicePdfReady(db, inv, args.p_pdf_path)) throw new Error("Original-PDF fehlt oder ist der Rechnung nicht zugeordnet");

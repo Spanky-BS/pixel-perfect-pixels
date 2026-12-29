@@ -66,7 +66,7 @@ export function invoiceClarification(inv: OverviewInvoice): Clarification | null
   }
   const excess = round2(Math.max(Number(inv.akonto_deducted) - Number(inv.total), -Number(inv.amount_due)));
   if (excess <= 0) return null;
-  return { kind: "ueberzahlung", amount: excess, text: `Überzahlung: Akontos liegen ${formatCHF(excess)} über der Schlussrechnung.` };
+  return { kind: "ueberzahlung", amount: excess, text: `Die abgezogenen Akontos liegen ${formatCHF(excess)} über dem Total der Schlussrechnung.` };
 }
 
 const ORDER: Record<InvoiceStatus, number> = { ueberfaellig: 0, offen: 1, entwurf: 2, bezahlt: 3, storniert: 4 };

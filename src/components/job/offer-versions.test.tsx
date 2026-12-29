@@ -269,6 +269,7 @@ describe("Auftrag 14: Offertversionen", () => {
     expect((screen.getByPlaceholderText("z.B. 5000") as HTMLInputElement).value).toBe("540");
     fireEvent.click(screen.getByRole("button", { name: "Akontorechnung erstellen" }));
     await waitFor(() => expect(db().rows("customer_invoices")).toHaveLength(1));
+    db().rows("customer_invoices")[0].released_at = "2026-12-28T10:00:00Z";
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Schlussrechnung" }));
     fireEvent.click(await screen.findByRole("button", { name: "Schlussrechnung erstellen" }));

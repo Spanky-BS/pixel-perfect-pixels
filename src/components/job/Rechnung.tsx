@@ -33,7 +33,7 @@ import { documentRateBlockReason, settingsHourlyRate } from "@/lib/money";
 import { customerAddressText, invoiceRecipientAddress } from "@/lib/job-party";
 import {
   INVOICE_AKONTO_CHANGED, INVOICE_INCOMPLETE, INVOICE_MASTER_INCOMPLETE, INVOICE_ORIGINAL_MISSING, INVOICE_RELEASE_CONFLICT,
-  STORNO_AKONTO_BLOCKED, akontoBasisChanged, buildInvoiceSnapshot, buildStornoSnapshot,
+  INVOICE_AKONTO_DRAFTS, STORNO_AKONTO_BLOCKED, akontoBasisChanged, akontoDeduction, hasAkontoDrafts, buildInvoiceSnapshot, buildStornoSnapshot,
   historicalOriginalMissing, invoiceEditable, invoiceHasOriginal, invoiceKindLabel, invoiceReleased, invoiceStandChanged, invoiceView,
   parseInvoiceSnapshot, type InvoiceRecord, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
@@ -115,9 +115,10 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
   const iban = ibanStatus(s?.iban);
   const list = invoices.data ?? [];
   const akontos = list.filter((i) => i.kind === "akonto" && i.status !== "storniert");
-  const akontoSum = round2(akontos.reduce((sum, i) => sum + Number(i.total), 0));
   const schluss = list.find((i) => i.kind === "schluss" && i.status !== "storniert");
   const schlussEditable = !!schluss && invoiceEditable(schluss);
+  // A released final invoice keeps the deduction it was issued with.
+  const akontoSum = schluss && invoiceReleased(schluss) ? Number(schluss.akonto_deducted) : akontoDeduction(list);
   const positions = offer
     ? confirmedPositions(offer, jobId, labour.data ?? [], materials.data ?? [])
     : { labour: labour.data ?? [], materials: materials.data ?? [] };
@@ -194,8 +195,7 @@ export function RechnungWorkspace({ job }: { job: JobWithCustomer }) {
         discountPercent: freshOffer ? freshOffer.discount_percent : Number(fresh.job.offer_discount_percent ?? 0),
         materialChanges: fresh.job.offer_text_rows,
       });
-      const freshAkontos = fresh.invoices.filter((i) => i.kind === "akonto" && i.status !== "storniert");
-      const freshPreview = invoiceTotals(sumLines(freshActual.lines), freshVat, round2(freshAkontos.reduce((sum, i) => sum + Number(i.total), 0)));
+      const freshPreview = invoiceTotals(sumLines(freshActual.lines), freshVat, akontoDeduction(fresh.invoices));
       const freshVatChanged = !!freshOffer && freshOffer.vat_rate !== freshVat;
       const freshVatHint = freshOffer && freshVatChanged ? `Die Offerte wurde mit ${freshOffer.vat_rate}% MWST bestätigt. Die Rechnung verwendet den aktuellen Satz von ${freshVat}%.` : "";
       const freshReview = `${freshActual.unreviewedChanges} Materialmenge${freshActual.unreviewedChanges === 1 ? "" : "n"} aus der Ausführung noch nicht geprüft. Bitte im Schritt «Ausführung» entscheiden, ob die Abweichung vereinbart ist.`;
@@ -615,6 +615,10 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
       onChange();
       throw new Error(INVOICE_RELEASE_CONFLICT);
     }
+    if (current.kind === "schluss" && !invoiceReleased(current) && hasAkontoDrafts(freshInvoices.data)) {
+      onChange();
+      throw new Error(INVOICE_AKONTO_DRAFTS);
+    }
     if (akontoBasisChanged(current, freshInvoices.data)) {
       onChange();
       throw new Error(INVOICE_AKONTO_CHANGED);
@@ -628,7 +632,7 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
       onChange();
       return { invoice: saved, file: await downloadInvoicePdf(saved.pdf_path, `${filename}.pdf`) };
     } catch (e) {
-      if (e instanceof Error && (e.message === INVOICE_RELEASE_CONFLICT || e.message === INVOICE_AKONTO_CHANGED)) onChange();
+      if (e instanceof Error && (e.message === INVOICE_RELEASE_CONFLICT || e.message === INVOICE_AKONTO_CHANGED || e.message === INVOICE_AKONTO_DRAFTS)) onChange();
       throw e;
     }
   }

@@ -152,10 +152,25 @@ export function invoiceSnapshotMatches(inv: InvoiceRecord, snapshot: Pick<Invoic
     && standJson(snapshot.rubric_texts ?? {}) === standJson(inv.rubric_texts ?? {});
 }
 
-export function akontoBasisChanged(inv: Pick<InvoiceRecord, "kind" | "akonto_deducted">, invoices: Array<Pick<InvoiceRecord, "kind" | "status" | "total">>) {
+type AkontoRow = Pick<InvoiceRecord, "kind" | "status" | "number" | "released_at">;
+
+/** Only released, not cancelled Akontos are deducted, whether paid or not. */
+export function deductibleAkonto(row: AkontoRow) {
+  return row.kind === "akonto" && row.status !== "storniert" && invoiceReleased(row);
+}
+
+export function akontoDeduction(invoices: Array<AkontoRow & Pick<InvoiceRecord, "total">>) {
+  return round2(invoices.filter(deductibleAkonto).reduce((total, row) => total + Number(row.total), 0));
+}
+
+/** Akonto drafts must be released or deleted before the final invoice is released. */
+export function hasAkontoDrafts(invoices: AkontoRow[]) {
+  return invoices.some((row) => row.kind === "akonto" && row.status !== "storniert" && !invoiceReleased(row));
+}
+
+export function akontoBasisChanged(inv: Pick<InvoiceRecord, "kind" | "akonto_deducted">, invoices: Array<AkontoRow & Pick<InvoiceRecord, "total">>) {
   if (inv.kind !== "schluss") return false;
-  const sum = invoices.filter((row) => row.kind === "akonto" && row.status !== "storniert").reduce((total, row) => total + Number(row.total), 0);
-  return Math.abs(sum - Number(inv.akonto_deducted)) >= 0.01;
+  return Math.abs(akontoDeduction(invoices) - Number(inv.akonto_deducted)) >= 0.01;
 }
 
 export function invoiceHasOriginal(inv: Pick<InvoiceRecord, "pdf_path">) {
@@ -174,6 +189,7 @@ export const JOB_DELETE_BLOCKED = "Dieser Auftrag hat eine freigegebene Rechnung
 export const INVOICE_RELEASE_FAILED = "Rechnung konnte nicht freigegeben werden. Bitte erneut versuchen.";
 export const INVOICE_RELEASE_CONFLICT = "Die Rechnung wurde inzwischen geändert. Bitte den aktuellen Stand prüfen.";
 export const INVOICE_AKONTO_CHANGED = "Die Akontorechnungen haben sich geändert. Bitte die Schlussrechnung neu berechnen.";
+export const INVOICE_AKONTO_DRAFTS = "Es gibt noch nicht freigegebene Akontorechnungen. Bitte diese zuerst freigeben oder löschen.";
 export const INVOICE_MASTER_INCOMPLETE = "Abrechnungsdaten konnten nicht vollständig geladen werden. Bitte erneut versuchen.";
 export const INVOICE_ORIGINAL_MISSING = "Für diese ältere Rechnung ist kein gesichertes Original-PDF vorhanden.";
 export const INVOICE_INCOMPLETE = "Die Rechnung ist noch nicht vollständig gesichert. Bitte die Sicherung erneut versuchen.";
