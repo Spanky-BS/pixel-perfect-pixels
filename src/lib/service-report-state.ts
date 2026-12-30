@@ -16,6 +16,7 @@ type JobLike = {
   report_number?: string | null;
   report_pdf_path?: string | null;
   report_content_hash?: string | null;
+  report_issued_at?: string | null;
 };
 
 type CustomerLike = {
@@ -100,10 +101,17 @@ export function activeServiceSignaturePath(job: Pick<JobLike, "signature_path" |
   return job.signature_content_hash === performanceHash ? job.signature_path : null;
 }
 
-/** Historische Rapporte mit Nummer, aber ohne gesichertes Original, werden nicht nachträglich zum Original. */
-export function mayStoreServiceReportOriginal(job: Pick<JobLike, "report_number" | "report_pdf_path">, assignedNow: boolean) {
+/**
+ * Historische Rapporte mit Nummer, aber ohne gesichertes Original, werden nicht nachträglich zum Original.
+ * Eine begonnene Ausgabe (`report_issued_at`) ohne Datei bleibt wiederholbar, auch nach erneutem Öffnen.
+ */
+export function mayStoreServiceReportOriginal(
+  job: Pick<JobLike, "report_number" | "report_pdf_path" | "report_issued_at">,
+  assignedNow: boolean,
+) {
   if (job.report_pdf_path) return true;
   if (!job.report_number) return true;
+  if (job.report_issued_at) return true;
   return assignedNow;
 }
 

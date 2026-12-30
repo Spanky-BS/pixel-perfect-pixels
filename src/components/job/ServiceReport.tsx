@@ -281,6 +281,27 @@ function printHtml(html: string) {
   });
 }
 
+function printPdf(file: File) {
+  const url = URL.createObjectURL(file);
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("aria-hidden", "true");
+  Object.assign(iframe.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0" });
+  iframe.src = url;
+  const cleanup = () => {
+    iframe.remove();
+    URL.revokeObjectURL(url);
+  };
+  iframe.onload = () => {
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+    window.setTimeout(cleanup, 1500);
+  };
+  iframe.onerror = () => {
+    cleanup();
+  };
+  document.body.appendChild(iframe);
+}
+
 function downloadHtml(html: string, filename: string) {
   const blob = new Blob([html], { type: "text/html;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -417,8 +438,10 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
   async function onPrint() {
     setBusy(true);
     try {
-      await makePdf(true);
-      printHtml(htmlOf());
+      const securedOriginal = originalCurrent && !!job.report_pdf_path;
+      const file = await makePdf(true);
+      if (securedOriginal) printPdf(file);
+      else printHtml(htmlOf());
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Drucken fehlgeschlagen");
     } finally {
@@ -445,7 +468,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
     await qc.invalidateQueries({ queryKey: ["service_additional_costs", job.id] });
     await qc.invalidateQueries({ queryKey: ["job", job.id] });
     const file = await renderPdf(`Regierapport-${issued.nr}`);
-    if (mayStoreServiceReportOriginal({ report_number: job.report_number, report_pdf_path: job.report_pdf_path }, issued.assignedNow || issuedHere || !!job.report_pdf_path)) {
+    if (mayStoreServiceReportOriginal({ report_number: job.report_number, report_pdf_path: job.report_pdf_path, report_issued_at: job.report_issued_at }, issued.assignedNow || issuedHere || !!job.report_pdf_path || !!job.report_issued_at)) {
       const [{ data: labour }, { data: material }, { data: extras }, { data: fresh }] = await Promise.all([
         supabase.from("service_labour_entries").select("*").eq("job_id", job.id),
         supabase.from("service_material_entries").select("*").eq("job_id", job.id),

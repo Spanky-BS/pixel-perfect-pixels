@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Job } from "@/lib/app";
 
-const mocks = vi.hoisted(() => ({ insert: vi.fn(), update: vi.fn(), rpc: vi.fn(), pdf: vi.fn(), invalidate: vi.fn(), single: vi.fn(), download: vi.fn(), store: vi.fn(async () => ({})) }));
+const mocks = vi.hoisted(() => ({ insert: vi.fn(), update: vi.fn(), rpc: vi.fn(), pdf: vi.fn(), invalidate: vi.fn(), single: vi.fn(), download: vi.fn(), store: vi.fn(async () => ({})), original: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: () => {
   const chain = { insert: mocks.insert, update: mocks.update, select: () => chain, eq: () => chain, single: mocks.single, maybeSingle: async () => ({ data: { signature_path: null }, error: null }) };
   return chain;
@@ -20,18 +20,20 @@ vi.mock("@/lib/service-defaults", () => ({
   extrasForServiceDocuments: (rows: unknown[]) => rows,
 }));
 vi.mock("@/lib/service-report-issue", () => ({
-  downloadServiceReportOriginal: vi.fn(),
+  downloadServiceReportOriginal: mocks.original,
   storeServiceReportOriginal: mocks.store,
   invalidateServiceSignature: vi.fn(),
 }));
-vi.mock("@/components/job/PdfPreview", () => ({ PdfPreview: ({ makeFile, draft, open, onDownload }: { makeFile: () => Promise<File>; draft?: boolean; open?: boolean; onDownload?: (file: File) => Promise<void> }) => open === false ? null : <>
+vi.mock("@/components/job/PdfPreview", () => ({ PdfPreview: ({ makeFile, draft, open, onDownload, onPrint }: { makeFile: () => Promise<File>; draft?: boolean; open?: boolean; onDownload?: (file: File) => Promise<void>; onPrint?: () => Promise<void> }) => open === false ? null : <>
   <button onClick={() => void makeFile()}>{draft ? "Entwurf prüfen" : "PDF prüfen"}</button>
   {onDownload && <button onClick={() => void onDownload(new File([], "test.pdf"))}>Rapport speichern</button>}
+  {onPrint && <button onClick={() => void onPrint()}>Rapport drucken</button>}
 </> }));
 import { InvoiceRow, invoiceDraft } from "./Rechnung";
 import { ServiceReportAction } from "./ServiceReport";
+import { issuedServiceReportHash, serviceReportPerformanceHash } from "@/lib/service-report-state";
 
-beforeEach(() => { vi.clearAllMocks(); mocks.pdf.mockResolvedValue(new File(["pdf"], "test.pdf")); });
+beforeEach(() => { vi.clearAllMocks(); mocks.pdf.mockResolvedValue(new File(["pdf"], "test.pdf")); mocks.original.mockResolvedValue(new File(["original-pdf"], "Regierapport-original.pdf", { type: "application/pdf" })); });
 afterEach(cleanup);
 const job = { id: "test-job", title: "Boiler", created_at: "2026-12-26T10:00:00Z", job_type: "service", report_number: null, report_created_at: null, signature_path: null } as Job;
 
@@ -72,12 +74,44 @@ describe("Dokumente anschauen ist keine Erstellung", () => {
   });
 
   it("gibt einen historischen Rapport ohne Original nicht nachträglich als Original aus", async () => {
-    const historical = { ...job, report_number: "RR-2026-10-01", report_created_at: "2026-12-26T10:00:00Z", report_pdf_path: null } as Job;
+    const historical = { ...job, report_number: "RR-2026-10-01", report_created_at: "2026-12-26T10:00:00Z", report_pdf_path: null, report_issued_at: null } as Job;
     render(<ServiceReportAction job={historical} />);
     fireEvent.click(screen.getByRole("button", { name: "Regierapport · PDF-Vorschau" }));
     fireEvent.click(await screen.findByRole("button", { name: "Rapport speichern" }));
     await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(1));
     expect(mocks.rpc).not.toHaveBeenCalled();
     expect(mocks.store).not.toHaveBeenCalled();
+  });
+
+  it("wiederholt die PDF-Sicherung nach erneutem Öffnen, wenn die erste Ausgabe keine Datei gespeichert hat", async () => {
+    const pending = { ...job, report_number: "RR-2026-12-02", report_created_at: "2026-12-26T10:00:00Z", report_pdf_path: null, report_issued_at: "2026-12-26T11:00:00Z" } as Job;
+    const first = render(<ServiceReportAction job={pending} />);
+    first.unmount();
+    render(<ServiceReportAction job={pending} />);
+    fireEvent.click(screen.getByRole("button", { name: "Regierapport · PDF-Vorschau" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rapport speichern" }));
+    await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(1));
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.store).toHaveBeenCalledTimes(1);
+  });
+
+  it("druckt ein gesichertes Original-PDF und erzeugt den Rapport nicht neu", async () => {
+    const labour = [{ description: "Ventil ersetzt", hours: 2, hourly_rate: 130 }];
+    const secured = {
+      ...job,
+      report_number: "RR-2026-12-03",
+      report_created_at: "2026-12-26T10:00:00Z",
+      report_pdf_path: "u/test-job/original.pdf",
+      report_content_hash: issuedServiceReportHash(serviceReportPerformanceHash({ job, customer: null, labour, material: [], extras: [] }), "RR-2026-12-03", null),
+      report_issued_at: "2026-12-26T11:00:00Z",
+    } as Job;
+    const print = vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockReturnValue({ focus: vi.fn(), print: vi.fn() } as unknown as Window);
+    render(<ServiceReportAction job={secured} />);
+    fireEvent.click(screen.getByRole("button", { name: "Regierapport · PDF-Vorschau" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rapport drucken" }));
+    await waitFor(() => expect(mocks.original).toHaveBeenCalledWith("u/test-job/original.pdf", "Regierapport-RR-2026-12-03.pdf"));
+    expect(mocks.pdf).not.toHaveBeenCalled();
+    expect(mocks.store).not.toHaveBeenCalled();
+    print.mockRestore();
   });
 });

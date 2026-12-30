@@ -33,9 +33,10 @@ describe("Regierapport-Stand", () => {
   });
 
   it("sichert kein nachträgliches Original für historische Rapporte", () => {
-    expect(mayStoreServiceReportOriginal({ report_number: "RR-2026-10-01", report_pdf_path: null }, false)).toBe(false);
-    expect(mayStoreServiceReportOriginal({ report_number: null, report_pdf_path: null }, true)).toBe(true);
-    expect(mayStoreServiceReportOriginal({ report_number: "RR-2026-10-01", report_pdf_path: "u/j/a.pdf" }, false)).toBe(true);
+    expect(mayStoreServiceReportOriginal({ report_number: "RR-2026-10-01", report_pdf_path: null, report_issued_at: null }, false)).toBe(false);
+    expect(mayStoreServiceReportOriginal({ report_number: null, report_pdf_path: null, report_issued_at: null }, true)).toBe(true);
+    expect(mayStoreServiceReportOriginal({ report_number: "RR-2026-10-01", report_pdf_path: "u/j/a.pdf", report_issued_at: "2026-12-01T10:00:00Z" }, false)).toBe(true);
+    expect(mayStoreServiceReportOriginal({ report_number: "RR-2026-12-02", report_pdf_path: null, report_issued_at: "2026-12-02T10:00:00Z" }, false)).toBe(true);
   });
 
   it("erkennt ein unverändertes Original", () => {

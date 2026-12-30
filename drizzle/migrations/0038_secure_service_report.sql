@@ -200,3 +200,57 @@ CREATE TRIGGER clear_signature_on_job_change
   BEFORE UPDATE ON public.jobs
   FOR EACH ROW
   EXECUTE FUNCTION public.clear_service_signature_on_job_change();
+
+-- Neue Rapportnummern merken den Ausgabebeginn. Historische Nummern bleiben ohne report_issued_at.
+CREATE OR REPLACE FUNCTION public.assign_service_report_number(p_job_id uuid)
+ RETURNS text
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  uid uuid := auth.uid();
+  j public.jobs%ROWTYPE;
+  y integer;
+  mo integer;
+  seq integer;
+  num text;
+  created timestamptz := now();
+BEGIN
+  IF uid IS NULL THEN
+    RAISE EXCEPTION 'Nicht angemeldet';
+  END IF;
+
+  SELECT * INTO j FROM public.jobs WHERE id = p_job_id AND user_id = uid FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Auftrag nicht gefunden';
+  END IF;
+  IF j.job_type IS DISTINCT FROM 'service' THEN
+    RAISE EXCEPTION 'Nur für Regie / Service';
+  END IF;
+  IF j.report_number IS NOT NULL THEN
+    RETURN j.report_number;
+  END IF;
+
+  y := EXTRACT(YEAR FROM created)::integer;
+  mo := EXTRACT(MONTH FROM created)::integer;
+
+  INSERT INTO public.service_report_counters (user_id, year, month, last_seq)
+  VALUES (uid, y, mo, 0)
+  ON CONFLICT (user_id, year, month) DO NOTHING;
+
+  UPDATE public.service_report_counters
+  SET last_seq = last_seq + 1
+  WHERE user_id = uid AND year = y AND month = mo
+  RETURNING last_seq INTO seq;
+
+  num := 'RR-' || y::text || '-' || lpad(mo::text, 2, '0') || '-'
+      || lpad(seq::text, GREATEST(2, length(seq::text)), '0');
+
+  UPDATE public.jobs
+  SET report_number = num, report_created_at = created, report_issued_at = created
+  WHERE id = p_job_id AND user_id = uid AND report_number IS NULL;
+
+  SELECT report_number INTO num FROM public.jobs WHERE id = p_job_id AND user_id = uid;
+  RETURN num;
+END;
+$function$;

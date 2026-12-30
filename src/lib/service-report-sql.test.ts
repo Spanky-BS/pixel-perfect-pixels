@@ -32,6 +32,7 @@ beforeAll(async () => {
       ADD COLUMN status text NOT NULL DEFAULT 'Offen',
       ADD COLUMN title text,
       ADD COLUMN report_number text,
+      ADD COLUMN report_created_at timestamptz,
       ADD COLUMN signature_path text,
       ADD COLUMN problem_description text,
       ADD COLUMN customer_request text,
@@ -70,6 +71,16 @@ beforeAll(async () => {
     CREATE POLICY "own labour" ON public.service_labour_entries FOR ALL TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
     CREATE POLICY "own material" ON public.service_material_entries FOR ALL TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
     CREATE POLICY "own extras" ON public.service_additional_costs FOR ALL TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
+    CREATE TABLE public.service_report_counters (
+      user_id uuid NOT NULL,
+      year integer NOT NULL,
+      month integer NOT NULL,
+      last_seq integer NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, year, month)
+    );
+    GRANT SELECT, INSERT, UPDATE ON public.service_report_counters TO authenticated;
+    ALTER TABLE public.service_report_counters ENABLE ROW LEVEL SECURITY;
+    CREATE POLICY "own report counters" ON public.service_report_counters FOR ALL TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
     INSERT INTO public.jobs (id, user_id, title, problem_description, signature_path)
     VALUES ('${jobId}', '${uid}', 'Ventil', 'Ventil tropft', 'sig.png');
   `);
@@ -108,5 +119,21 @@ describe("Regierapport SQL-Sicherung", () => {
     await expect(sql`UPDATE jobs SET report_number = 'RR-2026-12-99' WHERE id = ${jobId}::uuid`).rejects.toThrow(/Rapportnummer/);
     const [row] = await sql`SELECT report_number FROM jobs WHERE id = ${jobId}::uuid`;
     expect(row?.["report_number"]).toBe("RR-2026-12-01");
+  });
+
+  it("merkt den Ausgabebeginn nur bei einer neuen Rapportnummer", async () => {
+    const freshId = "33333333-3333-3333-3333-333333333333";
+    const historicalId = "44444444-4444-4444-4444-444444444444";
+    await sql`INSERT INTO jobs (id, user_id, title, report_number, report_created_at) VALUES (${freshId}::uuid, ${uid}::uuid, 'Neu', null, null)`;
+    await sql`INSERT INTO jobs (id, user_id, title, report_number, report_created_at, report_issued_at) VALUES (${historicalId}::uuid, ${uid}::uuid, 'Alt', 'RR-2025-01-01', '2025-01-02T10:00:00Z', null)`;
+    const [assigned] = await asUser((tx) => tx`SELECT assign_service_report_number(${freshId}::uuid) AS report_number`);
+    const [fresh] = await sql`SELECT report_number, report_issued_at, report_pdf_path FROM jobs WHERE id = ${freshId}::uuid`;
+    expect(assigned?.["report_number"]).toBe(fresh?.["report_number"]);
+    expect(fresh?.["report_issued_at"]).toBeTruthy();
+    expect(fresh?.["report_pdf_path"]).toBeNull();
+    const [again] = await asUser((tx) => tx`SELECT assign_service_report_number(${historicalId}::uuid) AS report_number`);
+    const [historical] = await sql`SELECT report_number, report_issued_at, report_pdf_path FROM jobs WHERE id = ${historicalId}::uuid`;
+    expect(again?.["report_number"]).toBe("RR-2025-01-01");
+    expect(historical).toMatchObject({ report_number: "RR-2025-01-01", report_issued_at: null, report_pdf_path: null });
   });
 });
