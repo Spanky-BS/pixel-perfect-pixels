@@ -32,6 +32,10 @@ const job = {
   offer_discount_percent: 0,
   offer_exclusions: null,
   offer_pricing_mode: "rubric",
+  signature_content_hash: null,
+  report_pdf_path: null,
+  report_content_hash: null,
+  report_issued_at: null,
 };
 
 describe("service report", () => {
@@ -76,6 +80,9 @@ describe("service report", () => {
     expect(m.technicianSignatureUrl).toBe(null);
     expect(m.technicianRole).toBe("Monteur");
     expect(m.problem).toContain("WC verstopft");
+    expect(m.notes).toBe("Siphon und Ablauf geprüft.");
+    expect(m.notes).not.toContain("intern");
+    expect(JSON.stringify(m)).not.toContain("intern");
     expect(m.extras.map((e) => e.name)).toEqual(["Fahrzeugpauschale", "Entsorgung"]);
   });
 

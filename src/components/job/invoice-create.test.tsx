@@ -342,6 +342,27 @@ describe("Auftrag 16: Rechnungserstellung absichern", () => {
     expect(invoices()[0].number).toBe(re(2));
   });
 
+  it("übernimmt bestätigte Standardpauschalen in die Regierechnung und lässt CHF 0 unverändert", async () => {
+    db().reset({
+      settings: [{ user_id: "u", company_name: "Firma A", company_street: "Firmenweg 3", company_zip: "4051", company_city: "Basel", iban: "CH9300762011623852957", vat_rate: 8.1, invoice_payment_days: 30, default_technician: "T", vehicle_fee: 45 }],
+      jobs: [{ id: "job", title: "Ventil", job_type: "service", status: "Offen", lifecycle_status: "active", created_at: "2026-12-01T10:00:00Z", customer_id: "c",
+        customers: { id: "c", company_name: "Muster AG", street: "Weg 1", zip: "4051", city: "Basel" } }],
+      service_labour_entries: [{ id: "s1", job_id: "job", description: "Ventil", hours: 2, hourly_rate: 130 }],
+      service_material_entries: [{ id: "m1", job_id: "job", description: "Dichtung", quantity: 1, unit: "Stk", sales_price: 40 }],
+      service_additional_costs: [{ id: "k", job_id: "job", kind: "Kleinmaterial", description: "Kleinmaterial", quantity: 1, price: 0 }],
+      customer_invoices: [],
+    });
+    const button = await openService();
+    fireEvent.click(button);
+    await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Rechnung erstellt"));
+    expect(db().rows("service_additional_costs").map((row) => [row.kind, Number(row.price)]).sort()).toEqual([
+      ["Entsorgung", 10],
+      ["Fahrzeugpauschale", 45],
+      ["Kleinmaterial", 0],
+    ]);
+    expect(invoices()[0]).toMatchObject({ kind: "schluss", net: 355 });
+  });
+
   it.each(["service_labour_entries", "service_material_entries", "service_additional_costs", "settings", "customer_invoices", "jobs"])("erstellt keine Regierechnung, wenn %s fehlt", async (table) => {
     serviceJob();
     const button = await openService();

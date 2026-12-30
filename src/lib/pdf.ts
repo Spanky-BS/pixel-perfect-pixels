@@ -5,19 +5,34 @@ type JsPdf = any;
 export async function elementToPdf(el: HTMLElement, filename: string, after?: (pdf: JsPdf) => Promise<void> | void): Promise<File> {
   const { default: html2pdf } = await import("html2pdf.js");
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let worker: any = html2pdf()
+  const worker: any = html2pdf()
     .set(({
       margin: [10, 10, 12, 10],
       filename: `${filename}.pdf`,
       image: { type: "jpeg", quality: 0.95 },
       html2canvas: { scale: 2, useCORS: true, backgroundColor: "#ffffff" },
       jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
-      pagebreak: { mode: ["css", "legacy"], avoid: ["tr", ".sr-tot", ".sr-sig"] },
+      pagebreak: { mode: ["css", "legacy"], avoid: ["tr", ".sr-tot", ".sr-sig", ".sr-sig-box"] },
     }) as Record<string, unknown>)
     .from(el);
-  if (after) worker = worker.toPdf().get("pdf").then((pdf: JsPdf) => after(pdf));
+  if (after) {
+    const pdf = await worker.toPdf().get("pdf");
+    await after(pdf);
+  }
   const blob: Blob = await worker.outputPdf("blob");
   return new File([blob], `${filename}.pdf`, { type: "application/pdf" });
+}
+
+/** Seitenzahlen für mehrseitige Regierapporte, ohne das bestehende Layout umzubauen. */
+export function stampServiceReportPages(pdf: JsPdf) {
+  const total = pdf.getNumberOfPages();
+  for (let page = 1; page <= total; page++) {
+    pdf.setPage(page);
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(8);
+    pdf.setTextColor(90, 107, 128);
+    pdf.text(`Seite ${page} von ${total}`, 200, 290, { align: "right" });
+  }
 }
 
 /** Adds the Swiss QR payment part (210 × 105 mm) at the bottom of a new A4 page. */

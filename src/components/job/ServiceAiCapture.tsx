@@ -144,6 +144,8 @@ export function ServiceAiCapture({
         qc.invalidateQueries({ queryKey: ["service_labour_entries", jobId] });
         qc.invalidateQueries({ queryKey: ["service_material_entries", jobId] });
         qc.invalidateQueries({ queryKey: ["service_additional_costs", jobId] });
+        const { invalidateServiceSignature } = await import("@/lib/service-report-issue");
+        await invalidateServiceSignature(jobId);
         qc.invalidateQueries({ queryKey: ["job", jobId] });
       } catch (e) {
         toast.error(e instanceof Error ? e.message : "Übernehmen fehlgeschlagen");

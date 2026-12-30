@@ -26,6 +26,7 @@ export type ServiceReportModel = {
   phone: string;
   email: string;
   problem: string;
+  notes: string;
   labour: ServiceReportLabour[];
   material: ServiceReportMaterial[];
   extras: ServiceReportExtra[];
@@ -125,6 +126,7 @@ export function buildServiceReport(input: {
   const reportDate = job.report_created_at || job.created_at;
   const site = address(job) || (customer ? address(customer) : "") || "–";
   const problem = [job.problem_description, job.customer_request].filter((s) => s?.trim()).join("\n\n") || "–";
+  const notes = job.completion_notes?.trim() || "";
 
   const person = contactPerson(customer);
   const signer = person !== "–" ? person : customerName(customer);
@@ -149,6 +151,7 @@ export function buildServiceReport(input: {
     phone: dash(customer?.phone),
     email: dash(customer?.email),
     problem,
+    notes,
     labour,
     material,
     extras,
@@ -184,7 +187,7 @@ body { font-family: "IBM Plex Sans", Helvetica, Arial, sans-serif; font-size: 10
 .sr-box dd { margin: 0; font-weight: 500; }
 .sr-sec { margin: 14px 0; }
 .sr-sec h3 { margin: 0 0 4px; padding: 0 0 4px; border-bottom: 1.5px solid #1e4d8c; color: #1e4d8c; font-size: 8.5pt; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
-.sr-sec p { margin: 0; padding: 4px 0 6px; white-space: pre-wrap; }
+.sr-sec p { margin: 0; padding: 4px 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sr-table { width: 100%; border-collapse: collapse; }
 .of-group { margin: 18px 0 6px; }
 .of-group-h { margin: 0 0 8px; padding: 0 0 5px; border-bottom: 1.5px solid #1e4d8c; color: #1e4d8c; font-size: 11pt; font-weight: 700; }
@@ -211,27 +214,39 @@ body { font-family: "IBM Plex Sans", Helvetica, Arial, sans-serif; font-size: 10
 .sr-sig { margin-top: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: end; }
 .sr-sig h3 { font-size: 8.5pt; color: #1e4d8c; margin: 0 0 6px; }
 .sr-sig p { margin: 0 0 6px; }
+.sr-sig {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.sr-tot, .sr-box, .sr-header {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
 .sr-sig-box {
-  width: 170px;
-  height: 68px;
+  width: 100%;
+  max-width: 240px;
+  min-height: 88px;
+  height: 96px;
   display: flex;
   align-items: flex-end;
   justify-content: flex-start;
   padding: 4px 6px 2px;
-  overflow: hidden;
+  overflow: visible;
 }
 .sr-sig-box img {
   display: block;
   max-width: 100%;
-  max-height: 100%;
+  max-height: 88px;
   width: auto;
   height: auto;
   object-fit: contain;
   object-position: left bottom;
 }
 .sr-sig-empty {
-  width: 170px;
-  height: 68px;
+  width: 100%;
+  max-width: 240px;
+  min-height: 88px;
+  height: 96px;
   display: flex;
   align-items: flex-end;
   color: #5a6b80;
@@ -246,6 +261,7 @@ body { font-family: "IBM Plex Sans", Helvetica, Arial, sans-serif; font-size: 10
   body { background: #fff; }
   .sr-page { width: auto; }
   thead { display: table-header-group; }
-  tr, img { break-inside: avoid; }
+  tr, img, .sr-sig, .sr-tot { break-inside: avoid; page-break-inside: avoid; }
+  .sr-foot .sr-page-label { display: none; }
 }
 `;

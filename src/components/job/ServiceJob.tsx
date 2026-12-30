@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -28,6 +28,9 @@ import { Row } from "@/components/job/Kalkulation";
 import { ServiceReportAction } from "@/components/job/ServiceReport";
 import { address, customerName, defaultTechnician, displayServiceStatus, formatCHF, formatDate, signedUrls, uploadMedia, type Customer, type Job } from "@/lib/app";
 import { isTravelLabour, serviceBill, serviceInvoiceLines, serviceInvoiceLabelsChanged } from "@/lib/service-billing";
+import { confirmMissingServiceDefaults, extrasForServiceDocuments } from "@/lib/service-defaults";
+import { invalidateServiceSignature } from "@/lib/service-report-issue";
+import { activeServiceSignaturePath, serviceReportPerformanceHash } from "@/lib/service-report-state";
 import { documentRateBlockReason, hoursError, settingsHourlyRate } from "@/lib/money";
 import { customerAddressText } from "@/lib/job-party";
 import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/Rechnung";
@@ -144,8 +147,8 @@ export function ServiceJobView({
               </button>
             </div>
             <div className="rounded-lg border border-border/80 bg-card px-3">
-              <ServiceVehicleFee jobId={job.id} startEdit={vehicleStart} onStarted={() => setVehicleStart(false)} />
-              <ServiceExtras jobId={job.id} hideQuickActions startWith={extraStart} onStarted={() => setExtraStart(null)} />
+              <ServiceVehicleFee jobId={job.id} startEdit={vehicleStart} onStarted={() => setVehicleStart(false)} proposeDefaults={!billed && st !== "Erledigt" && st !== "Abgesagt"} />
+              <ServiceExtras jobId={job.id} hideQuickActions startWith={extraStart} onStarted={() => setExtraStart(null)} proposeDefaults={!billed && st !== "Erledigt" && st !== "Abgesagt"} />
             </div>
           </section>
 
@@ -359,10 +362,11 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   const invoices = useCustomerInvoices(job.id);
   const s = settings.data;
   const vatRate = Number(s?.vat_rate ?? 8.1);
-  const b = serviceBill(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? [], vatRate);
-  const lines = serviceInvoiceLines(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? []);
-  const totals = invoiceTotals(sumLines(lines), vatRate, 0);
   const list = invoices.data ?? [];
+  const billingExtras = extrasForServiceDocuments(t.ext.data ?? [], Number(s?.vehicle_fee ?? 0), job, list);
+  const b = serviceBill(t.lab.data ?? [], t.mat.data ?? [], billingExtras, vatRate);
+  const lines = serviceInvoiceLines(t.lab.data ?? [], t.mat.data ?? [], billingExtras);
+  const totals = invoiceTotals(sumLines(lines), vatRate, 0);
   const inv = list.find((i) => i.kind === "schluss" && i.status !== "storniert");
   const editable = !!inv && invoiceEditable(inv);
   const outdated = editable && (Math.abs(Number(inv.amount_due) - totals.amountDue) >= 0.01 || serviceInvoiceLabelsChanged(inv.lines, lines));
@@ -376,9 +380,22 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
   const billingReady = [t.lab, t.mat, t.ext, invoices, settings].every((q) => q.data != null && !q.isError);
   const amounts = { lines: lines as never, net: totals.net, vat_rate: vatRate, vat: totals.vat, total: totals.total, akonto_deducted: 0, amount_due: totals.amountDue };
 
+  useEffect(() => {
+    let live = true;
+    void confirmMissingServiceDefaults(job.id).then((changed) => {
+      if (live && changed) void qc.invalidateQueries({ queryKey: ["service_additional_costs", job.id] });
+    }).catch((e) => { if (live) toast.error(e instanceof Error ? e.message : "Pauschalen konnten nicht bestätigt werden."); });
+    return () => { live = false; };
+  }, [job.id, qc]);
+
   async function create() {
     await creator.create("Rechnung erstellt", async (): Promise<NewInvoice | null> => {
       const stop = (message: string) => { toast.error(message); return null; };
+      try {
+        await confirmMissingServiceDefaults(job.id);
+      } catch {
+        return stop(BILLING_LOAD_FAILED);
+      }
       const fresh = await readServiceBilling(job.id);
       if (fresh.invoices.some((i) => i.kind === "schluss" && i.status !== "storniert")) {
         refresh();
@@ -466,16 +483,25 @@ function ServiceRapport({ job }: { job: ServiceJob }) {
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
   const t = useServiceTotals(job.id);
+  const invoices = useCustomerInvoices(job.id);
   const [notes, setNotes] = useState(job.completion_notes ?? "");
   const [sigOpen, setSigOpen] = useState(false);
+  const proposedExtras = extrasForServiceDocuments(t.ext.data ?? [], Number(settings.data?.vehicle_fee ?? 0), job, invoices.data ?? []);
+  const signaturePath = activeServiceSignaturePath(job, serviceReportPerformanceHash({
+    job: { ...job, completion_notes: notes },
+    customer: job.customers ?? null,
+    labour: t.lab.data ?? [],
+    material: t.mat.data ?? [],
+    extras: proposedExtras,
+  }));
   const sig = useQuery({
-    queryKey: ["sig", job.signature_path],
-    enabled: !!job.signature_path,
-    queryFn: async () => (await signedUrls([job.signature_path!]))[job.signature_path!] ?? null,
+    queryKey: ["sig", signaturePath],
+    enabled: !!signaturePath,
+    queryFn: async () => (await signedUrls([signaturePath!]))[signaturePath!] ?? null,
   });
   const status = displayServiceStatus(job.status);
   const vatRate = Number(settings.data?.vat_rate ?? 8.1);
-  const b = serviceBill(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? [], vatRate);
+  const b = serviceBill(t.lab.data ?? [], t.mat.data ?? [], proposedExtras, vatRate);
   const work = (t.lab.data ?? []).filter((r) => !isTravelLabour(r));
   const warnings = [
     !work.length ? "Keine Arbeitszeit erfasst" : null,
@@ -491,6 +517,8 @@ function ServiceRapport({ job }: { job: ServiceJob }) {
   }
 
   async function markDone() {
+    await confirmMissingServiceDefaults(job.id);
+    qc.invalidateQueries({ queryKey: ["service_additional_costs", job.id] });
     await patch({ status: "Erledigt", completion_notes: notes, lifecycle_status: "active", completed_at: new Date().toISOString() });
     toast.success("Auftrag erledigt – bleibt in den aktiven Aufträgen");
   }
@@ -508,7 +536,10 @@ function ServiceRapport({ job }: { job: ServiceJob }) {
         <p className="mt-1 text-sm text-muted-foreground">Vor der Abrechnung den Rapport prüfen und bei Bedarf unterschreiben lassen.</p>
       </div>
       <Field label="Rapportnotiz">
-        <Textarea className="min-h-24 text-base" value={notes} onChange={(e) => setNotes(e.target.value)} onBlur={() => notes !== (job.completion_notes ?? "") && patch({ completion_notes: notes })} />
+        <Textarea className="min-h-24 text-base" value={notes} onChange={(e) => setNotes(e.target.value)} onBlur={() => {
+          if (notes === (job.completion_notes ?? "")) return;
+          void patch({ completion_notes: notes }).then(() => invalidateServiceSignature(job.id)).catch((e) => toast.error(e instanceof Error ? e.message : "Fehler"));
+        }} />
       </Field>
       {job.report_number && (
         <section className="rounded-xl border bg-card p-4 text-sm">
@@ -518,7 +549,7 @@ function ServiceRapport({ job }: { job: ServiceJob }) {
       <section className="space-y-2">
         <h2 className="section-title">Unterschrift Kunde (optional)</h2>
         {sig.data ? <img src={sig.data} alt="Unterschrift" className="h-32 w-full rounded-xl border bg-card object-contain" /> : null}
-        <Button variant="outline" className="h-12 w-full" onClick={() => setSigOpen(true)}>{job.signature_path ? "Neu unterschreiben" : "Unterschrift erfassen"}</Button>
+        <Button variant="outline" className="h-12 w-full" onClick={() => setSigOpen(true)}>{signaturePath ? "Neu unterschreiben" : "Unterschrift erfassen"}</Button>
       </section>
       <section data-workflow-target="service-complete" tabIndex={-1} className="space-y-4">
       <ServiceReportAction job={job} />
@@ -549,8 +580,27 @@ function ServiceRapport({ job }: { job: ServiceJob }) {
             <SignaturePad
               onSave={async (blob) => {
                 try {
+                  if (notes !== (job.completion_notes ?? "")) await patch({ completion_notes: notes });
+                  await confirmMissingServiceDefaults(job.id);
+                  const [labour, material, extras, fresh] = await Promise.all([
+                    supabase.from("service_labour_entries").select("*").eq("job_id", job.id),
+                    supabase.from("service_material_entries").select("*").eq("job_id", job.id),
+                    supabase.from("service_additional_costs").select("*").eq("job_id", job.id),
+                    supabase.from("jobs").select("*, customers(*)").eq("id", job.id).single(),
+                  ]);
+                  if (labour.error || material.error || extras.error || fresh.error || !fresh.data) throw new Error("Leistungsstand konnte nicht gelesen werden.");
                   const path = await uploadMedia(job.id, blob, "png");
-                  await patch({ signature_path: path });
+                  await patch({
+                    signature_path: path,
+                    signature_content_hash: serviceReportPerformanceHash({
+                      job: { ...fresh.data, completion_notes: notes },
+                      customer: fresh.data.customers ?? job.customers ?? null,
+                      labour: labour.data ?? [],
+                      material: material.data ?? [],
+                      extras: extras.data ?? [],
+                    }),
+                  });
+                  qc.invalidateQueries({ queryKey: ["service_additional_costs", job.id] });
                   setSigOpen(false);
                 } catch (e) {
                   toast.error(e instanceof Error ? e.message : "Fehler");

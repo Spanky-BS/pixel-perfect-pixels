@@ -7,7 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { PdfPreview } from "@/components/job/PdfPreview";
 import { formatCHF, signedUrls, type Customer, type Job } from "@/lib/app";
-import { settingsQuery } from "@/lib/queries";
+import { customerInvoicesQuery, settingsQuery } from "@/lib/queries";
 import { useServiceTotals } from "@/components/job/ServiceSections";
 import {
   SERVICE_REPORT_CSS,
@@ -16,12 +16,21 @@ import {
   type ServiceReportModel,
 } from "@/lib/service-report";
 import { trimSignatureImage } from "@/lib/signature";
-import { downloadFile, elementToPdf } from "@/lib/pdf";
+import { downloadFile, elementToPdf, stampServiceReportPages } from "@/lib/pdf";
 import { greeting, sendPdfByMail, signature } from "@/lib/mail";
 import { signatureOf } from "@/lib/company";
 import { DocumentHeader } from "@/components/job/DocumentHeader";
 import { documentRateBlockReason } from "@/lib/money";
 import { serviceBill } from "@/lib/service-billing";
+import { confirmMissingServiceDefaults, extrasForServiceDocuments } from "@/lib/service-defaults";
+import { downloadServiceReportOriginal, storeServiceReportOriginal } from "@/lib/service-report-issue";
+import {
+  activeServiceSignaturePath,
+  issuedServiceReportHash,
+  mayStoreServiceReportOriginal,
+  serviceReportOriginalMatches,
+  serviceReportPerformanceHash,
+} from "@/lib/service-report-state";
 
 type JobForReport = Job & { customers?: Customer | null };
 
@@ -65,7 +74,6 @@ function TotalsBox({ model }: { model: ServiceReportModel }) {
 }
 
 export function ServiceReportDocument({ model }: { model: ServiceReportModel }) {
-  const pageLabel = "Seite 1 von 1";
   return (
     <div className="sr-page">
       <DocumentHeader company={model.company} />
@@ -98,6 +106,13 @@ export function ServiceReportDocument({ model }: { model: ServiceReportModel }) 
         <h3>Auftrag / Problemstellung</h3>
         <p>{model.problem}</p>
       </section>
+
+      {model.notes ? (
+        <section className="sr-sec">
+          <h3>Rapportnotiz</h3>
+          <p>{model.notes}</p>
+        </section>
+      ) : null}
 
       {model.labour.length > 0 && (
         <section className="sr-sec">
@@ -219,7 +234,7 @@ export function ServiceReportDocument({ model }: { model: ServiceReportModel }) 
 
       <footer className="sr-foot">
         <span>Digital erstellt via {model.companyName} Service-App</span>
-        <span>{pageLabel}</span>
+        <span className="sr-page-label" />
       </footer>
     </div>
   );
@@ -280,28 +295,42 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
   const t = useServiceTotals(job.id);
+  const invoices = useQuery(customerInvoicesQuery(job.id));
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [rapportNr, setRapportNr] = useState(job.report_number);
+  const [issuedHere, setIssuedHere] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setRapportNr(job.report_number);
   }, [job.report_number]);
 
+  const proposedExtras = extrasForServiceDocuments(t.ext.data ?? [], Number(settings.data?.vehicle_fee ?? 0), job, invoices.data ?? []);
+  const performanceHash = serviceReportPerformanceHash({
+    job,
+    customer: job.customers ?? null,
+    labour: t.lab.data ?? [],
+    material: t.mat.data ?? [],
+    extras: proposedExtras,
+  });
+  const [signatureCleared, setSignatureCleared] = useState(false);
+  const signaturePath = signatureCleared ? null : activeServiceSignaturePath(job, performanceHash);
   const ready = canGenerateServiceReport({
     labour: t.lab.data ?? [],
     material: t.mat.data ?? [],
-    extras: t.ext.data ?? [],
-    signaturePath: job.signature_path,
+    extras: proposedExtras,
+    signaturePath,
   });
-  const bill = serviceBill(t.lab.data ?? [], t.mat.data ?? [], t.ext.data ?? [], Number(settings.data?.vat_rate ?? 8.1));
+  const bill = serviceBill(t.lab.data ?? [], t.mat.data ?? [], proposedExtras, Number(settings.data?.vat_rate ?? 8.1));
   const releaseBlocked = documentRateBlockReason(bill.unresolvedRates, bill.invalidQuantities);
+  const issuedHash = issuedServiceReportHash(performanceHash, rapportNr ?? job.report_number, signaturePath);
+  const originalCurrent = serviceReportOriginalMatches(job, issuedHash);
 
   const sig = useQuery({
-    queryKey: ["sig", job.signature_path],
-    enabled: open && !!job.signature_path,
-    queryFn: async () => (await signedUrls([job.signature_path!]))[job.signature_path!] ?? null,
+    queryKey: ["sig", signaturePath],
+    enabled: open && !!signaturePath,
+    queryFn: async () => (await signedUrls([signaturePath!]))[signaturePath!] ?? null,
   });
   const techPath = settings.data?.technician_signature_path ?? null;
   const techSig = useQuery({
@@ -347,31 +376,36 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
       settings: settings.data ?? null,
       labour: t.lab.data ?? [],
       material: t.mat.data ?? [],
-      extras: t.ext.data ?? [],
-      signatureUrl: customerSig,
+      extras: proposedExtras,
+      signatureUrl: signaturePath ? customerSig : null,
       technicianSignatureUrl: techSigUrl,
     });
-  }, [open, job, rapportNr, reportCreatedAt, settings.data, t.lab.data, t.mat.data, t.ext.data, customerSig, techSigUrl]);
+  }, [open, job, rapportNr, reportCreatedAt, settings.data, t.lab.data, t.mat.data, proposedExtras, signaturePath, customerSig, techSigUrl]);
 
   const loading = open && (
-    settings.isLoading || t.lab.isLoading || t.mat.isLoading || t.ext.isLoading
-    || (!!job.signature_path && (sig.isLoading || (!!sig.data && customerSig == null)))
+    settings.isLoading || invoices.isLoading || t.lab.isLoading || t.mat.isLoading || t.ext.isLoading
+    || (!!signaturePath && (sig.isLoading || (!!sig.data && customerSig == null)))
     || (!!techPath && (techSig.isLoading || (!!techSig.data && techSigUrl == null)))
   );
 
   async function finalizeReport() {
     if (releaseBlocked) throw new Error(releaseBlocked);
     if (!settings.data) throw new Error("Einstellungen konnten nicht geladen werden. Bitte erneut versuchen.");
-    if (rapportNr || job.report_number) return rapportNr ?? job.report_number;
+    const assignedNow = !(rapportNr || job.report_number);
+    await confirmMissingServiceDefaults(job.id);
+    void qc.invalidateQueries({ queryKey: ["service_additional_costs", job.id] });
+    const current = await supabase.from("jobs").select("signature_path").eq("id", job.id).maybeSingle();
+    if (!current.data?.signature_path) flushSync(() => { setSignatureCleared(true); setCustomerSig(null); });
+    if (!assignedNow) return { nr: (rapportNr ?? job.report_number)!, assignedNow: false };
     const { data, error } = await supabase.rpc("assign_service_report_number", { p_job_id: job.id });
     if (error) throw error;
     const { data: row, error: readError } = await supabase.from("jobs").select("report_number, report_created_at").eq("id", job.id).single();
     if (readError) throw readError;
     const nr = row.report_number ?? data;
-    flushSync(() => { setRapportNr(nr); setReportCreatedAt(row.report_created_at); });
+    flushSync(() => { setRapportNr(nr); setReportCreatedAt(row.report_created_at); setIssuedHere(true); });
     void qc.invalidateQueries({ queryKey: ["job", job.id] });
     void qc.invalidateQueries({ queryKey: ["jobs"] });
-    return nr;
+    return { nr, assignedNow: true };
   }
 
   function htmlOf() {
@@ -383,7 +417,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
   async function onPrint() {
     setBusy(true);
     try {
-      await finalizeReport();
+      await makePdf(true);
       printHtml(htmlOf());
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Drucken fehlgeschlagen");
@@ -392,20 +426,51 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
     }
   }
 
-  async function makePdf(finalize = false) {
+  async function renderPdf(filename: string) {
     if (!pageRef.current || !model) throw new Error("Rapport nicht bereit");
-    const nr = finalize ? await finalizeReport() : null;
-    return elementToPdf(pageRef.current, nr ? `Regierapport-${nr}` : model.filename);
+    return elementToPdf(pageRef.current, filename, (pdf) => { stampServiceReportPages(pdf); });
+  }
+
+  async function makePdf(finalize = false) {
+    if (!finalize) {
+      if (originalCurrent && job.report_pdf_path) {
+        return downloadServiceReportOriginal(job.report_pdf_path, `Regierapport-${job.report_number ?? "original"}.pdf`);
+      }
+      return renderPdf(model?.filename ?? "Regierapport");
+    }
+    if (originalCurrent && job.report_pdf_path && (rapportNr || job.report_number)) {
+      return downloadServiceReportOriginal(job.report_pdf_path, `Regierapport-${rapportNr ?? job.report_number}.pdf`);
+    }
+    const issued = await finalizeReport();
+    await qc.invalidateQueries({ queryKey: ["service_additional_costs", job.id] });
+    await qc.invalidateQueries({ queryKey: ["job", job.id] });
+    const file = await renderPdf(`Regierapport-${issued.nr}`);
+    if (mayStoreServiceReportOriginal({ report_number: job.report_number, report_pdf_path: job.report_pdf_path }, issued.assignedNow || issuedHere || !!job.report_pdf_path)) {
+      const [{ data: labour }, { data: material }, { data: extras }, { data: fresh }] = await Promise.all([
+        supabase.from("service_labour_entries").select("*").eq("job_id", job.id),
+        supabase.from("service_material_entries").select("*").eq("job_id", job.id),
+        supabase.from("service_additional_costs").select("*").eq("job_id", job.id),
+        supabase.from("jobs").select("*, customers(*)").eq("id", job.id).single(),
+      ]);
+      const hash = issuedServiceReportHash(
+        serviceReportPerformanceHash({ job: fresh ?? job, customer: fresh?.customers ?? job.customers ?? null, labour: labour ?? [], material: material ?? [], extras: extras ?? [] }),
+        issued.nr,
+        fresh?.signature_path ?? signaturePath,
+      );
+      await storeServiceReportOriginal(job.id, file, hash);
+      void qc.invalidateQueries({ queryKey: ["job", job.id] });
+    }
+    return file;
   }
 
   async function onDownload() {
     setBusy(true);
-    const t = toast.loading("PDF wird erstellt…");
+    const toastId = toast.loading("PDF wird erstellt…");
     try {
       downloadFile(await makePdf(true));
-      toast.success("PDF gespeichert", { id: t });
+      toast.success("PDF gespeichert", { id: toastId });
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Download fehlgeschlagen", { id: t });
+      toast.error(e instanceof Error ? e.message : "Download fehlgeschlagen", { id: toastId });
     } finally {
       setBusy(false);
     }
@@ -414,11 +479,11 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
   async function onShare() {
     if (!model) return;
     setBusy(true);
-    const t = toast.loading("PDF wird erstellt…");
+    const toastId = toast.loading("PDF wird erstellt…");
     try {
       const file = await makePdf(true);
       const nr = file.name.replace(/^Regierapport-/, "").replace(/\.pdf$/, "");
-      toast.dismiss(t);
+      toast.dismiss(toastId);
       const company = model.company;
       const sender = { ...company, technician: model.technician };
       await sendPdfByMail(file, {
@@ -427,7 +492,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
         body: `${greeting(job.customers)}\n\nIm Anhang erhalten Sie unseren Regierapport ${nr} für «${model.title}».\n\n${signature(signatureOf(sender))}`,
       });
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Teilen fehlgeschlagen", { id: t });
+      toast.error(e instanceof Error ? e.message : "Teilen fehlgeschlagen", { id: toastId });
     } finally {
       setBusy(false);
     }
@@ -444,7 +509,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
         <style>{SERVICE_REPORT_CSS}</style>
         <div ref={pageRef} style={{ background: "#fff" }}><ServiceReportDocument model={model} /></div>
       </div>}
-      <PdfPreview title="Regierapport" description={rapportNr || job.report_number ? "Aktueller Stand – wird durch das Anschauen nicht versendet." : "Vorschau – Rapportnummer erst beim Speichern, Teilen oder Drucken."} open={open} onOpenChange={setOpen} ready={!loading && !!model} makeFile={() => makePdf()} onDownload={() => onDownload()} onMail={() => onShare()} onPrint={onPrint} />
+      <PdfPreview title="Regierapport" description={originalCurrent ? "Gesichertes Original – unverändert und durch das Anschauen nicht versendet." : rapportNr || job.report_number ? "Aktueller Stand – wird durch das Anschauen nicht versendet." : "Vorschau – Rapportnummer erst beim Speichern, Teilen oder Drucken."} open={open} onOpenChange={setOpen} ready={!loading && !!model} makeFile={() => makePdf()} onDownload={() => onDownload()} onMail={() => onShare()} onPrint={onPrint} />
     </>
   );
 }

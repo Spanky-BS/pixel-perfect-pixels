@@ -85,6 +85,7 @@ export async function addCatalogHitAsExtraMaterial(jobId: string, hit: CatalogHi
 export async function addCatalogHitToService(jobId: string, hit: CatalogHit, markupPercent: number) {
   const { uid, product } = await snapshotHit(hit);
   const ek = Number(product.purchase_price ?? 0);
+  const { invalidateServiceSignature } = await import("@/lib/service-report-issue");
   const { error } = await supabase.from("service_material_entries").insert({
     user_id: uid,
     job_id: jobId,
@@ -97,4 +98,5 @@ export async function addCatalogHitToService(jobId: string, hit: CatalogHit, mar
     supplier_article_no: hit.supplierArticleNumber,
   });
   if (error) throw error;
+  await invalidateServiceSignature(jobId);
 }

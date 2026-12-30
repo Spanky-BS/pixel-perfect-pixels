@@ -12,7 +12,10 @@ import { customerInvoicesQuery, customersQuery, invalidateJobDocuments, settings
 import { nextSiteOnCustomerChange, partyChangeBlockReason, siteFromCustomer, siteFromParts } from "@/lib/job-party";
 import { EXTRA_COST_KINDS, VEHICLE_KIND, defaultTechnician, unitOptions, formatCHF, formatDate, signedUrls, uploadMedia, type Job } from "@/lib/app";
 import { cropCanvasInk } from "@/lib/signature";
-import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, missingServiceExtras, serviceExtraLabel } from "@/lib/service-billing";
+import { isTravelLabour, isVehicleExtra, pickVehicleExtra, SERVICE_EXTRA_DEFAULTS, serviceExtraLabel } from "@/lib/service-billing";
+import { missingVehicleExtra } from "@/lib/service-defaults";
+import { missingServiceExtras } from "@/lib/service-billing";
+import { invalidateServiceSignature } from "@/lib/service-report-issue";
 import { classifyHourlyRate, hoursError, hourlyRateError, isBillablePrice, isBillableQuantity, lineAmount, materialPriceError, priceError, quantityError, settingsHourlyRate, sumAmounts } from "@/lib/money";
 import type { Product } from "@/lib/products";
 import { librarySalesPrice } from "@/lib/material-capture";
@@ -124,7 +127,7 @@ export function ServiceLabour({
       {work.map((r) => (
         <ItemCard key={r.id} title={String(r["description"] || "–")} right={classifyHourlyRate(r["hourly_rate"]).rate == null ? "Ansatz fehlt" : formatCHF(lineAmount(Number(r["hours"]) || 0, classifyHourlyRate(r["hourly_rate"]).rate!))}
           sub={[`${Number(r["hours"])} h × ${classifyHourlyRate(r["hourly_rate"]).rate == null ? "Ansatz fehlt" : formatCHF(classifyHourlyRate(r["hourly_rate"]).rate!)}`, r["technician"] as string, r["start_at"] ? formatDate(r["start_at"] as string, true) : null].filter(Boolean).join(" · ")}
-          onEdit={() => setD(r)} onDelete={async () => { await supabase.from("service_labour_entries").delete().eq("id", r.id!); refresh(); }} />
+          onEdit={() => setD(r)} onDelete={async () => { await supabase.from("service_labour_entries").delete().eq("id", r.id!); await invalidateServiceSignature(jobId); refresh(); }} />
       ))}
       {!work.length && <Empty text="Noch keine Arbeitszeit erfasst." />}
       {work.length > 0 && <div className="rounded-lg bg-muted px-4 py-2"><Row label="Arbeitsstunden" value={`${workHours} h`} /><Row label="Arbeit total" value={formatCHF(workTotal)} bold /></div>}
@@ -137,6 +140,7 @@ export function ServiceLabour({
         const savedRate = classifyHourlyRate(d?.["hourly_rate"]).rate;
         if (savedRate == null) return;
         await saveRow("service_labour_entries", { ...d!, hourly_rate: savedRate });
+        await invalidateServiceSignature(jobId);
         refresh();
         setD(null);
       }}>
@@ -210,7 +214,7 @@ export function ServiceMaterial({
       {(mat.data ?? []).map((r) => (
         <ItemCard key={r.id} title={String(r["description"] || "–")} right={formatCHF(Number(r["quantity"]) * Number(r["sales_price"]))}
           sub={[`${Number(r["quantity"])} ${r["unit"]} × ${formatCHF(Number(r["sales_price"]))}`, r["supplier"] as string, r["supplier_article_no"] as string].filter(Boolean).join(" · ")}
-          onEdit={() => { setBasis(basisOf(r)); setD(r); }} onDelete={async () => { await supabase.from("service_material_entries").delete().eq("id", r.id!); refresh(); }} />
+          onEdit={() => { setBasis(basisOf(r)); setD(r); }} onDelete={async () => { await supabase.from("service_material_entries").delete().eq("id", r.id!); await invalidateServiceSignature(jobId); refresh(); }} />
       ))}
       {!mat.data?.length && <Empty text="Noch kein Material erfasst." />}
       {(mat.data?.length ?? 0) > 0 && <div className="rounded-lg bg-muted px-4 py-2"><Row label="Material total" value={formatCHF(material)} bold /></div>}
@@ -240,6 +244,7 @@ export function ServiceMaterial({
         const priceErr = materialPriceError(salesPrice);
         if (priceErr) throw new Error(priceErr);
         await saveRow("service_material_entries", { ...d!, sales_price: Number(salesPrice), quantity: Number(d!["quantity"] ?? 1) });
+        await invalidateServiceSignature(jobId);
         refresh();
         setD(null);
       }}>
@@ -295,42 +300,15 @@ export function ServiceMaterial({
 }
 
 // ---------- Vehicle flat fee ----------
-const seedingVehicle = new Set<string>();
-
-export function ServiceVehicleFee({ jobId, startEdit, onStarted }: { jobId: string; startEdit?: boolean; onStarted?: () => void }) {
+export function ServiceVehicleFee({ jobId, startEdit, onStarted, proposeDefaults = true }: { jobId: string; startEdit?: boolean; onStarted?: () => void; proposeDefaults?: boolean }) {
   const qc = useQueryClient();
   const settings = useQuery(settingsQuery());
   const { ext } = useServiceTotals(jobId);
   const [editing, setEditing] = useState(false);
   const row = pickVehicleExtra(ext.data ?? []);
   const [amount, setAmount] = useState("");
-
-  useEffect(() => {
-    const settingsRow = settings.data;
-    if (!ext.data || row || !settingsRow || seedingVehicle.has(jobId)) return;
-    seedingVehicle.add(jobId);
-    void (async () => {
-      try {
-        const { data } = await supabase.from("service_additional_costs").select("id, kind").eq("job_id", jobId);
-        const existing = (data ?? []).some((r) => r.kind === VEHICLE_KIND || r.kind === "Anfahrt");
-        if (existing) return;
-        const price = Number(settingsRow.vehicle_fee ?? 0);
-        const { error } = await supabase.from("service_additional_costs").insert({
-          job_id: jobId,
-          kind: VEHICLE_KIND,
-          description: VEHICLE_KIND,
-          quantity: 1,
-          price,
-        });
-        if (error) toast.error(error.message);
-        else await qc.invalidateQueries({ queryKey: ["service_additional_costs", jobId] });
-      } finally {
-        seedingVehicle.delete(jobId);
-      }
-    })();
-  }, [ext.data, row, settings.data, jobId, qc]);
-
-  const value = row ? Number(row["quantity"]) * Number(row["price"]) : Number(settings.data?.vehicle_fee ?? 0);
+  const proposal = proposeDefaults ? missingVehicleExtra(ext.data ?? [], Number(settings.data?.vehicle_fee ?? 0)) : null;
+  const value = row ? Number(row["quantity"]) * Number(row["price"]) : Number(proposal?.price ?? 0);
 
   useEffect(() => {
     if (!startEdit) return;
@@ -352,6 +330,7 @@ export function ServiceVehicleFee({ jobId, startEdit, onStarted }: { jobId: stri
       });
       if (error) return toast.error(error.message);
     }
+    await invalidateServiceSignature(jobId);
     setEditing(false);
     qc.invalidateQueries({ queryKey: ["service_additional_costs", jobId] });
   }
@@ -383,56 +362,25 @@ export function ServiceVehicleFee({ jobId, startEdit, onStarted }: { jobId: stri
 }
 
 // ---------- Additional costs ----------
-const seedingExtras = new Set<string>();
 export function ServiceExtras({
   jobId,
   hideQuickActions,
   startWith,
   onStarted,
+  proposeDefaults = true,
 }: {
   jobId: string;
   hideQuickActions?: boolean;
   startWith?: string | null;
   onStarted?: () => void;
+  proposeDefaults?: boolean;
 }) {
   const qc = useQueryClient();
   const { ext } = useServiceTotals(jobId);
   const [d, setD] = useState<AnyRow | null>(null);
-  const initialized = useRef<string | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["service_additional_costs", jobId] });
   const defaults = SERVICE_EXTRA_DEFAULTS;
-  useEffect(() => {
-    if (!ext.data || initialized.current === jobId || seedingExtras.has(jobId)) return;
-    seedingExtras.add(jobId);
-    void (async () => {
-      try {
-        const [job, invoices, existing] = await Promise.all([
-          supabase.from("jobs").select("status, lifecycle_status").eq("id", jobId).single(),
-          supabase.from("customer_invoices").select("id").eq("job_id", jobId).neq("status", "storniert").limit(1),
-          supabase.from("service_additional_costs").select("kind").eq("job_id", jobId),
-        ]);
-        if (job.error) throw job.error;
-        if (invoices.error) throw invoices.error;
-        if (existing.error) throw existing.error;
-        // Never alter an already billed, completed or archived service job automatically.
-        if (["Verrechnet", "Erledigt", "Abgesagt"].includes(job.data.status) || job.data.lifecycle_status !== "active" || invoices.data.length) {
-          initialized.current = jobId;
-          return;
-        }
-        const missing = missingServiceExtras(existing.data);
-        if (missing.length) {
-          const { error } = await supabase.from("service_additional_costs").insert(missing.map((r) => ({ ...r, job_id: jobId })));
-          if (error) throw error;
-          await qc.invalidateQueries({ queryKey: ["service_additional_costs", jobId] });
-        }
-        initialized.current = jobId;
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Pauschalen konnten nicht gespeichert werden.");
-      } finally {
-        seedingExtras.delete(jobId);
-      }
-    })();
-  }, [ext.data, jobId, qc]);
+  const proposed: AnyRow[] = proposeDefaults ? missingServiceExtras(ext.data ?? []).map((row) => ({ ...row, job_id: jobId })) : [];
   useEffect(() => {
     if (!startWith) return;
     const k = startWith;
@@ -440,7 +388,8 @@ export function ServiceExtras({
     onStarted?.();
   }, [startWith]);
   const other = (ext.data ?? []).filter((r) => !isVehicleExtra(r));
-  const otherTotal = other.reduce((s, r) => s + Number(r["quantity"]) * Number(r["price"]), 0);
+  const shown = [...other, ...proposed];
+  const otherTotal = shown.reduce((s, r) => s + Number(r["quantity"]) * Number(r["price"]), 0);
 
   return (
     <section className="space-y-2">
@@ -455,26 +404,30 @@ export function ServiceExtras({
         </>
       )}
       {hideQuickActions ? null : <h3 className="text-sm font-medium">Zusatzkosten</h3>}
-      {other.map((r) => (
-        <ItemCard key={r.id} title={serviceExtraLabel(r)} right={formatCHF(Number(r["quantity"]) * Number(r["price"]))}
+      {[...other, ...proposed].map((r) => (
+        <ItemCard key={String(r.id ?? `vorschlag-${r["kind"]}`)} title={serviceExtraLabel(r)} right={formatCHF(Number(r["quantity"]) * Number(r["price"]))}
           sub={`${Number(r["quantity"])} × ${formatCHF(Number(r["price"]))}`}
           onEdit={() => setD(r)} onDelete={async () => {
-            const query = Object.hasOwn(defaults, String(r["kind"]))
-              ? supabase.from("service_additional_costs").update({ price: 0, quantity: 1 }).eq("id", r.id!)
-              : supabase.from("service_additional_costs").delete().eq("id", r.id!);
+            const query = !r.id
+              ? supabase.from("service_additional_costs").insert({ job_id: jobId, kind: String(r["kind"] ?? ""), description: String(r["description"] ?? ""), quantity: 1, price: 0 })
+              : Object.hasOwn(defaults, String(r["kind"]))
+                ? supabase.from("service_additional_costs").update({ price: 0, quantity: 1 }).eq("id", r.id!)
+                : supabase.from("service_additional_costs").delete().eq("id", r.id!);
             const { error } = await query;
             if (error) return toast.error(error.message);
+            await invalidateServiceSignature(jobId);
             refresh();
           }} />
       ))}
-      {!other.length && <Empty text="Keine Zusatzkosten erfasst." />}
-      {other.length > 0 && <div className="rounded-lg bg-muted px-4 py-2"><Row label="Zusatzkosten total" value={formatCHF(otherTotal)} bold /></div>}
+      {!shown.length && <Empty text="Keine Zusatzkosten erfasst." />}
+      {shown.length > 0 && <div className="rounded-lg bg-muted px-4 py-2"><Row label="Zusatzkosten total" value={formatCHF(otherTotal)} bold /></div>}
       <EditSheet title="Zusatzkosten" row={d} onClose={() => setD(null)} onSave={async () => {
         const qtyErr = quantityError(d?.["quantity"] ?? 1);
         if (qtyErr) throw new Error(qtyErr);
         const priceErr = priceError(d?.["price"] ?? 0);
         if (priceErr) throw new Error(priceErr);
         await saveRow("service_additional_costs", d!);
+        await invalidateServiceSignature(jobId);
         refresh();
         setD(null);
       }}>
@@ -527,6 +480,11 @@ export function ServiceOrder({ job, onSaved }: { job: Job; onSaved?: () => void 
     if ((siteChanged || customerChanged) && lockReason) return toast.error(lockReason);
     const { error } = await supabase.from("jobs").update({ ...d, customer_id: customerId || null }).eq("id", job.id);
     if (error) return toast.error(error.message);
+    const signedContentChanged = d.problem_description !== (job.problem_description ?? "")
+      || d.customer_request !== (job.customer_request ?? "")
+      || siteChanged
+      || customerChanged;
+    if (signedContentChanged) await invalidateServiceSignature(job.id);
     toast.success("Gespeichert");
     await invalidateJobDocuments(qc, job.id);
     onSaved?.();

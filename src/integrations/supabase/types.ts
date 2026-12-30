@@ -479,6 +479,10 @@ export type Database = {
           report_created_at: string | null
           report_number: string | null
           signature_path: string | null
+          signature_content_hash: string | null
+          report_pdf_path: string | null
+          report_content_hash: string | null
+          report_issued_at: string | null
           status: string
           street: string | null
           title: string
@@ -512,6 +516,10 @@ export type Database = {
           report_created_at?: string | null
           report_number?: string | null
           signature_path?: string | null
+          signature_content_hash?: string | null
+          report_pdf_path?: string | null
+          report_content_hash?: string | null
+          report_issued_at?: string | null
           status?: string
           street?: string | null
           title: string
@@ -544,6 +552,10 @@ export type Database = {
           report_created_at?: string | null
           report_number?: string | null
           signature_path?: string | null
+          signature_content_hash?: string | null
+          report_pdf_path?: string | null
+          report_content_hash?: string | null
+          report_issued_at?: string | null
           status?: string
           street?: string | null
           title?: string
@@ -1775,6 +1787,10 @@ export type Database = {
         Args: { p_job_id: string }
         Returns: string
       }
+      issue_service_report_original: {
+        Args: { p_job_id: string; p_pdf_path: string; p_content_hash: string }
+        Returns: Database["public"]["Tables"]["jobs"]["Row"]
+      }
       begin_save_operation: {
         Args: { p_job_id: string; p_kind: string; p_operation_id: string }
         Returns: boolean
@@ -1849,6 +1865,10 @@ export type Database = {
           report_created_at: string | null
           report_number: string | null
           signature_path: string | null
+          signature_content_hash: string | null
+          report_pdf_path: string | null
+          report_content_hash: string | null
+          report_issued_at: string | null
           status: string
           street: string | null
           title: string
