@@ -1296,15 +1296,8 @@ export type Database = {
       }
       settings: {
         Row: {
-          account_holder: string | null
           akonto_payment_days: number
-          company_city: string | null
-          company_email: string | null
           company_name: string
-          company_phone: string | null
-          company_street: string | null
-          company_website: string | null
-          company_zip: string | null
           currency: string
           default_hourly_rate: number
           default_material_markup: number
@@ -1333,15 +1326,8 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
-          account_holder?: string | null
           akonto_payment_days?: number
-          company_city?: string | null
-          company_email?: string | null
           company_name?: string
-          company_phone?: string | null
-          company_street?: string | null
-          company_website?: string | null
-          company_zip?: string | null
           currency?: string
           default_hourly_rate?: number
           default_material_markup?: number
@@ -1369,15 +1355,8 @@ export type Database = {
           vehicle_fee?: number
         }
         Update: {
-          account_holder?: string | null
           akonto_payment_days?: number
-          company_city?: string | null
-          company_email?: string | null
           company_name?: string
-          company_phone?: string | null
-          company_street?: string | null
-          company_website?: string | null
-          company_zip?: string | null
           currency?: string
           default_hourly_rate?: number
           default_material_markup?: number
