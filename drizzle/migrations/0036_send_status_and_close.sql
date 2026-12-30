@@ -1,6 +1,7 @@
 -- Auftrag 19: Freigabe, tatsächlichen Versand und Zahlung trennen.
 -- Offertstände entstehen weiter über release_offer, gelten aber erst mit sent_at als versendet.
 -- Schlussrechnung und Auftragsabschluss werden gemeinsam gespeichert.
+-- Storno der Schlussrechnung öffnet einen abgeschlossenen Auftrag wieder.
 -- Bestehende Offerten, Rechnungen, Zahlungen und abgeschlossene Aufträge bleiben unverändert.
 
 CREATE OR REPLACE FUNCTION public.protect_offer_version()
@@ -375,6 +376,115 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.cancel_customer_invoice(
+  p_invoice_id uuid,
+  p_reason text,
+  p_credit_number text,
+  p_snapshot jsonb
+)
+RETURNS public.customer_invoices
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  uid uuid := auth.uid();
+  inv public.customer_invoices%ROWTYPE;
+  credit public.customer_invoices%ROWTYPE;
+  reason text := btrim(COALESCE(p_reason, ''));
+  issued date := current_date;
+  credit_lines jsonb;
+  credit_snapshot jsonb;
+  base jsonb;
+BEGIN
+  IF uid IS NULL THEN
+    RAISE EXCEPTION 'Nicht angemeldet';
+  END IF;
+  IF reason = '' THEN
+    RAISE EXCEPTION 'Stornogrund fehlt';
+  END IF;
+  SELECT * INTO inv FROM public.customer_invoices WHERE id = p_invoice_id AND user_id = uid FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Rechnung nicht gefunden';
+  END IF;
+  IF inv.released_at IS NULL THEN
+    RAISE EXCEPTION 'Nur freigegebene Rechnungen können storniert werden';
+  END IF;
+  IF inv.status = 'storniert' OR inv.kind = 'storno' THEN
+    RAISE EXCEPTION 'Rechnung ist bereits storniert';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.customer_invoices WHERE cancels_invoice_id = inv.id) THEN
+    RAISE EXCEPTION 'Rechnung ist bereits storniert';
+  END IF;
+  IF inv.kind = 'akonto' AND EXISTS (
+    SELECT 1 FROM public.customer_invoices
+    WHERE job_id = inv.job_id AND user_id = uid AND kind = 'schluss'
+      AND released_at IS NOT NULL AND status <> 'storniert'
+  ) THEN
+    RAISE EXCEPTION 'Akonto zuerst über die Schlussrechnung klären';
+  END IF;
+  IF COALESCE(p_credit_number, '') = '' OR p_credit_number NOT LIKE 'GS-%' THEN
+    RAISE EXCEPTION 'Stornobeleg unvollständig';
+  END IF;
+
+  credit_lines := public.negate_invoice_lines(inv.lines);
+  base := CASE
+    WHEN inv.snapshot IS NOT NULL AND jsonb_typeof(inv.snapshot) = 'object' THEN inv.snapshot
+    WHEN p_snapshot IS NOT NULL AND jsonb_typeof(p_snapshot) = 'object' THEN p_snapshot
+    ELSE '{}'::jsonb
+  END;
+  credit_snapshot := base || jsonb_build_object(
+    'schema', 1,
+    'number', p_credit_number,
+    'kind', 'storno',
+    'job_id', inv.job_id,
+    'invoice_date', issued,
+    'due_date', issued,
+    'title', 'Storno ' || inv.number,
+    'billing_address', COALESCE(base->>'billing_address', inv.billing_address, ''),
+    'lines', credit_lines,
+    'rubric_texts', COALESCE(inv.rubric_texts, '{}'::jsonb),
+    'terms_text', inv.terms_text,
+    'net', -inv.net,
+    'vat_rate', inv.vat_rate,
+    'vat', -inv.vat,
+    'rounding', -COALESCE((base->>'rounding')::numeric, inv.total - (inv.net + inv.vat)),
+    'total', -inv.total,
+    'akonto_deducted', -inv.akonto_deducted,
+    'amount_due', -inv.amount_due,
+    'qr', 'null'::jsonb,
+    'cancels_number', inv.number,
+    'cancel_reason', reason
+  );
+
+  PERFORM set_config('app.invoice_guard', 'cancel', true);
+  INSERT INTO public.customer_invoices (
+    user_id, job_id, kind, number, invoice_date, due_date, title, lines, net, vat_rate, vat, total,
+    akonto_deducted, amount_due, status, billing_address, terms_text, rubric_texts,
+    snapshot, released_at, cancels_invoice_id, cancel_reason
+  ) VALUES (
+    uid, inv.job_id, 'storno', p_credit_number, issued, issued, 'Storno ' || inv.number,
+    credit_lines, -inv.net, inv.vat_rate, -inv.vat, -inv.total,
+    -inv.akonto_deducted, -inv.amount_due, 'offen', inv.billing_address, inv.terms_text, COALESCE(inv.rubric_texts, '{}'::jsonb),
+    credit_snapshot, now(), inv.id, reason
+  )
+  RETURNING * INTO credit;
+
+  UPDATE public.customer_invoices SET
+    status = 'storniert',
+    cancelled_at = now(),
+    cancel_reason = reason
+  WHERE id = inv.id;
+
+  -- Nach Storno der Schlussrechnung muss der Auftrag wieder offen sein, damit die Ersatzrechnung versendet und abgeschlossen werden kann.
+  IF inv.kind = 'schluss' THEN
+    PERFORM public.reopen_job_after_send_correction(inv.job_id);
+  END IF;
+
+  RETURN credit;
+END;
+$$;
+
 REVOKE EXECUTE ON FUNCTION public.protect_offer_version() FROM PUBLIC, anon;
 REVOKE EXECUTE ON FUNCTION public.release_offer(uuid, text, integer, jsonb, uuid) FROM PUBLIC, anon;
 REVOKE EXECUTE ON FUNCTION public.create_customer_invoice(uuid, uuid, jsonb) FROM PUBLIC, anon;
@@ -382,9 +492,11 @@ REVOKE EXECUTE ON FUNCTION public.set_offer_sent(uuid, boolean) FROM PUBLIC, ano
 REVOKE EXECUTE ON FUNCTION public.reopen_job_after_send_correction(uuid) FROM PUBLIC, anon;
 REVOKE EXECUTE ON FUNCTION public.set_invoice_sent(uuid, boolean) FROM PUBLIC, anon;
 REVOKE EXECUTE ON FUNCTION public.close_job_with_sent_invoice(uuid) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.cancel_customer_invoice(uuid, text, text, jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.release_offer(uuid, text, integer, jsonb, uuid) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.create_customer_invoice(uuid, uuid, jsonb) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.set_offer_sent(uuid, boolean) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.reopen_job_after_send_correction(uuid) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.set_invoice_sent(uuid, boolean) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.close_job_with_sent_invoice(uuid) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.cancel_customer_invoice(uuid, text, text, jsonb) TO authenticated, service_role;

@@ -39,6 +39,8 @@ import { RechnungWorkspace } from "./Rechnung";
 import { ServiceBilling } from "./ServiceJob";
 import { OfferteWorkspace } from "./Offerte";
 import { JobCloseBar } from "./JobCloseBar";
+import { ProjectWorkflowGuide } from "./ProjectWorkflowGuide";
+import { ServiceJobView } from "./ServiceJob";
 import { buildOfferSnapshot } from "@/lib/offer-snapshot";
 import { OFFER_BILLING_TEXT } from "@/lib/offer-editor";
 import { isActiveJob } from "@/lib/lifecycle";
@@ -229,5 +231,102 @@ describe("Auftrag 19: Versandstatus und Abschluss", () => {
     await waitFor(() => expect(quotes()[0].sent_at).toBeTruthy());
     fireEvent.click(await screen.findByRole("button", { name: "Versand zurücknehmen" }));
     await waitFor(() => expect(quotes()[0].sent_at).toBeFalsy());
+  });
+
+  it("lässt eine ältere versendete Offertversion die Markierung der aktuellen Version zu", async () => {
+    job().status = "Offerte";
+    db().tables.quotations = [];
+    mount(<OfferteWorkspace job={job()} jobId="job" onEditLabour={() => {}} onEditMaterial={() => {}} onViewSources={() => {}} onConfirmed={() => {}} onDeclined={() => {}} />);
+    const mail = await screen.findByRole("button", { name: "Per E-Mail senden" });
+    await waitFor(() => expect(mail).toBeEnabled());
+    await settle();
+    fireEvent.click(mail);
+    await waitFor(() => expect(quotes()).toHaveLength(1));
+    fireEvent.click(await screen.findByRole("button", { name: "Als versendet markieren" }));
+    await waitFor(() => expect(quotes()[0].sent_at).toBeTruthy());
+    const firstSent = quotes()[0].sent_at;
+    cleanup();
+    db().rows("labour_items")[0].hours = 12;
+    mount(<OfferteWorkspace job={job()} jobId="job" onEditLabour={() => {}} onEditMaterial={() => {}} onViewSources={() => {}} onConfirmed={() => {}} onDeclined={() => {}} />);
+    const mailAgain = await screen.findByRole("button", { name: "Per E-Mail senden" });
+    await waitFor(() => expect(mailAgain).toBeEnabled());
+    await settle();
+    fireEvent.click(mailAgain);
+    await waitFor(() => expect(quotes()).toHaveLength(2));
+    expect(await screen.findByText("Noch nicht versendet")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Als versendet markieren" }));
+    await waitFor(() => expect(quotes().find((q) => q.version === 2)?.sent_at).toBeTruthy());
+    expect(quotes().find((q) => q.version === 1)?.sent_at).toBe(firstSent);
+    fireEvent.click(await screen.findByRole("button", { name: "Versand zurücknehmen" }));
+    await waitFor(() => expect(quotes().find((q) => q.version === 2)?.sent_at).toBeFalsy());
+    expect(quotes().find((q) => q.version === 1)?.sent_at).toBe(firstSent);
+  });
+
+  it("blockiert «Als versendet markieren» bei fehlenden Preisen wie die Offertfreigabe", async () => {
+    job().status = "Offerte";
+    db().tables.quotations = [];
+    db().rows("material_requirements")[0].products = { id: "p", name: "Wand-WC", sales_price: null, purchase_price: null, markup: null };
+    mount(<OfferteWorkspace job={job()} jobId="job" onEditLabour={() => {}} onEditMaterial={() => {}} onViewSources={() => {}} onConfirmed={() => {}} onDeclined={() => {}} />);
+    const mark = await screen.findByRole("button", { name: "Als versendet markieren" });
+    await waitFor(() => expect(mark).toBeEnabled());
+    fireEvent.click(mark);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalled());
+    expect(quotes()).toHaveLength(0);
+    expect(h.toast.error.mock.calls.some((c) => /ohne Preis/.test(String(c[0])))).toBe(true);
+    cleanup();
+    db().rows("material_requirements")[0].products = { id: "p", name: "Wand-WC", sales_price: 500, purchase_price: null, markup: null };
+    db().rows("labour_items")[0].hours = -1;
+    mount(<OfferteWorkspace job={job()} jobId="job" onEditLabour={() => {}} onEditMaterial={() => {}} onViewSources={() => {}} onConfirmed={() => {}} onDeclined={() => {}} />);
+    const markInvalid = await screen.findByRole("button", { name: "Als versendet markieren" });
+    await waitFor(() => expect(markInvalid).toBeEnabled());
+    fireEvent.click(markInvalid);
+    await waitFor(() => expect(h.toast.error.mock.calls.some((c) => /Negative|ungültig/.test(String(c[0])))).toBe(true));
+    expect(quotes()).toHaveLength(0);
+  });
+
+  it("öffnet den Auftrag nach Storno der Schlussrechnung wieder, damit die Ersatzrechnung abgeschlossen werden kann", async () => {
+    await createAndReleaseSchluss();
+    const close = await screen.findByRole("button", { name: "Versendet – Projekt abschliessen" });
+    await waitFor(() => expect(close).toBeEnabled());
+    fireEvent.click(close);
+    await waitFor(() => expect(job().lifecycle_status).toBe("completed"));
+    cleanup();
+    mount(<LiveInvoice />);
+    await screen.findByText("Rechnungsbetrag");
+    fireEvent.click(await screen.findByRole("button", { name: "Stornieren" }));
+    fireEvent.change(await screen.findByPlaceholderText("z.B. falscher Betrag"), { target: { value: "Betrag falsch" } });
+    fireEvent.click(screen.getByRole("button", { name: "Stornierung bestätigen" }));
+    await waitFor(() => expect(invoices().find((i) => i.kind === "schluss")?.status).toBe("storniert"));
+    expect(job().lifecycle_status).toBe("active");
+    expect(isActiveJob(job())).toBe(true);
+  });
+
+  it("zeigt bei Projekt und Regie nur den echten Abschlussbutton und nach Abschluss keine erneute Aufforderung", async () => {
+    await createAndReleaseSchluss();
+    cleanup();
+    mount(<><ProjectWorkflowGuide jobId="job" step="Rechnung" persisted="Rechnung" onSelect={() => {}} /><LiveInvoice /></>);
+    expect(await screen.findAllByRole("button", { name: "Versendet – Projekt abschliessen" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Schlussrechnung prüfen" })).toBeTruthy();
+    cleanup();
+
+    db().reset({
+      settings: [{ user_id: "u", company_name: "Firma A", company_street: "Firmenweg 3", company_zip: "4051", company_city: "Basel", iban: "CH9300762011623852957", vat_rate: 8.1, invoice_payment_days: 30, default_technician: "T" }],
+      jobs: [{ id: "job", title: "Ventil", job_type: "service", status: "Verrechnet", lifecycle_status: "completed", report_number: "RR-1", created_at: "2026-12-01T10:00:00Z", street: "Weg 1", zip: "4051", city: "Basel", customers: { company_name: "Muster AG", street: "Weg 1", zip: "4051", city: "Basel", email: "a@example.com" } }],
+      service_labour_entries: [{ id: "s1", job_id: "job", description: "Ventil", hours: 2, hourly_rate: 130 }],
+      service_material_entries: [],
+      service_additional_costs: [],
+      customer_invoices: [{
+        id: "inv", job_id: "job", kind: "schluss", number: "RE-2026-010", status: "offen", title: "Ventil", lines: [],
+        net: 260, vat_rate: 8.1, vat: 21.06, total: 281.05, amount_due: 281.05, akonto_deducted: 0,
+        invoice_date: "2026-12-01", due_date: "2026-12-31", released_at: "2026-12-01T10:00:00Z", sent_at: "2026-12-02T10:00:00Z",
+        snapshot: { number: "RE-2026-010" }, pdf_path: "u/job/inv/a.pdf",
+      }],
+    });
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    window.scrollTo = vi.fn();
+    mount(<ServiceJobView job={job()} startWithBilling onUpload={() => {}} onCamera={() => {}} onVoice={() => {}} onText={() => {}} onPhotoFiles={async () => {}} onDeleted={() => {}} />);
+    await screen.findByText("Schlussrechnung versendet · Auftrag abgeschlossen");
+    expect(screen.queryByRole("button", { name: "Versendet – Auftrag abschliessen" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rechnung prüfen" })).toBeNull();
   });
 });

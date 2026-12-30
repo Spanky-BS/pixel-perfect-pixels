@@ -354,6 +354,15 @@ export function createBatchDb() {
           snapshot, released_at: db.stamp(), cancels_invoice_id: inv.id, cancel_reason: reason, pdf_path: null,
         });
         update("customer_invoices", inv.id, { status: "storniert", cancelled_at: db.stamp(), cancel_reason: reason });
+        if (inv.kind === "schluss") {
+          const job = db.rows("jobs").find((r) => r.id === inv.job_id);
+          if (job && job.lifecycle_status !== "cancelled" && job.status !== "Abgesagt") {
+            if (job.job_type === "service" && job.status === "Verrechnet") update("jobs", job.id, { status: "Erledigt", lifecycle_status: "active", completed_at: null });
+            else if (job.job_type !== "service" && (job.lifecycle_status === "completed" || job.status === "Abgeschlossen")) {
+              update("jobs", job.id, { lifecycle_status: "active", completed_at: null, status: job.status === "Abgeschlossen" ? "Rechnung" : job.status });
+            }
+          }
+        }
         return structuredClone(credit);
       },
       release_offer: () => structuredClone(releaseOfferInDb(db.rows("quotations"), args, {

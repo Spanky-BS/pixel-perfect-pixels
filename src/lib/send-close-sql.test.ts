@@ -98,6 +98,26 @@ describe("Auftrag 19: Versand und Abschluss in der Datenbank", () => {
     expect(reopened).toMatchObject({ lifecycle_status: "active", sent_at: null, status: "offen" });
   });
 
+  it("öffnet den Auftrag nach Storno der Schlussrechnung wieder", async () => {
+    const job = randomUUID();
+    const op = randomUUID();
+    await sql`INSERT INTO jobs (id, user_id, job_type, status, lifecycle_status) VALUES (${job}::uuid, ${uid}::uuid, 'project', 'Ausführung', 'active')`;
+    await sql`INSERT INTO quotations (user_id, job_id, status) VALUES (${uid}::uuid, ${job}::uuid, 'Bestätigt')`;
+    const payload = {
+      kind: "schluss", invoice_date: "2026-12-28", due_date: "2027-01-27", title: "Bad", lines: [{ amount: 100, price: 100 }],
+      net: 100, vat_rate: 8.1, vat: 8.1, total: 108.1, akonto_deducted: 0, amount_due: 108.1, billing_address: "Muster AG",
+    };
+    await asUser((tx) => tx`SELECT create_customer_invoice(${job}::uuid, ${op}::uuid, ${tx.json(payload as never)})`);
+    await sql`ALTER TABLE customer_invoices DISABLE TRIGGER t_protect_customer_invoice`;
+    await sql`UPDATE customer_invoices SET released_at = now(), snapshot = jsonb_build_object('number', number), pdf_path = 'x' WHERE id = ${op}::uuid`;
+    await sql`ALTER TABLE customer_invoices ENABLE TRIGGER t_protect_customer_invoice`;
+    await asUser((tx) => tx`SELECT close_job_with_sent_invoice(${op}::uuid)`);
+    expect((await sql`SELECT lifecycle_status FROM jobs WHERE id = ${job}::uuid`)[0]).toMatchObject({ lifecycle_status: "completed" });
+    await asUser((tx) => tx`SELECT cancel_customer_invoice(${op}::uuid, 'Betrag falsch', 'GS-2026-001', '{}'::jsonb)`);
+    expect((await sql`SELECT lifecycle_status, completed_at FROM jobs WHERE id = ${job}::uuid`)[0]).toMatchObject({ lifecycle_status: "active", completed_at: null });
+    expect((await sql`SELECT status FROM customer_invoices WHERE id = ${op}::uuid`)[0]).toMatchObject({ status: "storniert" });
+  });
+
   it("schliesst den Regieauftrag nicht schon mit der Rechnung und ein Akonto nicht den Auftrag", async () => {
     const job = randomUUID();
     const invoice = randomUUID();

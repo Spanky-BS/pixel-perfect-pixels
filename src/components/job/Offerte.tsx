@@ -104,8 +104,6 @@ export function OfferteWorkspace({
   const doc = stored?.snapshot ?? draft;
   const { totals, vat_rate: vatRate, valid_days: validDays, discount_percent: offerDiscount, rubric_texts: texts, exclusions, itemized } = doc;
   const rows = stored ? snapshotRows(doc, jobId, locked ? undefined : liveRows) : liveRows;
-  const lastSent = (sent.data ?? []).map((q) => q.sent_at).filter(Boolean).sort().at(-1) ?? null;
-  const sendTarget = confirmed ?? latest;
   const expectedVersion = latest?.version ?? 0;
   const candidates = versions.filter((v) => v.status === "Versendet");
   const needsChoice = candidates.length > 1 || (candidates.length === 1 && !stored);
@@ -211,7 +209,7 @@ export function OfferteWorkspace({
         </div>
         <div className="flex items-center justify-between border-t border-primary-foreground/15 px-5 py-2.5 text-sm">
           <span className="opacity-80">{locked ? "Vom Kunden bestätigt" : `Gültig ${validDays} Tage`}</span>
-          <span className="opacity-80">{lastSent ? `Versendet ${formatDate(lastSent)}` : "Noch nicht versendet"}</span>
+          <span className="opacity-80">{stored?.sentAt ? `Versendet ${formatDate(stored.sentAt)}` : "Noch nicht versendet"}</span>
         </div>
       </section>
 
@@ -311,16 +309,25 @@ export function OfferteWorkspace({
         }}
       />
       <OfferSendActions
-        sentAt={sendTarget?.sentAt ?? lastSent}
+        sentAt={stored?.sentAt ?? null}
         disabled={!ready || releasing}
         onMark={async () => {
+          if (!ready) {
+            toast.error("Offertpositionen werden noch geladen.");
+            return;
+          }
+          const blocked = offerReleaseBlockReason((stored?.snapshot ?? draft).totals);
+          if (blocked) {
+            toast.error(blocked);
+            return;
+          }
           if (releasingRef.current) return;
           releasingRef.current = true;
           setReleasing(true);
           try {
-            let id = sendTarget?.id;
-            if (!id || (!locked && !stored && latest && !unchanged)) {
-              const row = await release("send", stored?.snapshot ?? draft);
+            let id = stored?.id;
+            if (!id) {
+              const row = await release("send", draft);
               id = row.id;
             }
             if (!id) throw new Error("Offertstand konnte nicht gespeichert werden. Bitte erneut versuchen.");
@@ -336,13 +343,12 @@ export function OfferteWorkspace({
           }
         }}
         onUnmark={async () => {
-          const marked = [...versions].filter((v) => v.sentAt).sort((a, b) => String(a.sentAt).localeCompare(String(b.sentAt))).at(-1) ?? sendTarget;
-          if (!marked?.id) return;
+          if (!stored?.id) return;
           if (releasingRef.current) return;
           releasingRef.current = true;
           setReleasing(true);
           try {
-            await setOfferSent(marked.id, false);
+            await setOfferSent(stored.id, false);
             await invalidateJobDocuments(qc, jobId);
             toast.success("Versandmarkierung zurückgenommen");
           } catch (e) {

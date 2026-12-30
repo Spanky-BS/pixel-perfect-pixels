@@ -16,7 +16,7 @@ describe("Projektführung", () => {
   });
   it("führt erst mit einer Rechnung zum gemeinsamen Versand- und Projektabschluss", () => {
     expect(projectGuidance("Rechnung", true, false).target).toBe("project-invoice");
-    expect(projectGuidance("Rechnung", true, true)).toMatchObject({ target: "project-complete", label: "Versendet – Projekt abschliessen" });
+    expect(projectGuidance("Rechnung", true, true)).toMatchObject({ target: "project-complete", label: "Schlussrechnung prüfen" });
     expect(projectGuidance("Rechnung", true, true).next).toBeUndefined();
   });
 });
@@ -35,6 +35,6 @@ describe("Regieführung", () => {
     expect(serviceGuidance("abrechnung", true).target).toBe("service-billing");
   });
   it("führt nach der Rechnung nicht in einen vierten Schritt", () => {
-    expect(serviceGuidance("abrechnung", true).label).toBe("Versendet – Auftrag abschliessen");
+    expect(serviceGuidance("abrechnung", true).label).toBe("Rechnung prüfen");
   });
 });
