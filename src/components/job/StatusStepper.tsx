@@ -2,6 +2,10 @@ import { useEffect, useRef } from "react";
 import { Check } from "lucide-react";
 import { normalizeStatus, stepLabel, stepsFor } from "@/lib/app";
 
+function projectStep(type: string, status: string) {
+  return type !== "service" && status === "Abgeschlossen" ? "Rechnung" : status;
+}
+
 /**
  * Workflow stepper. Clicking a step only changes the view (`onSelect`).
  * Persisted job status is never changed here — only explicit business actions do that.
@@ -18,8 +22,8 @@ export function StatusStepper({
   onSelect: (s: string) => void;
 }) {
   const steps = stepsFor(type);
-  const persisted = normalizeStatus(type, status);
-  const view = selected ? normalizeStatus(type, selected) : persisted;
+  const persisted = projectStep(type, normalizeStatus(type, status));
+  const view = projectStep(type, selected ? normalizeStatus(type, selected) : persisted);
   const persistedIdx = Math.max(0, steps.indexOf(persisted));
   const viewIdx = Math.max(0, steps.indexOf(view));
   return (

@@ -253,6 +253,13 @@
       "when": 1798631331777,
       "tag": "0035_apply_company_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798642800000,
+      "tag": "0036_send_status_and_close",
+      "breakpoints": true
     }
   ]
 }

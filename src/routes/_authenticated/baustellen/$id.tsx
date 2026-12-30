@@ -11,14 +11,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { CustomerPicker, Field } from "@/components/CustomerForm";
 import { nextSiteOnCustomerChange, partyChangeBlockReason, siteFromCustomer, siteFromParts } from "@/lib/job-party";
 import { DocumentList, NotesList, PhotoAssignSheet, PhotoGallery, SourceFilesSheet, classifyUpload, useCaptureSheets, useDocumentUpload, useFileInputs, usePhotoUpload } from "@/components/job/CaptureSection";
-import { MaterialEditor, MaterialList, useMaterials } from "@/components/job/MaterialList";
-import { LabourEditor, LabourList, useLabour } from "@/components/job/LabourList";
+import { MaterialEditor } from "@/components/job/MaterialList";
+import { LabourEditor } from "@/components/job/LabourList";
 import { customerInvoicesQuery, customersQuery, invalidateJobDocuments, quotationsQuery, settingsQuery } from "@/lib/queries";
 import { StatusStepper } from "@/components/job/StatusStepper";
 import { ProjectWorkflowGuide } from "@/components/job/ProjectWorkflowGuide";
 import { OpenQuestions } from "@/components/job/AiAnalysis";
 import { CostEstimate } from "@/components/job/CostEstimate";
-import { Row } from "@/components/job/Kalkulation";
 import { Nachkalkulation } from "@/components/job/Nachkalkulation";
 import { SupplierInvoices } from "@/components/job/SupplierInvoices";
 import { ServiceJobView } from "@/components/job/ServiceJob";
@@ -31,8 +30,8 @@ import { confirmedOffer } from "@/lib/offer-snapshot";
 import { deleteJobIfAllowed } from "@/lib/invoice-release";
 import { settingsHourlyRate } from "@/lib/money";
 import { StatusBadge } from "@/components/Brand";
-import { cancelJob, completeJob, isActiveJob, lifecycleLabel, lifecycleOf } from "@/lib/lifecycle";
-import { unitSalesPrice } from "@/lib/products";
+import { cancelJob, isActiveJob, lifecycleLabel, lifecycleOf } from "@/lib/lifecycle";
+import { JobCloseBar } from "@/components/job/JobCloseBar";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 export const Route = createFileRoute("/_authenticated/baustellen/$id")({
@@ -119,7 +118,7 @@ function JobPage() {
   const c = j.customers;
   const service = j.job_type === "service";
   const persisted = normalizeStatus(j.job_type, j.status);
-  const viewStep = selectedWorkflowStep ?? persisted;
+  const viewStep = selectedWorkflowStep ?? (persisted === "Abgeschlossen" ? "Rechnung" : persisted);
   const offerConfirmed = hasOfferConfirmation(offerQuotes.data);
   const hasFinalInvoice = (offerInvoices.data ?? []).some((i) => i.kind === "schluss" && i.status !== "storniert");
   const offerLocked = !!confirmedOffer(offerQuotes.data) || isOfferLocked(j.status) && (offerConfirmed || hasFinalInvoice || !offerQuotes.data || !offerInvoices.data);
@@ -270,17 +269,6 @@ function JobPage() {
             setSelectedWorkflowStep(isOfferLocked(j.status) ? persisted : "Ausführung");
             toast.success(isOfferLocked(j.status) ? "Offerte bestätigt" : "Offerte bestätigt – Ausführung");
           }}
-          onComplete={async () => {
-            if (!confirm("Projekt wirklich abschliessen? Es erscheint danach im Archiv.")) return;
-            try {
-              await completeJob(id);
-              toast.success("Projekt abgeschlossen");
-              qc.invalidateQueries({ queryKey: ["job", id] });
-              qc.invalidateQueries({ queryKey: ["jobs"] });
-            } catch (e) {
-              toast.error(e instanceof Error ? e.message : "Abschliessen fehlgeschlagen");
-            }
-          }}
           onDeleted={() => navigate({ to: "/baustellen" })}
           onWantsOffer={async () => {
             const curIdx = PROJECT_STEPS.indexOf(persisted as (typeof PROJECT_STEPS)[number]);
@@ -369,7 +357,6 @@ function ProjectStepContent({
   onAddPhoto,
   onPhotoFiles,
   onConfirmOffer,
-  onComplete,
   onDeleted,
   onWantsOffer,
   onSkipEstimate,
@@ -388,7 +375,6 @@ function ProjectStepContent({
   onAddPhoto: () => void;
   onPhotoFiles: (files: FileList | File[] | null) => Promise<void> | void;
   onConfirmOffer: () => Promise<void>;
-  onComplete: () => void;
   onDeleted: () => void;
   onWantsOffer: () => void;
   onSkipEstimate: () => void;
@@ -438,24 +424,8 @@ function ProjectStepContent({
         />
       );
     case "Rechnung":
-      return <AbrechnungStep job={job} />;
     case "Abgeschlossen":
-      return (
-        <div className="space-y-4">
-          <section className="space-y-2 rounded-xl border bg-card p-4">
-            <h2 className="section-title">Abschluss</h2>
-            <p className="text-sm text-muted-foreground">Ansicht – das Projekt ist erst abgeschlossen, wenn Sie unten bestätigen.</p>
-            <Row label="Projekt" value={job.title} />
-            <Row label="Kunde" value={customerName(job.customers)} />
-            <Row label="Adresse" value={address(job) || "–"} />
-            <Row label="Workflow" value={job.status} />
-            <Row label="Lebenszyklus" value={lifecycleLabel(lifecycleOf(job))} />
-            {job.completed_at && <Row label="Abgeschlossen" value={formatDate(job.completed_at, true)} />}
-            {job.cancelled_at && <Row label="Abgesagt" value={formatDate(job.cancelled_at, true)} />}
-          </section>
-          {isActiveJob(job) && <CompletionChecklist jobId={jobId} onComplete={onComplete} />}
-        </div>
-      );
+      return <AbrechnungStep job={job} />;
     default:
       return (
         <p className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
@@ -466,9 +436,23 @@ function ProjectStepContent({
 }
 
 function AbrechnungStep({ job }: { job: Job & { customers?: Partial<Customer> | null } }) {
+  const invoices = useCustomerInvoices(job.id);
+  const open = useQuery({
+    queryKey: ["open", job.id],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("open_questions").select("id, status").eq("job_id", job.id);
+      if (error) throw error;
+      return data;
+    },
+  });
+  const openCount = (open.data ?? []).filter((o) => o.status === "offen").length;
   return (
     <div className="space-y-4">
       <RechnungWorkspace job={job} />
+      {openCount > 0 && isActiveJob(job) && (
+        <p className="rounded-lg border border-warning bg-warning/15 px-3 py-2 text-sm">{openCount} offene Punkte vorhanden</p>
+      )}
+      <JobCloseBar job={job} invoices={invoices.data} />
       <details className="group rounded-xl border border-border bg-card">
         <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between px-4 text-sm font-medium text-muted-foreground">
           Intern: Lieferantenrechnungen & Nachkalkulation
@@ -480,45 +464,6 @@ function AbrechnungStep({ job }: { job: Job & { customers?: Partial<Customer> | 
         </div>
       </details>
     </div>
-  );
-}
-
-function CompletionChecklist({ jobId, onComplete }: { jobId: string; onComplete: () => void }) {
-  const materials = useMaterials(jobId);
-  const labour = useLabour(jobId);
-  const open = useQuery({
-    queryKey: ["open", jobId],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("open_questions").select("id, status").eq("job_id", jobId);
-      if (error) throw error;
-      return data;
-    },
-  });
-  const openCount = (open.data ?? []).filter((o) => o.status === "offen").length;
-  const quotes = useQuery(quotationsQuery(jobId));
-  const unpriced = confirmedOffer(quotes.data) ? 0 : (materials.data ?? []).filter((m) => m.source !== "execution" && m.source !== "estimate").filter((m) => {
-    const raw = (m as { products?: { purchase_price: number | null; sales_price: number | null; markup: number | null } | { purchase_price: number | null; sales_price: number | null; markup: number | null }[] | null }).products;
-    const p = Array.isArray(raw) ? raw[0] : raw;
-    return !p || unitSalesPrice(p) == null;
-  }).length;
-  const noLabour = !(labour.data ?? []).length;
-  const invoices = useCustomerInvoices(jobId);
-  const hasSchluss = (invoices.data ?? []).some((i) => i.kind === "schluss" && i.status !== "storniert");
-  const warnings = [
-    openCount ? `${openCount} offene Punkte vorhanden` : null,
-    unpriced ? `${unpriced} Materialpositionen ohne Preis` : null,
-    noLabour ? "Keine Arbeitszeiten erfasst" : null,
-    hasSchluss ? null : "Noch keine Schlussrechnung erstellt",
-  ].filter(Boolean) as string[];
-  return (
-    <section data-workflow-target="project-complete" tabIndex={-1} className="space-y-3 rounded-xl border bg-card p-4">
-      {warnings.length > 0 && (
-        <div className="space-y-1 rounded-lg border border-warning bg-warning/15 p-3 text-sm">
-          {warnings.map((w) => <p key={w}>{w}</p>)}
-        </div>
-      )}
-      <Button className="h-14 w-full text-base font-semibold" onClick={onComplete}>Projekt abschliessen</Button>
-    </section>
   );
 }
 

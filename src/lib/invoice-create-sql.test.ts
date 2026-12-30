@@ -94,6 +94,8 @@ beforeAll(async () => {
   notices.length = 0;
   await sql.unsafe(file("drizzle/migrations/0030_secure_invoice_creation.sql"));
   await sql.unsafe(file("drizzle/migrations/0032_deduct_released_akontos.sql"));
+  await sql`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lifecycle_status text NOT NULL DEFAULT 'active', ADD COLUMN IF NOT EXISTS cancelled_at timestamptz`;
+  await sql.unsafe(file("drizzle/migrations/0036_send_status_and_close.sql"));
 }, 30000);
 
 afterAll(async () => {
@@ -217,12 +219,13 @@ describe("Auftrag 16: Rechnungserstellung in der Datenbank", () => {
     expect(second["number"]).toBe(invoiceNumber(2, "GS", Number(today!["y"])));
   });
 
-  it("schliesst Regieaufträge mit der Rechnung ab und lässt nach Storno neu ausstellen", async () => {
+  it("schliesst Regieaufträge nicht mit der Rechnung und lässt nach Storno neu ausstellen", async () => {
     const job = await newJob("service", "Erledigt", false);
     await sql`UPDATE jobs SET completed_at = '2026-12-01T10:00:00Z' WHERE id = ${job}::uuid`;
     const first = await create(job);
-    const [row] = await sql`SELECT status, completed_at FROM jobs WHERE id = ${job}::uuid`;
-    expect(row!["status"]).toBe("Verrechnet");
+    const [row] = await sql`SELECT status, completed_at, lifecycle_status FROM jobs WHERE id = ${job}::uuid`;
+    expect(row!["status"]).toBe("Erledigt");
+    expect(row!["lifecycle_status"]).toBe("active");
     expect(new Date(row!["completed_at"] as string).toISOString()).toBe("2026-12-01T10:00:00.000Z");
     await expect(create(job)).rejects.toThrow(/bereits eine Schlussrechnung/);
     await release(first.id);
@@ -231,7 +234,7 @@ describe("Auftrag 16: Rechnungserstellung in der Datenbank", () => {
     expect(seqOf(second.number)).toBe(seqOf(first.number) + 1);
     const open = await newJob("service", "Offen", false);
     await create(open);
-    expect((await sql`SELECT completed_at FROM jobs WHERE id = ${open}::uuid`)[0]!["completed_at"]).not.toBeNull();
+    expect((await sql`SELECT status, completed_at FROM jobs WHERE id = ${open}::uuid`)[0]).toMatchObject({ status: "Offen", completed_at: null });
   });
 
   it("lässt Status abgeschlossener Projekte und Zugriffsrechte unverändert", async () => {

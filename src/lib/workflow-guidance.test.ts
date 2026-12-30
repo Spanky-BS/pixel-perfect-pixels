@@ -14,9 +14,10 @@ describe("Projektführung", () => {
     expect(projectGuidance("Grobkosten", false, false)).toMatchObject({ next: "Offerte", label: "Weiter zur Offerte" });
     expect(projectGuidance("Grobkosten", false, false).target).toBeUndefined();
   });
-  it("führt erst mit einer Rechnung zum Abschluss", () => {
+  it("führt erst mit einer Rechnung zum gemeinsamen Versand- und Projektabschluss", () => {
     expect(projectGuidance("Rechnung", true, false).target).toBe("project-invoice");
-    expect(projectGuidance("Rechnung", true, true).next).toBe("Abgeschlossen");
+    expect(projectGuidance("Rechnung", true, true)).toMatchObject({ target: "project-complete", label: "Versendet – Projekt abschliessen" });
+    expect(projectGuidance("Rechnung", true, true).next).toBeUndefined();
   });
 });
 describe("Regieführung", () => {
@@ -34,6 +35,6 @@ describe("Regieführung", () => {
     expect(serviceGuidance("abrechnung", true).target).toBe("service-billing");
   });
   it("führt nach der Rechnung nicht in einen vierten Schritt", () => {
-    expect(serviceGuidance("abrechnung", true).label).toBe("Rechnung prüfen & senden");
+    expect(serviceGuidance("abrechnung", true).label).toBe("Versendet – Auftrag abschliessen");
   });
 });

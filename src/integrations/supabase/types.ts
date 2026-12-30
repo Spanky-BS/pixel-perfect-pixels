@@ -1926,6 +1926,47 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      close_job_with_sent_invoice: {
+        Args: { p_invoice_id: string }
+        Returns: {
+          appointment_at: string | null
+          cancellation_reason: string | null
+          cancelled_at: string | null
+          city: string | null
+          completed_at: string | null
+          completion_notes: string | null
+          created_at: string
+          customer_id: string | null
+          customer_request: string | null
+          id: string
+          internal_notes: string | null
+          job_type: string
+          lifecycle_status: string
+          notes: string | null
+          offer_discount_percent: number
+          offer_exclusions: Json | null
+          offer_pricing_mode: string
+          offer_rubric_texts: NonNullable<Json>
+          offer_text_rows: NonNullable<Json>
+          problem_description: string | null
+          report_created_at: string | null
+          report_number: string | null
+          signature_path: string | null
+          status: string
+          street: string | null
+          title: string
+          updated_at: string
+          user_id: string
+          work_confirmed: boolean
+          zip: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "jobs"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       release_offer: {
         Args: {
           p_action: string
@@ -1934,6 +1975,66 @@ export type Database = {
           p_quotation_id?: string
           p_snapshot?: Json
         }
+        Returns: {
+          confirmed_at: string | null
+          created_at: string
+          id: string
+          job_id: string | null
+          sent_at: string | null
+          snapshot: Json | null
+          status: string
+          total: number | null
+          user_id: string
+          version: number | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "quotations"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      set_invoice_sent: {
+        Args: { p_invoice_id: string; p_sent: boolean }
+        Returns: {
+          akonto_deducted: number
+          amount_due: number
+          billing_address: string | null
+          cancel_reason: string | null
+          cancelled_at: string | null
+          cancels_invoice_id: string | null
+          created_at: string
+          due_date: string
+          id: string
+          invoice_date: string
+          job_id: string
+          kind: string
+          lines: NonNullable<Json>
+          net: number
+          number: string
+          paid_at: string | null
+          pdf_path: string | null
+          released_at: string | null
+          rubric_texts: NonNullable<Json>
+          sent_at: string | null
+          snapshot: Json | null
+          status: string
+          terms_text: string | null
+          title: string
+          total: number
+          user_id: string
+          vat: number
+          vat_rate: number
+        }
+        SetofOptions: {
+          from: "*"
+          to: "customer_invoices"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      set_offer_sent: {
+        Args: { p_quotation_id: string; p_sent: boolean }
         Returns: {
           confirmed_at: string | null
           created_at: string

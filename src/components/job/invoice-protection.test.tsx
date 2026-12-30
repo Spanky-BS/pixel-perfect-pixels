@@ -159,6 +159,7 @@ describe("Auftrag 15: Rechnungen sichern", () => {
     expect(invoices()[0].released_at).toBeTruthy();
     expect(invoices()[0].pdf_path).toBeTruthy();
     expect(invoices()[0].snapshot.report_number).toBe("RR-1");
+    expect(invoices()[0].sent_at).toBeFalsy();
   });
 
   it("3: Akontorechnung sichert das Original-PDF", async () => {

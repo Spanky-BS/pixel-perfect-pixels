@@ -60,7 +60,7 @@ const sentAt = "2026-12-20T10:00:00Z";
 function seed() {
   store.customers = [{ id: "cust-1", company_name: "Verwaltung A", first_name: "", last_name: "", street: "Hauptstrasse 1", zip: "4051", city: "Basel", phone: "", email: "" }];
   store.invoices = [{ id: "inv-1", job_id: jobId, number: "RE-2026-0042", status: "offen", kind: "schluss", created_at: "2026-12-21T10:00:00Z" }];
-  store.quotations = [{ id: "quo-1", job_id: jobId, status: "Versendet", total: 1200, created_at: sentAt }];
+  store.quotations = [{ id: "quo-1", job_id: jobId, status: "Versendet", total: 1200, created_at: sentAt, sent_at: sentAt, version: 1, snapshot: { schema: 1 } }];
 }
 
 function InvoiceNumber() {

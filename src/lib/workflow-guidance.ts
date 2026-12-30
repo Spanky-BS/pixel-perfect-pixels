@@ -10,9 +10,9 @@ export function projectGuidance(step: string, offerConfirmed: boolean, invoiceCr
       : { label: "Offerte prüfen & bestätigen", hint: "PDF prüfen / senden. Nur nach Kundenzusage bestätigen.", target: "offer-decision" };
     case "Ausführung": return { label: "Weiter zur Abrechnung", hint: "Interne Arbeitszeiten und vereinbarte Zusätze erfasst?", next: "Rechnung" };
     case "Rechnung": return invoiceCreated
-      ? { label: "Weiter zum Abschluss", hint: "Rechnungs-PDF prüfen und senden, dann abschliessen.", next: "Abgeschlossen" }
+      ? { label: "Versendet – Projekt abschliessen", hint: "Schlussrechnung prüfen und den Versand bestätigen. Erst dann wird das Projekt abgeschlossen.", target: "project-complete" }
       : { label: "Zur Schlussrechnung", hint: "Offerte, vereinbarte Zusätze und Konditionen prüfen, dann Rechnung erstellen.", target: "project-invoice" };
-    default: return { label: "Abschluss prüfen", hint: "Das Projekt wird erst mit deiner Bestätigung abgeschlossen.", target: "project-complete" };
+    default: return { label: "Zur Abrechnung", hint: "Schlussrechnung prüfen und den Versand bestätigen.", target: "project-complete" };
   }
 }
 
@@ -21,7 +21,7 @@ export function serviceGuidance(section: string, invoiceCreated: boolean): Workf
     case "auftrag": return { label: "Weiter zu Vor Ort", hint: "Kunde, Adresse und Auftrag geprüft?", next: "erfassung" };
     case "erfassung": return { label: "Weiter zur Abrechnung", hint: "Arbeit und Material erfasst? Rapport und optionale Unterschrift geprüft?", next: "abrechnung" };
     case "abrechnung": return invoiceCreated
-      ? { label: "Rechnung prüfen & senden", hint: "Die Rechnung ist erstellt. PDF prüfen und Versand vorbereiten.", target: "service-billing" }
+      ? { label: "Versendet – Auftrag abschliessen", hint: "Rechnung prüfen und den Versand bestätigen. Erst dann wird der Auftrag abgeschlossen.", target: "service-billing" }
       : { label: "Zur QR-Rechnung", hint: "Beträge prüfen. Die Rechnung wird nicht automatisch erstellt.", target: "service-invoice" };
     default: return { label: "Weiter zu Vor Ort", hint: "Arbeit, Material und Rapport erfassen.", next: "erfassung" };
   }

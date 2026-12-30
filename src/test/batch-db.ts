@@ -296,8 +296,7 @@ export function createBatchDb() {
           sent_at: null, paid_at: null, released_at: null, snapshot: null, pdf_path: null, cancelled_at: null, cancel_reason: null, cancels_invoice_id: null,
           ...p, number: allocate("RE"),
         });
-        if (job.job_type === "service" && p.kind === "schluss") update("jobs", jobId, { status: "Verrechnet", completed_at: job.completed_at ?? db.stamp() });
-        else if (BEFORE_RECHNUNG.includes(job.status) && db.rows("quotations").some((q) => q.job_id === jobId && q.status === "Bestätigt")) update("jobs", jobId, { status: "Rechnung" });
+        if (job.job_type !== "service" && BEFORE_RECHNUNG.includes(job.status) && db.rows("quotations").some((q) => q.job_id === jobId && q.status === "Bestätigt")) update("jobs", jobId, { status: "Rechnung" });
         return false;
       },
       release_customer_invoice: () => {
@@ -360,6 +359,44 @@ export function createBatchDb() {
       release_offer: () => structuredClone(releaseOfferInDb(db.rows("quotations"), args, {
         insert: (row) => insert("quotations", row), update: (id, patch) => update("quotations", id, patch), stamp: db.stamp,
       })),
+      set_offer_sent: () => {
+        const q = db.rows("quotations").find((r) => r.id === args.p_quotation_id);
+        if (!q) throw new Error("Offerte nicht gefunden");
+        if (q.version == null) throw new Error("Nur gespeicherte Offertversionen können als versendet markiert werden");
+        update("quotations", q.id, { sent_at: args.p_sent ? (q.sent_at ?? db.stamp()) : null });
+        return structuredClone(db.rows("quotations").find((r) => r.id === q.id));
+      },
+      set_invoice_sent: () => {
+        const inv = db.rows("customer_invoices").find((r) => r.id === args.p_invoice_id);
+        if (!inv) throw new Error("Rechnung nicht gefunden");
+        if (inv.kind === "storno" || inv.status === "storniert") throw new Error("Stornierte Rechnungen werden nicht als versendet markiert");
+        if (!inv.released_at) throw new Error("Rechnung zuerst freigeben");
+        update("customer_invoices", inv.id, { sent_at: args.p_sent ? (inv.sent_at ?? db.stamp()) : null });
+        if (!args.p_sent && inv.kind === "schluss") {
+          const job = db.rows("jobs").find((r) => r.id === inv.job_id);
+          if (job && job.lifecycle_status !== "cancelled" && job.status !== "Abgesagt") {
+            if (job.job_type === "service" && job.status === "Verrechnet") update("jobs", job.id, { status: "Erledigt", lifecycle_status: "active", completed_at: null });
+            else if (job.job_type !== "service" && (job.lifecycle_status === "completed" || job.status === "Abgeschlossen")) {
+              update("jobs", job.id, { lifecycle_status: "active", completed_at: null, status: job.status === "Abgeschlossen" ? "Rechnung" : job.status });
+            }
+          }
+        }
+        return structuredClone(db.rows("customer_invoices").find((r) => r.id === inv.id));
+      },
+      close_job_with_sent_invoice: () => {
+        const inv = db.rows("customer_invoices").find((r) => r.id === args.p_invoice_id);
+        if (!inv) throw new Error("Rechnung nicht gefunden");
+        if (inv.kind !== "schluss") throw new Error("Nur die Schlussrechnung schliesst den Auftrag ab");
+        if (inv.status === "storniert") throw new Error("Eine stornierte Schlussrechnung schliesst den Auftrag nicht ab");
+        if (!inv.released_at) throw new Error("Schlussrechnung zuerst freigeben");
+        const job = db.rows("jobs").find((r) => r.id === inv.job_id);
+        if (!job) throw new Error("Auftrag nicht gefunden");
+        if (job.lifecycle_status === "cancelled" || job.status === "Abgesagt") throw new Error("Abgesagte Aufträge werden nicht abgeschlossen");
+        update("customer_invoices", inv.id, { sent_at: inv.sent_at ?? db.stamp() });
+        if (job.job_type === "service") update("jobs", job.id, { status: "Verrechnet", lifecycle_status: "completed", completed_at: job.completed_at ?? db.stamp() });
+        else update("jobs", job.id, { lifecycle_status: "completed", completed_at: job.completed_at ?? db.stamp() });
+        return structuredClone(db.rows("jobs").find((r) => r.id === job.id));
+      },
       save_service_capture: () => {
         if (begin(jobId)) return true;
         for (const r of p.labour ?? []) insert("service_labour_entries", { ...r, job_id: jobId });
