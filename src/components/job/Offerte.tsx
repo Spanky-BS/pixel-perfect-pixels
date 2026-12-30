@@ -34,6 +34,7 @@ import { ExclusionsSection, OfferRubrics } from "@/components/job/OfferRubrics";
 import { OFFER_BILLING_TEXT, hasOfferBillingMark, offerBillingText, offerRows } from "@/lib/offer-editor";
 import { buildOfferSnapshot, canonical, confirmedOffer, legacyConfirmation, offerDocumentNumber, offerNumber, offerVersions, parseOfferSnapshot, sameOfferContent, snapshotRows, type OfferSnapshot, type OfferVersion, type QuotationLike } from "@/lib/offer-snapshot";
 import { OFFER_RELEASE_CONFLICT, OFFER_RELEASE_FAILED, offerInputsCurrent, releaseOffer } from "@/lib/offer-release";
+import { setOfferSent } from "@/lib/document-send";
 import { groupByRubric, rubricByCode } from "@/lib/rubrics";
 import { JobHints } from "@/components/job/JobHints";
 import { EstimateSuggestions } from "@/components/job/EstimateSuggestions";
@@ -103,7 +104,6 @@ export function OfferteWorkspace({
   const doc = stored?.snapshot ?? draft;
   const { totals, vat_rate: vatRate, valid_days: validDays, discount_percent: offerDiscount, rubric_texts: texts, exclusions, itemized } = doc;
   const rows = stored ? snapshotRows(doc, jobId, locked ? undefined : liveRows) : liveRows;
-  const lastSent = (sent.data ?? []).filter((q) => q.sent_at || q.status === "Versendet").map((q) => q.sent_at ?? q.created_at).sort().at(-1);
   const expectedVersion = latest?.version ?? 0;
   const candidates = versions.filter((v) => v.status === "Versendet");
   const needsChoice = candidates.length > 1 || (candidates.length === 1 && !stored);
@@ -209,7 +209,7 @@ export function OfferteWorkspace({
         </div>
         <div className="flex items-center justify-between border-t border-primary-foreground/15 px-5 py-2.5 text-sm">
           <span className="opacity-80">{locked ? "Vom Kunden bestätigt" : `Gültig ${validDays} Tage`}</span>
-          <span className="opacity-80">{lastSent ? `Versendet ${formatDate(lastSent)}` : "Noch nicht versendet"}</span>
+          <span className="opacity-80">{stored?.sentAt ? `Versendet ${formatDate(stored.sentAt)}` : "Noch nicht versendet"}</span>
         </div>
       </section>
 
@@ -306,6 +306,58 @@ export function OfferteWorkspace({
           const row = await release("send", shown);
           await invalidateJobDocuments(qc, jobId);
           return storedSnapshot(row);
+        }}
+      />
+      <OfferSendActions
+        sentAt={stored?.sentAt ?? null}
+        disabled={!ready || releasing}
+        onMark={async () => {
+          if (!ready) {
+            toast.error("Offertpositionen werden noch geladen.");
+            return;
+          }
+          const blocked = offerReleaseBlockReason((stored?.snapshot ?? draft).totals);
+          if (blocked) {
+            toast.error(blocked);
+            return;
+          }
+          if (releasingRef.current) return;
+          releasingRef.current = true;
+          setReleasing(true);
+          try {
+            let id = stored?.id;
+            if (!id) {
+              const row = await release("send", draft);
+              id = row.id;
+            }
+            if (!id) throw new Error("Offertstand konnte nicht gespeichert werden. Bitte erneut versuchen.");
+            await setOfferSent(id, true);
+            await invalidateJobDocuments(qc, jobId);
+            toast.success("Offerte als versendet markiert");
+          } catch (e) {
+            await invalidateJobDocuments(qc, jobId);
+            toast.error(e instanceof Error ? e.message : "Versandstatus konnte nicht gespeichert werden.");
+          } finally {
+            releasingRef.current = false;
+            setReleasing(false);
+          }
+        }}
+        onUnmark={async () => {
+          if (!stored?.id) return;
+          if (releasingRef.current) return;
+          releasingRef.current = true;
+          setReleasing(true);
+          try {
+            await setOfferSent(stored.id, false);
+            await invalidateJobDocuments(qc, jobId);
+            toast.success("Versandmarkierung zurückgenommen");
+          } catch (e) {
+            await invalidateJobDocuments(qc, jobId);
+            toast.error(e instanceof Error ? e.message : "Versandstatus konnte nicht gespeichert werden.");
+          } finally {
+            releasingRef.current = false;
+            setReleasing(false);
+          }
         }}
       />
 
@@ -509,7 +561,7 @@ function OfferVersionList({ versions }: { versions: OfferVersion[] }) {
   const [open, setOpen] = useState<OfferVersion | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const confirmed = versions.find((v) => v.status === "Bestätigt" || v.confirmedAt);
-  const status = (v: OfferVersion, i: number) => v === confirmed ? "bestätigt" : !confirmed && i === 0 ? "aktuell" : "frühere Version";
+  const status = (v: OfferVersion, i: number) => `${v === confirmed ? "bestätigt" : !confirmed && i === 0 ? "aktuell" : "frühere Version"}${v.sentAt ? " · versendet" : ""}`;
   return (
     <>
     <ul aria-label="Offertversionen" className="divide-y divide-border rounded-xl border border-border bg-card text-sm">
@@ -534,6 +586,27 @@ function OfferVersionList({ versions }: { versions: OfferVersion[] }) {
         </>
       )}
     </>
+  );
+}
+
+function OfferSendActions({ sentAt, disabled, onMark, onUnmark }: {
+  sentAt: string | null;
+  disabled: boolean;
+  onMark: () => Promise<void>;
+  onUnmark: () => Promise<void>;
+}) {
+  return (
+    <div className="grid grid-cols-1 gap-2">
+      {sentAt ? (
+        <button type="button" disabled={disabled} onClick={() => void onUnmark()} className="flex h-11 items-center justify-center rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60">
+          Versand zurücknehmen
+        </button>
+      ) : (
+        <button type="button" disabled={disabled} onClick={() => void onMark()} className="flex h-11 items-center justify-center rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60">
+          Als versendet markieren
+        </button>
+      )}
+    </div>
   );
 }
 

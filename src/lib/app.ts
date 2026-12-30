@@ -134,13 +134,13 @@ export const statusTone: Record<string, string> = {
 export type JobType = "project" | "service";
 export const JOB_TYPE_LABEL: Record<JobType, string> = { project: "Projekt", service: "Regie / Service" };
 
-export const PROJECT_STEPS = ["Begehung", "Grobkosten", "Offerte", "Ausführung", "Rechnung", "Abgeschlossen"] as const;
+export const PROJECT_STEPS = ["Begehung", "Grobkosten", "Offerte", "Ausführung", "Rechnung"] as const;
 /** Legacy persisted values; UI uses displayServiceStatus. */
 export const SERVICE_STEPS = ["Neu", "Geplant", "In Arbeit", "Erledigt", "Verrechnet"] as const;
 export const SERVICE_DISPLAY_STATUSES = ["Offen", "Erledigt", "Verrechnet", "Abgesagt"] as const;
 
 /** UI labels; persisted job.status stays on PROJECT_STEPS values. */
-const PROJECT_STEP_LABEL: Record<string, string> = { Rechnung: "Abrechnung", Abgeschlossen: "Abschluss" };
+const PROJECT_STEP_LABEL: Record<string, string> = { Rechnung: "Abrechnung" };
 export function stepLabel(type: string, step: string) {
   return type === "service" ? displayServiceStatus(step) : (PROJECT_STEP_LABEL[step] ?? step);
 }
@@ -170,6 +170,7 @@ export function isOfferMaterial(m: { source?: string | null }) {
 }
 export function isOfferLocked(status: string) {
   const s = normalizeStatus("project", status);
+  if (s === "Abgeschlossen") return true;
   const i = PROJECT_STEPS.indexOf(s as (typeof PROJECT_STEPS)[number]);
   return i >= PROJECT_STEPS.indexOf("Ausführung");
 }
@@ -194,7 +195,7 @@ export function isClosed(type: string, status: string) {
   return type === "service" ? s === "Verrechnet" : s === "Abgeschlossen";
 }
 
-export const ACTIVE_PROJECT_STEPS = PROJECT_STEPS.filter((s) => s !== "Abgeschlossen");
+export const ACTIVE_PROJECT_STEPS = PROJECT_STEPS;
 export const ACTIVE_SERVICE_STEPS = ["Offen", "Erledigt"] as const;
 
 export const OPEN_STATUSES = ["offen", "geklärt", "nicht relevant"] as const;

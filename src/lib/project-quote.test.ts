@@ -23,7 +23,8 @@ describe("project quote helpers", () => {
   });
 
   it("exposes the simplified project steps", () => {
-    expect([...PROJECT_STEPS]).toEqual(["Begehung", "Grobkosten", "Offerte", "Ausführung", "Rechnung", "Abgeschlossen"]);
+    expect([...PROJECT_STEPS]).toEqual(["Begehung", "Grobkosten", "Offerte", "Ausführung", "Rechnung"]);
+    expect(isOfferLocked("Abgeschlossen")).toBe(true);
     expect(normalizeStatus("project", "Produktauswahl")).toBe("Offerte");
   });
 

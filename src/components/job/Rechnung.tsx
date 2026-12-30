@@ -40,6 +40,7 @@ import {
   invoicePayable, invoicePaymentBlockReason, settingsPaymentIssue, parseInvoiceSnapshot, type InvoiceRecord, type InvoiceSettings, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
 import { cancelCustomerInvoice, completeInvoicePdf, downloadInvoicePdf, releaseCustomerInvoice } from "@/lib/invoice-release";
+import { setInvoiceSent } from "@/lib/document-send";
 import { useInvoiceCreate } from "@/components/job/useInvoiceCreate";
 import { ClarificationNote, InvoiceStatusBadge, PaymentError, useInvoicePayment } from "@/components/InvoicePayment";
 import { invoiceClarification, invoiceStatus } from "@/lib/invoice-overview";
@@ -654,12 +655,11 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
       if (mode === "download") { downloadFile(ready.file); toast.success("PDF gespeichert"); return; }
       const mailView = parseInvoiceSnapshot(ready.invoice.snapshot) ?? view;
       const company = mailView.company.technician ? mailView.company : { ...mailView.company, technician: companyProfile(s).document.technician };
-      const ok = await sendPdfByMail(ready.file, {
+      await sendPdfByMail(ready.file, {
         to: mailView.recipient?.email ?? job.customers?.email,
         subject: `${invoiceKindLabel(ready.invoice.kind)} ${ready.invoice.number} – ${mailView.title}`,
         body: `${greeting(job.customers)}\n\n${invoiceMailText(mailView, ready.invoice.status)}\n\n${signature(signatureOf(company))}`,
       });
-      if (ok) { await supabase.from("customer_invoices").update({ sent_at: new Date().toISOString() }).eq("id", inv.id); onChange(); }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "PDF fehlgeschlagen", { id: t });
     } finally {
@@ -670,6 +670,19 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
   async function togglePaid() {
     if (cancelled || inv.kind === "storno" || !released) return;
     await payment.toggle();
+  }
+  async function markSent(sent: boolean) {
+    if (!released || cancelled || inv.kind === "storno") return;
+    setBusy(true);
+    try {
+      await setInvoiceSent(inv.id, sent);
+      toast.success(sent ? "Als versendet markiert" : "Versandmarkierung zurückgenommen");
+      onChange();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Versandstatus konnte nicht gespeichert werden.");
+    } finally {
+      setBusy(false);
+    }
   }
   async function remove() {
     if (!editable) return toast.error("Freigegebene Rechnungen können nicht gelöscht werden.");
@@ -770,6 +783,16 @@ export function InvoiceRow({ inv, job, onChange, draft = false, disabled = false
           <button type="button" onClick={() => setEditOpen(true)} className="flex h-9 items-center rounded-full px-3 text-sm font-medium">Konditionen</button>
         )}
         {editable && <button onClick={() => void remove()} aria-label="Löschen" className="ml-auto flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground active:bg-destructive/10"><Trash2 className="h-4 w-4" /></button>}
+        {released && !cancelled && inv.kind === "akonto" && (
+          <button type="button" disabled={busy} onClick={() => void markSent(!inv.sent_at)} className="flex h-9 items-center rounded-full px-3 text-sm font-medium disabled:opacity-50">
+            {inv.sent_at ? "Versand zurücknehmen" : "Als versendet markieren"}
+          </button>
+        )}
+        {released && !cancelled && inv.kind === "schluss" && inv.sent_at && (
+          <button type="button" disabled={busy} onClick={() => void markSent(false)} className="flex h-9 items-center rounded-full px-3 text-sm font-medium disabled:opacity-50">
+            Versand zurücknehmen
+          </button>
+        )}
         {released && !cancelled && inv.kind !== "storno" && (
           <button type="button" onClick={() => setStornoOpen(true)} className="ml-auto flex h-9 items-center rounded-full px-3 text-sm font-medium text-destructive">Stornieren</button>
         )}

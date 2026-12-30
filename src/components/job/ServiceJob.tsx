@@ -31,11 +31,12 @@ import { isTravelLabour, serviceBill, serviceInvoiceLines, serviceInvoiceLabelsC
 import { documentRateBlockReason, hoursError, settingsHourlyRate } from "@/lib/money";
 import { customerAddressText } from "@/lib/job-party";
 import { InvoiceRow, invoiceDraft, useCustomerInvoices } from "@/components/job/Rechnung";
+import { JobCloseBar } from "@/components/job/JobCloseBar";
 import { useInvoiceCreate } from "@/components/job/useInvoiceCreate";
 import { BILLING_LOAD_FAILED, INVOICE_ALREADY_EXISTS, loaded, loadedJob, readBillingData, readInvoiceJob, type NewInvoice } from "@/lib/invoice-create";
 import { addDays, ibanStatus, invoiceTotals, sumLines, todayISO } from "@/lib/customer-invoice";
 import { invoiceEditable, settingsPaymentIssue } from "@/lib/invoice-snapshot";
-import { cancelJob } from "@/lib/lifecycle";
+import { cancelJob, isActiveJob } from "@/lib/lifecycle";
 import { invalidateJobDocuments, settingsQuery } from "@/lib/queries";
 import { StepBar } from "@/components/job/StatusStepper";
 import { WorkflowGuide } from "@/components/job/WorkflowGuide";
@@ -176,7 +177,7 @@ export function ServiceJobView({
         </div>
       )}
       {section === "abrechnung" && <ServiceBilling job={job} />}
-      {st !== "Abgesagt" && <WorkflowGuide step={section} action={serviceGuidance(section, (invoices.data ?? []).some((invoice) => invoice.kind === "schluss" && invoice.status !== "storniert"))} {...(previous ? { previous } : {})} onSelect={(key) => setSection(key as Section)} />}
+      {isActiveJob(job) && <WorkflowGuide step={section} action={serviceGuidance(section, (invoices.data ?? []).some((invoice) => invoice.kind === "schluss" && invoice.status !== "storniert"))} {...(previous ? { previous } : {})} onSelect={(key) => setSection(key as Section)} />}
       <Sheet open={voiceOpen} onOpenChange={setVoiceOpen}>
         <SheetContent side="bottom" className="rounded-t-2xl">
           <SheetHeader><SheetTitle>Arbeitszeit per Sprache</SheetTitle></SheetHeader>
@@ -456,6 +457,7 @@ export function ServiceBilling({ job }: { job: ServiceJob }) {
         </Button>
         </>
       )}
+      <JobCloseBar job={job} invoices={list} />
     </section>
   );
 }

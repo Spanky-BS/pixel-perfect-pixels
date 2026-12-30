@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDate, type Job } from "@/lib/app";
+import { OFFER_BILLING_TEXT } from "@/lib/offer-editor";
+import { buildOfferSnapshot } from "@/lib/offer-snapshot";
 import { customerInvoicesQuery, invalidateJobDocuments, quotationsQuery } from "@/lib/queries";
 
 type Row = Record<string, unknown>;
@@ -60,7 +62,12 @@ const sentAt = "2026-12-20T10:00:00Z";
 function seed() {
   store.customers = [{ id: "cust-1", company_name: "Verwaltung A", first_name: "", last_name: "", street: "Hauptstrasse 1", zip: "4051", city: "Basel", phone: "", email: "" }];
   store.invoices = [{ id: "inv-1", job_id: jobId, number: "RE-2026-0042", status: "offen", kind: "schluss", created_at: "2026-12-21T10:00:00Z" }];
-  store.quotations = [{ id: "quo-1", job_id: jobId, status: "Versendet", total: 1200, created_at: sentAt }];
+  const snapshot = buildOfferSnapshot({
+    job: { id: jobId, title: "Bad", created_at: "2026-12-01T10:00:00Z", street: "Hauptstrasse 1", zip: "4051", city: "Basel", customer_id: "cust-1", offer_discount_percent: 0 },
+    labour: [], materials: [], settings: { vat_rate: 8.1, default_material_markup: 0, offer_valid_days: 30 },
+    billingText: OFFER_BILLING_TEXT, version: 1, issuedAt: sentAt,
+  });
+  store.quotations = [{ id: "quo-1", job_id: jobId, status: "Versendet", total: snapshot.totals.total, created_at: sentAt, sent_at: sentAt, version: 1, snapshot }];
 }
 
 function InvoiceNumber() {

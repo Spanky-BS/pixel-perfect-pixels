@@ -84,7 +84,7 @@ describe("Navigation ist keine fachliche Bestätigung", () => {
     const select = vi.fn();
     const view = render(<StatusStepper type="project" status="Begehung" selected="Begehung" onSelect={select} />);
     const nav = screen.getByRole("navigation", { name: "Projektphasen" });
-    for (const step of ["Grobkosten", "Offerte", "Ausführung", "Rechnung", "Abgeschlossen", "Begehung"]) {
+    for (const step of ["Grobkosten", "Offerte", "Ausführung", "Rechnung", "Begehung"]) {
       view.rerender(<StatusStepper type="project" status="Begehung" selected={step} onSelect={select} />);
       fireEvent.click(nav.querySelector('[aria-current="step"]')!);
       expect(select).toHaveBeenLastCalledWith(step);

@@ -1,6 +1,6 @@
 /**
  * Creates customer invoices through one database transaction (migration 0030).
- * Number, invoice and job status are stored together; the operation id doubles as the invoice id,
+ * Number and invoice are stored together; creating a final invoice does not close the job. The operation id doubles as the invoice id,
  * so a retry after a lost response finds the stored invoice instead of creating another one.
  */
 import { supabase } from "@/integrations/supabase/client";

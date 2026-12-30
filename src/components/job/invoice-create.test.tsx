@@ -322,8 +322,8 @@ describe("Auftrag 16: Rechnungserstellung absichern", () => {
     await waitFor(() => expect(h.toast.success).toHaveBeenCalledWith("Rechnung erstellt"));
     expect(creates()).toHaveLength(1);
     expect(invoices()[0]).toMatchObject({ kind: "schluss", net: 310, number: re(1) });
-    expect(job().status).toBe("Verrechnet");
-    expect(job().completed_at).toBeTruthy();
+    expect(job().status).not.toBe("Verrechnet");
+    expect(job().completed_at).toBeFalsy();
   });
 
   it("legt nach einem Abbruch keine zweite Regierechnung an", async () => {

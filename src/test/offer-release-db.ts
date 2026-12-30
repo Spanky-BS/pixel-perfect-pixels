@@ -40,6 +40,6 @@ export function releaseOfferInDb(rows: any[], args: any, write: { insert: (row: 
   const now = write.stamp();
   return write.insert({
     job_id: jobId, status: action === "send" ? "Versendet" : "Bestätigt", total: snapshot.totals.total, version,
-    snapshot: { ...snapshot, version }, sent_at: action === "send" ? now : null, confirmed_at: action === "send" ? null : now,
+    snapshot: { ...snapshot, version }, sent_at: null, confirmed_at: action === "send" ? null : now,
   });
 }
