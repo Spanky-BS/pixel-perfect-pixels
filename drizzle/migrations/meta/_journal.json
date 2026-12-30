@@ -260,6 +260,13 @@
       "when": 1798642800000,
       "tag": "0036_send_status_and_close",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798649324594,
+      "tag": "0037_apply_send_status_and_close",
+      "breakpoints": true
     }
   ]
 }
