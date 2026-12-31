@@ -30,6 +30,7 @@ const job = {
   report_content_hash: null,
   report_issued_at: null,
   report_pdf_path: null,
+  report_pdf_history: [],
   offer_rubric_texts: {},
   offer_text_rows: [],
   offer_discount_percent: 0,

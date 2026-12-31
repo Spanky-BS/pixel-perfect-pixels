@@ -9,7 +9,8 @@ ALTER TABLE public.quotations
 ALTER TABLE public.jobs
   ADD COLUMN IF NOT EXISTS report_pdf_path text,
   ADD COLUMN IF NOT EXISTS report_content_hash text,
-  ADD COLUMN IF NOT EXISTS report_issued_at timestamptz;
+  ADD COLUMN IF NOT EXISTS report_issued_at timestamptz,
+  ADD COLUMN IF NOT EXISTS report_pdf_history text[] NOT NULL DEFAULT '{}';
 
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES
@@ -281,12 +282,19 @@ BEGIN
     RAISE EXCEPTION 'Ausgabebeginn des Rapports kann nicht verändert werden';
   END IF;
   IF NEW.report_pdf_path IS DISTINCT FROM OLD.report_pdf_path
-    OR NEW.report_content_hash IS DISTINCT FROM OLD.report_content_hash THEN
+    OR NEW.report_content_hash IS DISTINCT FROM OLD.report_content_hash
+    OR NEW.report_pdf_history IS DISTINCT FROM OLD.report_pdf_history THEN
     IF guard <> 'issue' THEN
       RAISE EXCEPTION 'Gesichertes Rapport-Original kann nicht überschrieben werden';
     END IF;
     IF OLD.report_pdf_path IS NOT NULL AND NEW.report_pdf_path IS NULL THEN
       RAISE EXCEPTION 'Gesichertes Rapport-Original kann nicht gelöscht werden';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM unnest(OLD.report_pdf_history) AS kept(path)
+      WHERE NOT (kept.path = ANY (NEW.report_pdf_history))
+    ) THEN
+      RAISE EXCEPTION 'Frühere Rapport-Originale bleiben zugeordnet';
     END IF;
   END IF;
   RETURN NEW;
@@ -342,7 +350,12 @@ BEGIN
 
   PERFORM set_config('app.report_guard', 'issue', true);
   UPDATE public.jobs
-  SET report_pdf_path = p_pdf_path,
+  SET report_pdf_history = CASE
+        WHEN report_pdf_path IS NOT NULL AND report_pdf_path IS DISTINCT FROM p_pdf_path
+          THEN array_append(report_pdf_history, report_pdf_path)
+        ELSE report_pdf_history
+      END,
+      report_pdf_path = p_pdf_path,
       report_content_hash = p_content_hash,
       report_issued_at = COALESCE(report_issued_at, now())
   WHERE id = p_job_id AND user_id = uid
@@ -412,6 +425,10 @@ AS $$
 BEGIN
   IF public.job_is_closed(OLD) THEN
     RAISE EXCEPTION 'Abgeschlossene Aufträge können nicht gelöscht werden';
+  END IF;
+  IF OLD.report_pdf_path IS NOT NULL OR COALESCE(cardinality(OLD.report_pdf_history), 0) > 0
+    OR EXISTS (SELECT 1 FROM public.quotations q WHERE q.job_id = OLD.id AND q.pdf_path IS NOT NULL) THEN
+    RAISE EXCEPTION 'Ausgegebene Originaldokumente bleiben dem Auftrag zugeordnet';
   END IF;
   RETURN OLD;
 END;

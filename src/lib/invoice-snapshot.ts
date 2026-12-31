@@ -174,6 +174,7 @@ export function releasedJobInvoices(invoices: Array<Pick<InvoiceRecord, "release
 
 export const JOB_DELETE_BLOCKED = "Dieser Auftrag hat eine freigegebene Rechnung und kann deshalb nicht gelöscht werden.";
 export const JOB_DELETE_CLOSED = "Abgeschlossene Aufträge können nicht gelöscht werden.";
+export const JOB_DELETE_ORIGINALS = "Ausgegebene Originaldokumente bleiben dem Auftrag zugeordnet und können nicht durch Löschen entfernt werden.";
 export const INVOICE_RELEASE_FAILED = "Rechnung konnte nicht freigegeben werden. Bitte erneut versuchen.";
 export const INVOICE_RELEASE_CONFLICT = "Die Rechnung wurde inzwischen geändert. Bitte den aktuellen Stand prüfen.";
 export const INVOICE_AKONTO_CHANGED = "Die Akontorechnungen haben sich geändert. Bitte die Schlussrechnung neu berechnen.";

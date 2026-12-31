@@ -556,10 +556,37 @@ function OfferDocument({ doc, pageRef }: { doc: OfferSnapshot; pageRef: React.Re
 }
 
 function OfferVersionList({ versions }: { versions: OfferVersion[] }) {
+  const qc = useQueryClient();
   const [open, setOpen] = useState<OfferVersion | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const confirmed = versions.find((v) => v.status === "Bestätigt" || v.confirmedAt);
   const status = (v: OfferVersion, i: number) => `${v === confirmed ? "bestätigt" : !confirmed && i === 0 ? "aktuell" : "frühere Version"}${v.sentAt ? " · versendet" : ""}`;
+  async function previewVersion(version: OfferVersion) {
+    if (version.pdfPath) return downloadOfferPdf(version.pdfPath, `${pdfFilename(version.snapshot)}.pdf`);
+    if (!ref.current) throw new Error("Offerte nicht bereit");
+    return elementToPdf(ref.current, pdfFilename(version.snapshot));
+  }
+  async function downloadVersion(version: OfferVersion, previewFile: File) {
+    const { data, error } = await supabase.from("quotations").select("*").eq("id", version.id).maybeSingle();
+    if (error || !data) throw new Error(OFFER_RELEASE_FAILED);
+    const row = data as QuotationLike;
+    const filename = `${pdfFilename(version.snapshot)}.pdf`;
+    if (row.pdf_path) {
+      downloadFile(await downloadOfferPdf(row.pdf_path, filename));
+      toast.success("PDF gespeichert");
+      return;
+    }
+    if (!mayStoreOfferOriginal(row)) {
+      downloadFile(previewFile);
+      toast.success("PDF gespeichert");
+      return;
+    }
+    const saved = await storeOfferOriginal(row, previewFile);
+    if (row.job_id) await invalidateJobDocuments(qc, row.job_id);
+    if (!saved.pdf_path) throw new Error("Offert-PDF konnte nicht gesichert werden. Bitte erneut versuchen.");
+    downloadFile(await downloadOfferPdf(saved.pdf_path, filename));
+    toast.success("PDF gespeichert");
+  }
   return (
     <>
     <ul aria-label="Offertversionen" className="divide-y divide-border rounded-xl border border-border bg-card text-sm">
@@ -579,11 +606,7 @@ function OfferVersionList({ versions }: { versions: OfferVersion[] }) {
       {open && (
         <>
           <PdfPreview key={open.id} open onOpenChange={(o) => { if (!o) setOpen(null); }} title={`Offerte ${open.snapshot.number} · Version ${open.version}`} description={open.pdfPath ? "Gesichertes Original dieser Version." : "Gespeicherter Stand dieser Version."}
-            makeFile={async () => {
-              if (open.pdfPath) return downloadOfferPdf(open.pdfPath, `${pdfFilename(open.snapshot)}.pdf`);
-              if (!ref.current) throw new Error("Offerte nicht bereit");
-              return elementToPdf(ref.current, pdfFilename(open.snapshot));
-            }} />
+            makeFile={() => previewVersion(open)} onDownload={(file) => downloadVersion(open, file)} />
           <OfferDocument doc={open.snapshot} pageRef={ref} />
         </>
       )}
@@ -714,7 +737,7 @@ function OffertePdfActions({ doc, ready, stored, onRelease, onStored }: {
 
   return (
     <>
-      <PdfPreview title={`Offerte ${nr}`} {...(stored ? { description: stored.pdfPath ? "Gesichertes Original dieser Offerte." : "Gespeicherter Stand dieser Offerte." } : {})} makeFile={makePdf} onMail={(file) => run("mail", file)} disabled={busy || !ready} />
+      <PdfPreview title={`Offerte ${nr}`} {...(stored ? { description: stored.pdfPath ? "Gesichertes Original dieser Offerte." : "Gespeicherter Stand dieser Offerte." } : {})} makeFile={makePdf} onDownload={(file) => run("download", file)} onMail={(file) => run("mail", file)} disabled={busy || !ready} />
       <div className="grid grid-cols-2 gap-2">
         <button disabled={busy || !ready} onClick={() => void run("download")} className="flex h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm font-medium disabled:opacity-60" style={{ boxShadow: "var(--shadow-card)" }}>
           <Download className="h-4 w-4 text-primary" /> PDF herunterladen

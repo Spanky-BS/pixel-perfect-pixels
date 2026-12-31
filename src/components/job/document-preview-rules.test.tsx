@@ -13,12 +13,13 @@ const mocks = vi.hoisted(() => ({
   download: vi.fn(),
   upload: vi.fn(),
   storageDownload: vi.fn(),
+  queryError: false,
   row: {} as Record<string, unknown>,
 }));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: { getUser: async () => ({ data: { user: { id: "u" } } }) },
-    from: () => {
+    from: (table: string) => {
       const chain: Record<string, unknown> = {
         insert: mocks.insert,
         update: mocks.update,
@@ -26,7 +27,10 @@ vi.mock("@/integrations/supabase/client", () => ({
         eq: () => chain,
         single: mocks.single,
         maybeSingle: mocks.maybeSingle,
-        then: (resolve: (v: unknown) => unknown) => resolve({ data: [], error: null }),
+        then: (resolve: (v: unknown) => unknown) => resolve(mocks.queryError ? { data: null, error: { message: "connection reset" } } : {
+          data: table === "service_labour_entries" ? [{ description: "Ventil ersetzt", hours: 2, hourly_rate: 130 }] : [],
+          error: null,
+        }),
       };
       return chain;
     },
@@ -56,6 +60,7 @@ import { ServiceReportAction } from "./ServiceReport";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.queryError = false;
   mocks.row = { id: "test-job", job_type: "service", status: "Erledigt", lifecycle_status: "active", report_number: null, report_created_at: null, report_issued_at: null, report_pdf_path: null, report_content_hash: null, signature_path: null, title: "Boiler" };
   mocks.pdf.mockResolvedValue(new File(["pdf"], "test.pdf"));
   mocks.upload.mockResolvedValue({ data: { path: "ok" }, error: null });
@@ -112,6 +117,17 @@ describe("Dokumente anschauen ist keine Erstellung", () => {
     expect(mocks.pdf.mock.calls[0]?.[0].textContent).toContain("RA-2026-007");
     expect(mocks.upload).toHaveBeenCalled();
     expect(mocks.rpc).toHaveBeenCalledWith("issue_service_report_original", expect.objectContaining({ p_job_id: job.id }));
+  });
+
+  it("speichert bei fehlgeschlagener Datenabfrage kein Rapport-Original", async () => {
+    mocks.queryError = true;
+    render(<ServiceReportAction job={job} />);
+    fireEvent.click(screen.getByRole("button", { name: "Regierapport · PDF-Vorschau" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rapport speichern" }));
+    await waitFor(() => expect(mocks.maybeSingle).toHaveBeenCalled());
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith("issue_service_report_original", expect.anything());
   });
 
   it("gibt bei fehlgeschlagener Rapportsicherung keine ungesicherte Datei aus", async () => {

@@ -480,6 +480,7 @@ export type Database = {
           report_created_at: string | null
           report_issued_at: string | null
           report_number: string | null
+          report_pdf_history: string[]
           report_pdf_path: string | null
           signature_path: string | null
           status: string
@@ -516,6 +517,7 @@ export type Database = {
           report_created_at?: string | null
           report_issued_at?: string | null
           report_number?: string | null
+          report_pdf_history?: string[]
           report_pdf_path?: string | null
           signature_path?: string | null
           status?: string
@@ -551,6 +553,7 @@ export type Database = {
           report_created_at?: string | null
           report_issued_at?: string | null
           report_number?: string | null
+          report_pdf_history?: string[]
           report_pdf_path?: string | null
           signature_path?: string | null
           status?: string
@@ -1865,6 +1868,7 @@ export type Database = {
           report_created_at: string | null
           report_issued_at: string | null
           report_number: string | null
+          report_pdf_history: string[]
           report_pdf_path: string | null
           signature_path: string | null
           status: string
@@ -1975,6 +1979,7 @@ export type Database = {
           report_created_at: string | null
           report_issued_at: string | null
           report_number: string | null
+          report_pdf_history: string[]
           report_pdf_path: string | null
           signature_path: string | null
           status: string

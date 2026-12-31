@@ -100,6 +100,7 @@ describe("Dokumentenoriginale in der Datenbank", () => {
     await asUser((tx) => tx`INSERT INTO storage.objects (bucket_id, name) VALUES ('offer-pdfs', ${again})`);
     const [kept] = await asUser((tx) => tx`SELECT * FROM complete_offer_pdf(${String(issued!["id"])}::uuid, ${again})`) as Array<Record<string, unknown>>;
     expect(kept!["pdf_path"]).toBe(pdf);
+    await expect(asUser((tx) => tx`DELETE FROM jobs WHERE id = ${job}::uuid`)).rejects.toThrow(/Originaldokumente/);
     await expect(asUser((tx) => tx`UPDATE quotations SET pdf_path = ${again} WHERE id = ${String(issued!["id"])}::uuid`)).rejects.toThrow(/Original-PDF/);
   });
 
@@ -128,6 +129,12 @@ describe("Dokumentenoriginale in der Datenbank", () => {
     await asUser((tx) => tx`INSERT INTO storage.objects (bucket_id, name) VALUES ('report-pdfs', ${pdf})`);
     const [saved] = await asUser((tx) => tx`SELECT * FROM issue_service_report_original(${fresh}::uuid, ${pdf}, 'hash-a')`) as Array<Record<string, unknown>>;
     expect(saved!["report_pdf_path"]).toBe(pdf);
+    const nextPdf = `${uid}/${fresh}/two.pdf`;
+    await asUser((tx) => tx`INSERT INTO storage.objects (bucket_id, name) VALUES ('report-pdfs', ${nextPdf})`);
+    const [replaced] = await asUser((tx) => tx`SELECT * FROM issue_service_report_original(${fresh}::uuid, ${nextPdf}, 'hash-b')`) as Array<Record<string, unknown>>;
+    expect(replaced!["report_pdf_path"]).toBe(nextPdf);
+    expect(replaced!["report_pdf_history"]).toEqual([pdf]);
+    await expect(asUser((tx) => tx`DELETE FROM jobs WHERE id = ${fresh}::uuid`)).rejects.toThrow(/Originaldokumente/);
     const historicPdf = `${uid}/${historic}/old.pdf`;
     await asUser((tx) => tx`INSERT INTO storage.objects (bucket_id, name) VALUES ('report-pdfs', ${historicPdf})`);
     await expect(asUser((tx) => tx`SELECT issue_service_report_original(${historic}::uuid, ${historicPdf}, 'hash-b')`)).rejects.toThrow(/Historische/);

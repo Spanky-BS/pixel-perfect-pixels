@@ -176,6 +176,9 @@ export function createBatchDb() {
           if (db.rows("customer_invoices").some((inv) => ids.includes(inv.job_id) && invoiceLocked(inv))) {
             return { data: null, error: { message: "Auftrag mit freigegebener Rechnung kann nicht gelöscht werden" }, count: null };
           }
+          if (hit.some((r) => r.report_pdf_path || (r.report_pdf_history ?? []).length > 0) || db.rows("quotations").some((q) => ids.includes(q.job_id) && q.pdf_path)) {
+            return { data: null, error: { message: "Ausgegebene Originaldokumente bleiben dem Auftrag zugeordnet" }, count: null };
+          }
           db.tables.customer_invoices = db.rows("customer_invoices").filter((inv) => !ids.includes(inv.job_id));
         }
         if (["job_photos", "voice_notes", "job_documents"].includes(table)) {
@@ -356,7 +359,9 @@ export function createBatchDb() {
         if (!job.report_issued_at && !job.report_pdf_path) throw new Error("Historische Rapporte erhalten kein nachträgliches Original");
         if (!reportPdfReady(db, job.id, args.p_pdf_path)) throw new Error("Original-PDF fehlt");
         if (job.report_pdf_path && (job.report_content_hash === args.p_content_hash || jobClosed(job))) return structuredClone(job);
-        update("jobs", job.id, { report_pdf_path: args.p_pdf_path, report_content_hash: args.p_content_hash, report_issued_at: job.report_issued_at ?? db.stamp() });
+        const history = [...(job.report_pdf_history ?? [])];
+        if (job.report_pdf_path && job.report_pdf_path !== args.p_pdf_path) history.push(job.report_pdf_path);
+        update("jobs", job.id, { report_pdf_path: args.p_pdf_path, report_pdf_history: history, report_content_hash: args.p_content_hash, report_issued_at: job.report_issued_at ?? db.stamp() });
         return structuredClone(db.rows("jobs").find((r) => r.id === job.id));
       },
       assign_service_report_number: () => {

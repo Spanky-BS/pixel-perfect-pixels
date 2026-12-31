@@ -377,12 +377,35 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
     return elementToPdf(pageRef.current, filename);
   }
 
-  async function currentOriginal(filename: string) {
-    const { data } = await supabase.from("jobs").select("report_pdf_path, report_content_hash, report_number, report_issued_at, status, job_type, lifecycle_status").eq("id", job.id).maybeSingle();
-    const row = data ?? job;
-    const hash = issuedServiceReportHash(performanceHash, row.report_number, job.signature_path);
-    if (row.report_pdf_path && (serviceReportOriginalMatches(row, hash) || !isActiveJob(row))) {
-      return downloadServiceReportOriginal(row.report_pdf_path, filename);
+  async function readIssuedStand() {
+    if (t.lab.isError || t.mat.isError || t.ext.isError || !t.lab.data || !t.mat.data || !t.ext.data) {
+      throw new Error("Rapportdaten konnten nicht geladen werden. Bitte erneut versuchen.");
+    }
+    const [labour, material, extras, current] = await Promise.all([
+      supabase.from("service_labour_entries").select("*").eq("job_id", job.id),
+      supabase.from("service_material_entries").select("*").eq("job_id", job.id),
+      supabase.from("service_additional_costs").select("*").eq("job_id", job.id),
+      supabase.from("jobs").select("*").eq("id", job.id).maybeSingle(),
+    ]);
+    if (labour.error || material.error || extras.error || current.error || !current.data || !labour.data || !material.data || !extras.data) {
+      throw new Error("Rapportdaten konnten nicht geladen werden. Bitte erneut versuchen.");
+    }
+    const shown = serviceReportPerformanceHash({ job, labour: t.lab.data, material: t.mat.data, extras: t.ext.data });
+    const fresh = serviceReportPerformanceHash({ job: current.data, labour: labour.data, material: material.data, extras: extras.data });
+    if (shown !== fresh || (current.data.signature_path ?? null) !== (job.signature_path ?? null)) {
+      throw new Error("Der Rapport hat sich inzwischen geändert. Bitte erneut versuchen.");
+    }
+    return { job: current.data, labour: labour.data, material: material.data, extras: extras.data };
+  }
+
+  async function currentOriginal(filename: string, stand: Awaited<ReturnType<typeof readIssuedStand>>) {
+    const hash = issuedServiceReportHash(
+      serviceReportPerformanceHash({ job: stand.job, labour: stand.labour, material: stand.material, extras: stand.extras }),
+      stand.job.report_number,
+      stand.job.signature_path,
+    );
+    if (stand.job.report_pdf_path && (serviceReportOriginalMatches(stand.job, hash) || !isActiveJob(stand.job))) {
+      return downloadServiceReportOriginal(stand.job.report_pdf_path, filename);
     }
     return null;
   }
@@ -394,29 +417,19 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
       if (original) return original;
       return renderPdf(model?.filename ?? "Regierapport");
     }
-    const existing = await currentOriginal(filename);
-    if (existing && (rapportNr || job.report_number)) return existing;
+    const before = await readIssuedStand();
+    const existing = await currentOriginal(filename, before);
+    if (existing && (rapportNr || job.report_number || before.job.report_number)) return existing;
     const issued = await finalizeReport();
-    const secured = await currentOriginal(`Regierapport-${issued.nr}.pdf`);
+    const stand = await readIssuedStand();
+    const secured = await currentOriginal(`Regierapport-${issued.nr}.pdf`, stand);
     if (secured) return secured;
     const file = await renderPdf(`Regierapport-${issued.nr}`);
-    const fresh = await supabase.from("jobs").select("report_number, report_pdf_path, report_issued_at, signature_path").eq("id", job.id).maybeSingle();
-    const state = {
-      report_number: fresh.data?.report_number ?? issued.nr,
-      report_pdf_path: fresh.data?.report_pdf_path ?? job.report_pdf_path,
-      report_issued_at: fresh.data?.report_issued_at ?? job.report_issued_at,
-    };
-    if (!mayStoreServiceReportOriginal(state, issued.assignedNow || issuedHere)) return file;
-    const [{ data: labour }, { data: material }, { data: extras }, { data: current }] = await Promise.all([
-      supabase.from("service_labour_entries").select("*").eq("job_id", job.id),
-      supabase.from("service_material_entries").select("*").eq("job_id", job.id),
-      supabase.from("service_additional_costs").select("*").eq("job_id", job.id),
-      supabase.from("jobs").select("*").eq("id", job.id).single(),
-    ]);
+    if (!mayStoreServiceReportOriginal(stand.job, issued.assignedNow || issuedHere)) return file;
     const hash = issuedServiceReportHash(
-      serviceReportPerformanceHash({ job: current ?? job, labour: labour ?? [], material: material ?? [], extras: extras ?? [] }),
-      issued.nr,
-      current?.signature_path ?? job.signature_path,
+      serviceReportPerformanceHash({ job: stand.job, labour: stand.labour, material: stand.material, extras: stand.extras }),
+      stand.job.report_number ?? issued.nr,
+      stand.job.signature_path,
     );
     const saved = await storeServiceReportOriginal(job.id, file, hash);
     void qc.invalidateQueries({ queryKey: ["job", job.id] });
