@@ -2,9 +2,11 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { requireUserId } from "@/lib/app";
 import {
-  INVOICE_AKONTO_CHANGED, INVOICE_AKONTO_DRAFTS, INVOICE_PDF_BUCKET, INVOICE_RELEASE_CONFLICT, INVOICE_RELEASE_FAILED, JOB_DELETE_BLOCKED,
+  INVOICE_AKONTO_CHANGED, INVOICE_AKONTO_DRAFTS, INVOICE_PDF_BUCKET, INVOICE_RELEASE_CONFLICT, INVOICE_RELEASE_FAILED, JOB_DELETE_BLOCKED, JOB_DELETE_CLOSED,
   invoicePaymentBlockReason, invoicePdfPath, releasedJobInvoices, snapshotJson, type InvoiceRecord, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
+import { isActiveJob } from "@/lib/lifecycle";
+import type { Job } from "@/lib/app";
 
 function releaseError(message: string) {
   if (/inzwischen geändert/.test(message)) return INVOICE_RELEASE_CONFLICT;
@@ -85,9 +87,14 @@ export async function cancelCustomerInvoice(invoice: InvoiceRecord, reason: stri
 }
 
 export async function deleteJobIfAllowed(jobId: string) {
-  const { data, error } = await supabase.from("customer_invoices").select("number, released_at").eq("job_id", jobId);
+  const [{ data, error }, job] = await Promise.all([
+    supabase.from("customer_invoices").select("number, released_at").eq("job_id", jobId),
+    supabase.from("jobs").select("status, job_type, lifecycle_status").eq("id", jobId).maybeSingle(),
+  ]);
   if (error) throw new Error("Rechnungsstatus konnte nicht geprüft werden.");
+  if (job.error || !job.data) throw new Error("Auftrag konnte nicht geprüft werden.");
   if (releasedJobInvoices(data ?? [])) throw new Error(JOB_DELETE_BLOCKED);
+  if (!isActiveJob(job.data as Job)) throw new Error(JOB_DELETE_CLOSED);
   const removed = await supabase.from("jobs").delete().eq("id", jobId);
   if (removed.error) throw new Error(removed.error.message);
 }

@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { VoiceRecorder } from "./VoiceRecorder";
 import { useImageSourceChooser } from "@/components/ImageSourceChooser";
 import { BUCKET, DEFAULT_SERVICE_PHOTO_CATEGORY, PHOTO_CATEGORIES, SERVICE_PHOTO_CATEGORIES, formatDate, servicePhotoCategory, signedUrls, uploadMedia, type JobDocument, type JobPhoto, type VoiceNote } from "@/lib/app";
+import { jobMediaMutable } from "@/lib/lifecycle";
 
 export function usePhotoUpload(jobId: string, opts?: {
   defaultCategory?: string | null;
@@ -177,10 +178,16 @@ export function PhotoGallery({
   }
   async function remove() {
     if (!edit || !confirm("Foto löschen?")) return;
-    await supabase.storage.from(BUCKET).remove([edit.storage_path]);
-    await supabase.from("job_photos").delete().eq("id", edit.id);
-    setEdit(null);
-    qc.invalidateQueries({ queryKey: ["photos", jobId] });
+    try {
+      await jobMediaMutable(jobId);
+      const { error } = await supabase.from("job_photos").delete().eq("id", edit.id);
+      if (error) throw error;
+      await supabase.storage.from(BUCKET).remove([edit.storage_path]);
+      setEdit(null);
+      qc.invalidateQueries({ queryKey: ["photos", jobId] });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Foto konnte nicht gelöscht werden.");
+    }
   }
 
   const all = photos.data ?? [];
@@ -271,9 +278,15 @@ export function NotesList({ jobId, hideEmpty }: { jobId: string; hideEmpty?: boo
   }
   async function remove(n: VoiceNote) {
     if (!confirm("Notiz löschen?")) return;
-    if (n.storage_path) await supabase.storage.from(BUCKET).remove([n.storage_path]);
-    await supabase.from("voice_notes").delete().eq("id", n.id);
-    qc.invalidateQueries({ queryKey: ["notes", jobId] });
+    try {
+      await jobMediaMutable(jobId);
+      const { error } = await supabase.from("voice_notes").delete().eq("id", n.id);
+      if (error) throw error;
+      if (n.storage_path) await supabase.storage.from(BUCKET).remove([n.storage_path]);
+      qc.invalidateQueries({ queryKey: ["notes", jobId] });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Notiz konnte nicht gelöscht werden.");
+    }
   }
 
   const list = notes.data ?? [];
@@ -413,9 +426,15 @@ export function DocumentList({ jobId, hideEmpty }: { jobId: string; hideEmpty?: 
   }
   async function remove(d: JobDocument) {
     if (!confirm("Unterlage löschen?")) return;
-    await supabase.storage.from(BUCKET).remove([d.storage_path]);
-    await supabase.from("job_documents").delete().eq("id", d.id);
-    qc.invalidateQueries({ queryKey: ["documents", jobId] });
+    try {
+      await jobMediaMutable(jobId);
+      const { error } = await supabase.from("job_documents").delete().eq("id", d.id);
+      if (error) throw error;
+      await supabase.storage.from(BUCKET).remove([d.storage_path]);
+      qc.invalidateQueries({ queryKey: ["documents", jobId] });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Unterlage konnte nicht gelöscht werden.");
+    }
   }
 
   const list = docs.data ?? [];

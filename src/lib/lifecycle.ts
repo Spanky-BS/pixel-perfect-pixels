@@ -17,6 +17,15 @@ export function isActiveJob(job: Pick<Job, "status" | "job_type"> & { lifecycle_
   return lifecycleOf(job) === "active";
 }
 
+export const JOB_CLOSED_DELETE = "Abgeschlossene Aufträge können nicht gelöscht werden.";
+export const JOB_MEDIA_LOCKED = "Unterlagen abgeschlossener Aufträge bleiben erhalten.";
+
+export async function jobMediaMutable(jobId: string) {
+  const { data, error } = await supabase.from("jobs").select("status, job_type, lifecycle_status").eq("id", jobId).maybeSingle();
+  if (error || !data) throw new Error("Auftragsstatus konnte nicht geprüft werden.");
+  if (!isActiveJob(data)) throw new Error(JOB_MEDIA_LOCKED);
+}
+
 export function lifecycleLabel(status: LifecycleStatus) {
   if (status === "cancelled") return "Abgesagt";
   if (status === "completed") return "Abgeschlossen";
