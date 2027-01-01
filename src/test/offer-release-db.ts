@@ -41,5 +41,6 @@ export function releaseOfferInDb(rows: any[], args: any, write: { insert: (row: 
   return write.insert({
     job_id: jobId, status: action === "send" ? "Versendet" : "Bestätigt", total: snapshot.totals.total, version,
     snapshot: { ...snapshot, version }, sent_at: null, confirmed_at: action === "send" ? null : now,
+    pdf_path: null, pdf_issued_at: now,
   });
 }

@@ -20,6 +20,21 @@ function invoicePdfReady(db: { files: Record<string, Blob> }, row: Row, path: st
   return !!path && path.startsWith(prefix) && path.endsWith(".pdf") && !path.slice(prefix.length, -4).includes("/") && !!db.files[`invoice-pdfs:${path}`];
 }
 
+function offerPdfReady(db: { files: Record<string, Blob> }, row: Row, path: string) {
+  const prefix = `u/${row.job_id}/${row.id}/`;
+  return !!path && path.startsWith(prefix) && path.endsWith(".pdf") && !path.slice(prefix.length, -4).includes("/") && !!db.files[`offer-pdfs:${path}`];
+}
+
+function reportPdfReady(db: { files: Record<string, Blob> }, jobId: string, path: string) {
+  const prefix = `u/${jobId}/`;
+  return !!path && path.startsWith(prefix) && path.endsWith(".pdf") && !path.slice(prefix.length, -4).includes("/") && !!db.files[`report-pdfs:${path}`];
+}
+
+function jobClosed(row: Row) {
+  return row.lifecycle_status === "cancelled" || ["Abgesagt", "Abgeschlossen", "Verrechnet"].includes(row.status)
+    || (row.job_type !== "service" && row.lifecycle_status === "completed");
+}
+
 function sameStand(row: Row, snapshot: Row) {
   return snapshot?.number === row.number && snapshot?.kind === row.kind
     && snapshot?.invoice_date === row.invoice_date && snapshot?.due_date === row.due_date
@@ -155,10 +170,22 @@ export function createBatchDb() {
         }
         if (table === "jobs") {
           const ids = hit.map((r) => r.id);
+          if (hit.some((r) => jobClosed(r))) {
+            return { data: null, error: { message: "Abgeschlossene Aufträge können nicht gelöscht werden" }, count: null };
+          }
           if (db.rows("customer_invoices").some((inv) => ids.includes(inv.job_id) && invoiceLocked(inv))) {
             return { data: null, error: { message: "Auftrag mit freigegebener Rechnung kann nicht gelöscht werden" }, count: null };
           }
+          if (hit.some((r) => r.report_pdf_path || (r.report_pdf_history ?? []).length > 0) || db.rows("quotations").some((q) => ids.includes(q.job_id) && q.pdf_path)) {
+            return { data: null, error: { message: "Ausgegebene Originaldokumente bleiben dem Auftrag zugeordnet" }, count: null };
+          }
           db.tables.customer_invoices = db.rows("customer_invoices").filter((inv) => !ids.includes(inv.job_id));
+        }
+        if (["job_photos", "voice_notes", "job_documents"].includes(table)) {
+          const jobs = db.rows("jobs");
+          if (hit.some((r) => jobs.some((j) => j.id === r.job_id && jobClosed(j)))) {
+            return { data: null, error: { message: "Unterlagen abgeschlossener Aufträge können nicht gelöscht werden" }, count: null };
+          }
         }
         db.tables[table] = db.rows(table).filter((r) => !hit.includes(r));
       } else {
@@ -313,6 +340,37 @@ export function createBatchDb() {
         if (!invoicePdfReady(db, inv, args.p_pdf_path)) throw new Error("Original-PDF fehlt oder ist der Rechnung nicht zugeordnet");
         update("customer_invoices", inv.id, { snapshot: args.p_snapshot, pdf_path: args.p_pdf_path, released_at: db.stamp() });
         return structuredClone(db.rows("customer_invoices").find((r) => r.id === inv.id));
+      },
+      complete_offer_pdf: () => {
+        const q = db.rows("quotations").find((r) => r.id === args.p_quotation_id);
+        if (!q) throw new Error("Offertversion nicht gefunden");
+        if (q.pdf_path) return structuredClone(q);
+        if (q.version == null || !q.pdf_issued_at || !offerPdfReady(db, q, args.p_pdf_path)) {
+          throw new Error("Original-PDF fehlt oder darf nicht nachträglich als Original gespeichert werden");
+        }
+        update("quotations", q.id, { pdf_path: args.p_pdf_path });
+        return structuredClone(db.rows("quotations").find((r) => r.id === q.id));
+      },
+      issue_service_report_original: () => {
+        const job = db.rows("jobs").find((r) => r.id === args.p_job_id);
+        if (!job) throw new Error("Auftrag nicht gefunden");
+        if (job.job_type !== "service") throw new Error("Nur für Regie / Service");
+        if (!job.report_number) throw new Error("Rapportnummer fehlt");
+        if (!job.report_issued_at && !job.report_pdf_path) throw new Error("Historische Rapporte erhalten kein nachträgliches Original");
+        if (!reportPdfReady(db, job.id, args.p_pdf_path)) throw new Error("Original-PDF fehlt");
+        if (job.report_pdf_path && (job.report_content_hash === args.p_content_hash || jobClosed(job))) return structuredClone(job);
+        const history = [...(job.report_pdf_history ?? [])];
+        if (job.report_pdf_path && job.report_pdf_path !== args.p_pdf_path) history.push(job.report_pdf_path);
+        update("jobs", job.id, { report_pdf_path: args.p_pdf_path, report_pdf_history: history, report_content_hash: args.p_content_hash, report_issued_at: job.report_issued_at ?? db.stamp() });
+        return structuredClone(db.rows("jobs").find((r) => r.id === job.id));
+      },
+      assign_service_report_number: () => {
+        const job = db.rows("jobs").find((r) => r.id === args.p_job_id);
+        if (!job) throw new Error("Auftrag nicht gefunden");
+        if (job.report_number) return job.report_number;
+        const created = db.stamp();
+        update("jobs", job.id, { report_number: "RR-2026-12-01", report_created_at: created, report_issued_at: created });
+        return "RR-2026-12-01";
       },
       complete_invoice_pdf: () => {
         const inv = db.rows("customer_invoices").find((r) => r.id === args.p_invoice_id);

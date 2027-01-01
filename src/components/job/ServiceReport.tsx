@@ -22,6 +22,14 @@ import { signatureOf } from "@/lib/company";
 import { DocumentHeader } from "@/components/job/DocumentHeader";
 import { documentRateBlockReason } from "@/lib/money";
 import { serviceBill } from "@/lib/service-billing";
+import { downloadServiceReportOriginal, storeServiceReportOriginal } from "@/lib/service-report-issue";
+import {
+  issuedServiceReportHash,
+  mayStoreServiceReportOriginal,
+  serviceReportOriginalMatches,
+  serviceReportPerformanceHash,
+} from "@/lib/service-report-state";
+import { isActiveJob } from "@/lib/lifecycle";
 
 type JobForReport = Job & { customers?: Customer | null };
 
@@ -225,55 +233,23 @@ export function ServiceReportDocument({ model }: { model: ServiceReportModel }) 
   );
 }
 
-function wrapHtml(inner: string, title: string) {
-  return `<!DOCTYPE html><html lang="de-CH"><head><meta charset="utf-8"/><title>${title}</title><style>${SERVICE_REPORT_CSS}</style></head><body>${inner}</body></html>`;
-}
-
-function printHtml(html: string) {
+function printPdf(file: File) {
+  const url = URL.createObjectURL(file);
   const iframe = document.createElement("iframe");
   iframe.setAttribute("aria-hidden", "true");
   Object.assign(iframe.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0" });
-  document.body.appendChild(iframe);
-  const doc = iframe.contentDocument;
-  if (!doc) {
+  iframe.src = url;
+  const cleanup = () => {
     iframe.remove();
-    throw new Error("Druckfenster nicht verfügbar");
-  }
-  doc.open();
-  doc.write(html);
-  doc.close();
-  const run = () => {
+    URL.revokeObjectURL(url);
+  };
+  iframe.onload = () => {
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
-    window.setTimeout(() => iframe.remove(), 1500);
+    window.setTimeout(cleanup, 1500);
   };
-  const imgs = Array.from(doc.images);
-  if (!imgs.length) {
-    run();
-    return;
-  }
-  let n = 0;
-  imgs.forEach((img) => {
-    const done = () => {
-      n += 1;
-      if (n >= imgs.length) run();
-    };
-    if (img.complete) done();
-    else {
-      img.addEventListener("load", done);
-      img.addEventListener("error", done);
-    }
-  });
-}
-
-function downloadHtml(html: string, filename: string) {
-  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${filename}.html`;
-  a.click();
-  URL.revokeObjectURL(url);
+  iframe.onerror = () => cleanup();
+  document.body.appendChild(iframe);
 }
 
 export function ServiceReportAction({ job }: { job: JobForReport }) {
@@ -283,7 +259,16 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [rapportNr, setRapportNr] = useState(job.report_number);
+  const [issuedHere, setIssuedHere] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
+  const performanceHash = serviceReportPerformanceHash({
+    job,
+    labour: t.lab.data ?? [],
+    material: t.mat.data ?? [],
+    extras: t.ext.data ?? [],
+  });
+  const issuedHash = issuedServiceReportHash(performanceHash, rapportNr ?? job.report_number, job.signature_path);
+  const originalCurrent = serviceReportOriginalMatches(job, issuedHash) || (!!job.report_pdf_path && !isActiveJob(job));
 
   useEffect(() => {
     setRapportNr(job.report_number);
@@ -362,29 +347,24 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
   async function finalizeReport() {
     if (releaseBlocked) throw new Error(releaseBlocked);
     if (!settings.data) throw new Error("Einstellungen konnten nicht geladen werden. Bitte erneut versuchen.");
-    if (rapportNr || job.report_number) return rapportNr ?? job.report_number;
+    const assignedNow = !(rapportNr || job.report_number);
+    if (!assignedNow) return { nr: (rapportNr ?? job.report_number)!, assignedNow: false };
     const { data, error } = await supabase.rpc("assign_service_report_number", { p_job_id: job.id });
     if (error) throw error;
-    const { data: row, error: readError } = await supabase.from("jobs").select("report_number, report_created_at").eq("id", job.id).single();
+    const { data: row, error: readError } = await supabase.from("jobs").select("report_number, report_created_at, report_issued_at").eq("id", job.id).single();
     if (readError) throw readError;
     const nr = row.report_number ?? data;
-    flushSync(() => { setRapportNr(nr); setReportCreatedAt(row.report_created_at); });
+    flushSync(() => { setRapportNr(nr); setReportCreatedAt(row.report_created_at); setIssuedHere(true); });
     void qc.invalidateQueries({ queryKey: ["job", job.id] });
     void qc.invalidateQueries({ queryKey: ["jobs"] });
-    return nr;
-  }
-
-  function htmlOf() {
-    const inner = pageRef.current?.innerHTML;
-    if (!inner || !model) throw new Error("Rapport nicht bereit");
-    return wrapHtml(inner, model.filename);
+    return { nr, assignedNow: true };
   }
 
   async function onPrint() {
     setBusy(true);
     try {
-      await finalizeReport();
-      printHtml(htmlOf());
+      const file = await makePdf(true);
+      if (file) printPdf(file);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Drucken fehlgeschlagen");
     } finally {
@@ -392,10 +372,69 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
     }
   }
 
-  async function makePdf(finalize = false) {
+  async function renderPdf(filename: string) {
     if (!pageRef.current || !model) throw new Error("Rapport nicht bereit");
-    const nr = finalize ? await finalizeReport() : null;
-    return elementToPdf(pageRef.current, nr ? `Regierapport-${nr}` : model.filename);
+    return elementToPdf(pageRef.current, filename);
+  }
+
+  async function readIssuedStand() {
+    if (t.lab.isError || t.mat.isError || t.ext.isError || !t.lab.data || !t.mat.data || !t.ext.data) {
+      throw new Error("Rapportdaten konnten nicht geladen werden. Bitte erneut versuchen.");
+    }
+    const [labour, material, extras, current] = await Promise.all([
+      supabase.from("service_labour_entries").select("*").eq("job_id", job.id),
+      supabase.from("service_material_entries").select("*").eq("job_id", job.id),
+      supabase.from("service_additional_costs").select("*").eq("job_id", job.id),
+      supabase.from("jobs").select("*").eq("id", job.id).maybeSingle(),
+    ]);
+    if (labour.error || material.error || extras.error || current.error || !current.data || !labour.data || !material.data || !extras.data) {
+      throw new Error("Rapportdaten konnten nicht geladen werden. Bitte erneut versuchen.");
+    }
+    const shown = serviceReportPerformanceHash({ job, labour: t.lab.data, material: t.mat.data, extras: t.ext.data });
+    const fresh = serviceReportPerformanceHash({ job: current.data, labour: labour.data, material: material.data, extras: extras.data });
+    if (shown !== fresh || (current.data.signature_path ?? null) !== (job.signature_path ?? null)) {
+      throw new Error("Der Rapport hat sich inzwischen geändert. Bitte erneut versuchen.");
+    }
+    return { job: current.data, labour: labour.data, material: material.data, extras: extras.data };
+  }
+
+  async function currentOriginal(filename: string, stand: Awaited<ReturnType<typeof readIssuedStand>>) {
+    const hash = issuedServiceReportHash(
+      serviceReportPerformanceHash({ job: stand.job, labour: stand.labour, material: stand.material, extras: stand.extras }),
+      stand.job.report_number,
+      stand.job.signature_path,
+    );
+    if (stand.job.report_pdf_path && (serviceReportOriginalMatches(stand.job, hash) || !isActiveJob(stand.job))) {
+      return downloadServiceReportOriginal(stand.job.report_pdf_path, filename);
+    }
+    return null;
+  }
+
+  async function makePdf(finalize = false) {
+    const filename = `Regierapport-${rapportNr ?? job.report_number ?? "original"}.pdf`;
+    if (!finalize) {
+      const original = originalCurrent && job.report_pdf_path ? await downloadServiceReportOriginal(job.report_pdf_path, filename) : null;
+      if (original) return original;
+      return renderPdf(model?.filename ?? "Regierapport");
+    }
+    const before = await readIssuedStand();
+    const existing = await currentOriginal(filename, before);
+    if (existing && (rapportNr || job.report_number || before.job.report_number)) return existing;
+    const issued = await finalizeReport();
+    const stand = await readIssuedStand();
+    const secured = await currentOriginal(`Regierapport-${issued.nr}.pdf`, stand);
+    if (secured) return secured;
+    const file = await renderPdf(`Regierapport-${issued.nr}`);
+    if (!mayStoreServiceReportOriginal(stand.job, issued.assignedNow || issuedHere)) return file;
+    const hash = issuedServiceReportHash(
+      serviceReportPerformanceHash({ job: stand.job, labour: stand.labour, material: stand.material, extras: stand.extras }),
+      stand.job.report_number ?? issued.nr,
+      stand.job.signature_path,
+    );
+    const saved = await storeServiceReportOriginal(job.id, file, hash);
+    void qc.invalidateQueries({ queryKey: ["job", job.id] });
+    if (!saved?.report_pdf_path) throw new Error("Rapport-PDF konnte nicht gesichert werden. Bitte erneut versuchen.");
+    return downloadServiceReportOriginal(saved.report_pdf_path, `Regierapport-${issued.nr}.pdf`);
   }
 
   async function onDownload() {
@@ -444,7 +483,7 @@ export function ServiceReportAction({ job }: { job: JobForReport }) {
         <style>{SERVICE_REPORT_CSS}</style>
         <div ref={pageRef} style={{ background: "#fff" }}><ServiceReportDocument model={model} /></div>
       </div>}
-      <PdfPreview title="Regierapport" description={rapportNr || job.report_number ? "Aktueller Stand – wird durch das Anschauen nicht versendet." : "Vorschau – Rapportnummer erst beim Speichern, Teilen oder Drucken."} open={open} onOpenChange={setOpen} ready={!loading && !!model} makeFile={() => makePdf()} onDownload={() => onDownload()} onMail={() => onShare()} onPrint={onPrint} />
+      <PdfPreview title="Regierapport" description={originalCurrent ? "Gesichertes Original – unverändert und durch das Anschauen nicht versendet." : rapportNr || job.report_number ? "Aktueller Stand – wird durch das Anschauen nicht versendet." : "Vorschau – Rapportnummer erst beim Speichern, Teilen oder Drucken."} open={open} onOpenChange={setOpen} ready={!loading && !!model} makeFile={() => makePdf()} onDownload={() => onDownload()} onMail={() => onShare()} onPrint={onPrint} />
     </>
   );
 }

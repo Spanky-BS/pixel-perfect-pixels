@@ -161,14 +161,14 @@ export function sameOfferContent(a: OfferSnapshot, b: OfferSnapshot) {
   return strip(a) === strip(b);
 }
 
-export type QuotationLike = { id: string; status: string; total?: number | null; created_at: string; version?: number | null; snapshot?: unknown; sent_at?: string | null; confirmed_at?: string | null };
-export type OfferVersion = { id: string; version: number; status: string; sentAt: string | null; confirmedAt: string | null; snapshot: OfferSnapshot };
+export type QuotationLike = { id: string; job_id?: string | null; status: string; total?: number | null; created_at: string; version?: number | null; snapshot?: unknown; sent_at?: string | null; confirmed_at?: string | null; pdf_path?: string | null; pdf_issued_at?: string | null };
+export type OfferVersion = { id: string; version: number; status: string; sentAt: string | null; confirmedAt: string | null; snapshot: OfferSnapshot; pdfPath: string | null; pdfIssuedAt: string | null };
 
 /** Stored versions, newest first. */
 export function offerVersions(quotations: QuotationLike[] | null | undefined): OfferVersion[] {
   return (quotations ?? []).flatMap((q) => {
     const snapshot = q.version != null ? parseOfferSnapshot(q.snapshot) : null;
-    return snapshot ? [{ id: q.id, version: Number(q.version), status: q.status, sentAt: q.sent_at ?? null, confirmedAt: q.confirmed_at ?? null, snapshot }] : [];
+    return snapshot ? [{ id: q.id, version: Number(q.version), status: q.status, sentAt: q.sent_at ?? null, confirmedAt: q.confirmed_at ?? null, snapshot, pdfPath: q.pdf_path ?? null, pdfIssuedAt: q.pdf_issued_at ?? null }] : [];
   }).sort((a, b) => b.version - a.version);
 }
 

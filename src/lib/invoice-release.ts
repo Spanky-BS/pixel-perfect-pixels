@@ -2,9 +2,11 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { requireUserId } from "@/lib/app";
 import {
-  INVOICE_AKONTO_CHANGED, INVOICE_AKONTO_DRAFTS, INVOICE_PDF_BUCKET, INVOICE_RELEASE_CONFLICT, INVOICE_RELEASE_FAILED, JOB_DELETE_BLOCKED,
+  INVOICE_AKONTO_CHANGED, INVOICE_AKONTO_DRAFTS, INVOICE_PDF_BUCKET, INVOICE_RELEASE_CONFLICT, INVOICE_RELEASE_FAILED, JOB_DELETE_BLOCKED, JOB_DELETE_CLOSED, JOB_DELETE_ORIGINALS,
   invoicePaymentBlockReason, invoicePdfPath, releasedJobInvoices, snapshotJson, type InvoiceRecord, type InvoiceSnapshot,
 } from "@/lib/invoice-snapshot";
+import { isActiveJob } from "@/lib/lifecycle";
+import type { Job } from "@/lib/app";
 
 function releaseError(message: string) {
   if (/inzwischen geändert/.test(message)) return INVOICE_RELEASE_CONFLICT;
@@ -85,9 +87,19 @@ export async function cancelCustomerInvoice(invoice: InvoiceRecord, reason: stri
 }
 
 export async function deleteJobIfAllowed(jobId: string) {
-  const { data, error } = await supabase.from("customer_invoices").select("number, released_at").eq("job_id", jobId);
+  const [{ data, error }, job, offers] = await Promise.all([
+    supabase.from("customer_invoices").select("number, released_at").eq("job_id", jobId),
+    supabase.from("jobs").select("status, job_type, lifecycle_status, report_pdf_path, report_pdf_history").eq("id", jobId).maybeSingle(),
+    supabase.from("quotations").select("pdf_path").eq("job_id", jobId),
+  ]);
   if (error) throw new Error("Rechnungsstatus konnte nicht geprüft werden.");
+  if (job.error || !job.data) throw new Error("Auftrag konnte nicht geprüft werden.");
+  if (offers.error) throw new Error("Offertstatus konnte nicht geprüft werden.");
   if (releasedJobInvoices(data ?? [])) throw new Error(JOB_DELETE_BLOCKED);
+  if (!isActiveJob(job.data as Job)) throw new Error(JOB_DELETE_CLOSED);
+  if (job.data.report_pdf_path || (job.data.report_pdf_history ?? []).length > 0 || (offers.data ?? []).some((row) => row.pdf_path)) {
+    throw new Error(JOB_DELETE_ORIGINALS);
+  }
   const removed = await supabase.from("jobs").delete().eq("id", jobId);
   if (removed.error) throw new Error(removed.error.message);
 }

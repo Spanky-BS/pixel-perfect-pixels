@@ -31,9 +31,10 @@ vi.mock("@/components/job/VoiceRecorder", () => ({ VoiceRecorder: () => null }))
 vi.mock("@/lib/pdf", () => ({ elementToPdf: h.pdf, downloadFile: h.download, appendQrBillPage: vi.fn() }));
 vi.mock("@/lib/mail", () => ({ greeting: () => "", signature: () => "", sendPdfByMail: h.mail }));
 vi.mock("@/components/job/PdfPreview", () => ({
-  PdfPreview: ({ makeFile, onMail, disabled }: any) => (
+  PdfPreview: ({ makeFile, onMail, onDownload, disabled }: any) => (
     <>
       <button disabled={disabled} onClick={async () => { h.preview = await makeFile(); }}>Vorschau</button>
+      {onDownload && <button disabled={disabled} onClick={async () => onDownload(h.preview ?? await makeFile())}>Aus Vorschau speichern</button>}
       {onMail && <button disabled={disabled} onClick={async () => onMail(h.preview ?? await makeFile())}>Aus Vorschau senden</button>}
     </>
   ),
@@ -164,8 +165,12 @@ describe("Auftrag 14: Offertversionen", () => {
     fireEvent.click(screen.getByRole("button", { name: /Version 1/ }));
     await settle();
     const previews = screen.getAllByRole("button", { name: "Vorschau" });
+    const renders = h.pdf.mock.calls.length;
     fireEvent.click(previews[0]!);
-    await waitFor(() => expect(h.pdf.mock.calls.at(-1)![0].textContent).toContain("2 Stk"));
+    await waitFor(() => expect(h.preview).toBeTruthy());
+    expect(h.pdf.mock.calls.length).toBe(renders);
+    expect(versions()[1]!.snapshot.rows.some((r) => r.kind === "material" && r.quantity === 2)).toBe(true);
+    expect(h.preview!.size).toBe(db().files[`offer-pdfs:${versions()[1]!.pdfPath}`]!.size);
   });
 
   it("3 und 15: unverändertes erneutes Senden erzeugt keine Version und keine Übersicht", async () => {
@@ -407,8 +412,12 @@ describe("Auftrag 14: Offertversionen", () => {
     expect(second.pdf()).toContain("OF-2026-JOB · Version 2");
     fireEvent.click(screen.getByRole("button", { name: /Version 1/ }));
     await settle();
+    const renders = h.pdf.mock.calls.length;
     fireEvent.click(screen.getAllByRole("button", { name: "Vorschau" })[0]!);
-    await waitFor(() => expect(h.pdf.mock.calls.at(-1)![0].textContent).toContain("OF-2026-JOB · Version 1"));
+    await waitFor(() => expect(h.preview).toBeTruthy());
+    expect(h.pdf.mock.calls.length).toBe(renders);
+    expect(versions().find((v) => v.version === 1)!.snapshot.version).toBe(1);
+    expect(h.preview!.name).toContain("Offerte_");
   });
 
   it("B: verlorene Antworten und parallele Freigaben behalten dieselbe Versionsnummer", async () => {
@@ -565,6 +574,92 @@ describe("Auftrag 14: Offertversionen", () => {
     await waitFor(() => expect(h.toast.error).toHaveBeenCalledWith(OFFER_RELEASE_FAILED, expect.anything()));
     expect(h.mail).not.toHaveBeenCalled();
     expect(quotes()).toHaveLength(0);
+  });
+
+  it("speichert das Original auch beim Download aus der PDF-Vorschau einer freigegebenen Offerte", async () => {
+    await confirmDirect();
+    expect(quotes()[0]?.pdf_path ?? null).toBeNull();
+    await openOffer();
+    fireEvent.click(screen.getByRole("button", { name: "Vorschau" }));
+    await waitFor(() => expect(h.preview).toBeTruthy());
+    expect(quotes()[0]?.pdf_path ?? null).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Aus Vorschau speichern" }));
+    await waitFor(() => expect(quotes()[0]?.pdf_path).toBeTruthy());
+    const path = quotes()[0].pdf_path;
+    cleanup();
+    await openOffer();
+    fireEvent.click(screen.getByRole("button", { name: "Vorschau" }));
+    await waitFor(() => expect(h.preview).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Aus Vorschau speichern" }));
+    await waitFor(() => expect(h.download).toHaveBeenCalled());
+    expect(quotes()[0]?.pdf_path).toBe(path);
+  });
+
+  it("lässt den Download eines Offert-Entwurfs aus der Vorschau unverbindlich", async () => {
+    await openOffer();
+    fireEvent.click(screen.getByRole("button", { name: "Vorschau" }));
+    await waitFor(() => expect(h.preview).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Aus Vorschau speichern" }));
+    await waitFor(() => expect(h.download).toHaveBeenCalled());
+    expect(quotes()).toHaveLength(0);
+    expect(Object.keys(db().files).filter((k) => k.startsWith("offer-pdfs:"))).toHaveLength(0);
+  });
+
+  it("speichert das Original beim Download aus der Versionsübersicht", async () => {
+    await openOffer();
+    await send();
+    cleanup();
+    mat().quantity = 3;
+    await openOffer();
+    await send();
+    Object.assign(quotes().find((q) => q.version === 1), { pdf_path: null });
+    db().files = Object.fromEntries(Object.entries(db().files).filter(([key]) => !key.startsWith("offer-pdfs:")));
+    await refreshOffer();
+    fireEvent.click(screen.getByRole("button", { name: /Version 1/ }));
+    await settle();
+    fireEvent.click(screen.getAllByRole("button", { name: "Vorschau" })[0]!);
+    await waitFor(() => expect(h.preview).toBeTruthy());
+    expect(quotes().find((q) => q.version === 1)?.pdf_path ?? null).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "Aus Vorschau speichern" })[0]!);
+    await waitFor(() => expect(quotes().find((q) => q.version === 1)?.pdf_path).toBeTruthy());
+  });
+
+  it("sichert das ausgegebene Offert-PDF und verwendet es nach Stammdatenänderungen wieder", async () => {
+    await openOffer();
+    await send();
+    expect(quotes()[0]?.pdf_path).toBeTruthy();
+    const original = db().files[`offer-pdfs:${quotes()[0].pdf_path}`];
+    expect(original).toBeTruthy();
+    const renders = h.pdf.mock.calls.length;
+    cleanup();
+    Object.assign(settings(), { company_name: "Firma Neu", default_hourly_rate: 200 });
+    await openOffer();
+    fireEvent.click(screen.getByRole("button", { name: "PDF herunterladen" }));
+    await waitFor(() => expect(h.download).toHaveBeenCalled());
+    expect(h.pdf.mock.calls.length).toBe(renders);
+    expect((h.download.mock.calls.at(-1)![0] as File).size).toBe(original!.size);
+  });
+
+  it("gibt bei fehlgeschlagener Originalsicherung keine ungesicherte Offerte aus und lässt die Wiederholung zu", async () => {
+    await openOffer();
+    db().faults.push({ table: "offer-pdfs", op: "insert" });
+    fireEvent.click(screen.getByRole("button", { name: "Per E-Mail senden" }));
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalled());
+    expect(h.mail).not.toHaveBeenCalled();
+    expect(quotes()).toHaveLength(1);
+    expect(quotes()[0]?.pdf_path ?? null).toBeNull();
+    await send();
+    expect(quotes()[0]?.pdf_path).toBeTruthy();
+  });
+
+  it("erzeugt für historische Offertstände ohne Ausgabebeginn kein nachträgliches Original", async () => {
+    await confirmDirect();
+    Object.assign(quotes()[0], { pdf_issued_at: null, pdf_path: null });
+    await openOffer();
+    fireEvent.click(screen.getByRole("button", { name: "PDF herunterladen" }));
+    await waitFor(() => expect(h.download).toHaveBeenCalled());
+    expect(quotes()[0]?.pdf_path ?? null).toBeNull();
+    expect(Object.keys(db().files).filter((k) => k.startsWith("offer-pdfs:"))).toHaveLength(0);
   });
 
   it("D: eine neue Offerte mit Snapshot braucht keine zusätzliche Sicherung", async () => {
