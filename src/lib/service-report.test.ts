@@ -31,6 +31,7 @@ const job = {
   report_issued_at: null,
   report_pdf_path: null,
   report_pdf_history: [],
+  job_is_closed: null,
   offer_rubric_texts: {},
   offer_text_rows: [],
   offer_discount_percent: 0,

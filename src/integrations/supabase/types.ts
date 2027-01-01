@@ -476,8 +476,12 @@ export type Database = {
           offer_rubric_texts: NonNullable<Json>
           offer_text_rows: NonNullable<Json>
           problem_description: string | null
+          report_content_hash: string | null
           report_created_at: string | null
+          report_issued_at: string | null
           report_number: string | null
+          report_pdf_history: string[]
+          report_pdf_path: string | null
           signature_path: string | null
           status: string
           street: string | null
@@ -486,8 +490,9 @@ export type Database = {
           user_id: string
           work_confirmed: boolean
           zip: string | null
+          job_is_closed: boolean | null
         }
-        ComputedFields: never
+        ComputedFields: "job_is_closed"
         Insert: {
           appointment_at?: string | null
           cancellation_reason?: string | null
@@ -509,8 +514,12 @@ export type Database = {
           offer_rubric_texts?: NonNullable<Json>
           offer_text_rows?: NonNullable<Json>
           problem_description?: string | null
+          report_content_hash?: string | null
           report_created_at?: string | null
+          report_issued_at?: string | null
           report_number?: string | null
+          report_pdf_history?: string[]
+          report_pdf_path?: string | null
           signature_path?: string | null
           status?: string
           street?: string | null
@@ -541,8 +550,12 @@ export type Database = {
           offer_rubric_texts?: NonNullable<Json>
           offer_text_rows?: NonNullable<Json>
           problem_description?: string | null
+          report_content_hash?: string | null
           report_created_at?: string | null
+          report_issued_at?: string | null
           report_number?: string | null
+          report_pdf_history?: string[]
+          report_pdf_path?: string | null
           signature_path?: string | null
           status?: string
           street?: string | null
@@ -1010,6 +1023,8 @@ export type Database = {
           created_at: string
           id: string
           job_id: string | null
+          pdf_issued_at: string | null
+          pdf_path: string | null
           sent_at: string | null
           snapshot: Json | null
           status: string
@@ -1023,6 +1038,8 @@ export type Database = {
           created_at?: string
           id?: string
           job_id?: string | null
+          pdf_issued_at?: string | null
+          pdf_path?: string | null
           sent_at?: string | null
           snapshot?: Json | null
           status?: string
@@ -1035,6 +1052,8 @@ export type Database = {
           created_at?: string
           id?: string
           job_id?: string | null
+          pdf_issued_at?: string | null
+          pdf_path?: string | null
           sent_at?: string | null
           snapshot?: Json | null
           status?: string
@@ -1846,8 +1865,12 @@ export type Database = {
           offer_rubric_texts: NonNullable<Json>
           offer_text_rows: NonNullable<Json>
           problem_description: string | null
+          report_content_hash: string | null
           report_created_at: string | null
+          report_issued_at: string | null
           report_number: string | null
+          report_pdf_history: string[]
+          report_pdf_path: string | null
           signature_path: string | null
           status: string
           street: string | null
@@ -1903,6 +1926,29 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      complete_offer_pdf: {
+        Args: { p_pdf_path: string; p_quotation_id: string }
+        Returns: {
+          confirmed_at: string | null
+          created_at: string
+          id: string
+          job_id: string | null
+          pdf_issued_at: string | null
+          pdf_path: string | null
+          sent_at: string | null
+          snapshot: Json | null
+          status: string
+          total: number | null
+          user_id: string
+          version: number | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "quotations"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       create_customer_invoice: {
         Args: { p_job_id: string; p_operation_id: string; p_payload: Json }
         Returns: boolean
@@ -1926,8 +1972,72 @@ export type Database = {
         }
         Returns: boolean
       }
+      issue_service_report_original: {
+        Args: { p_content_hash: string; p_job_id: string; p_pdf_path: string }
+        Returns: {
+          appointment_at: string | null
+          cancellation_reason: string | null
+          cancelled_at: string | null
+          city: string | null
+          completed_at: string | null
+          completion_notes: string | null
+          created_at: string
+          customer_id: string | null
+          customer_request: string | null
+          id: string
+          internal_notes: string | null
+          job_type: string
+          lifecycle_status: string
+          notes: string | null
+          offer_discount_percent: number
+          offer_exclusions: Json | null
+          offer_pricing_mode: string
+          offer_rubric_texts: NonNullable<Json>
+          offer_text_rows: NonNullable<Json>
+          problem_description: string | null
+          report_content_hash: string | null
+          report_created_at: string | null
+          report_issued_at: string | null
+          report_number: string | null
+          report_pdf_history: string[]
+          report_pdf_path: string | null
+          signature_path: string | null
+          status: string
+          street: string | null
+          title: string
+          updated_at: string
+          user_id: string
+          work_confirmed: boolean
+          zip: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "jobs"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      job_is_closed: {
+        Args: {
+          j: Omit<
+            Database["public"]["Tables"]["jobs"]["Row"],
+            Database["public"]["Tables"]["jobs"]["ComputedFields"]
+          >
+        }
+        Returns: boolean
+      }
       negate_invoice_lines: { Args: { lines: Json }; Returns: Json }
       offer_content: { Args: { p_snapshot: Json }; Returns: Json }
+      offer_pdf_ready: {
+        Args: {
+          path: string
+          q: Omit<
+            Database["public"]["Tables"]["quotations"]["Row"],
+            Database["public"]["Tables"]["quotations"]["ComputedFields"]
+          >
+        }
+        Returns: boolean
+      }
       release_customer_invoice: {
         Args: { p_invoice_id: string; p_pdf_path: string; p_snapshot: Json }
         Returns: {
@@ -1980,6 +2090,8 @@ export type Database = {
           created_at: string
           id: string
           job_id: string | null
+          pdf_issued_at: string | null
+          pdf_path: string | null
           sent_at: string | null
           snapshot: Json | null
           status: string
@@ -1997,6 +2109,10 @@ export type Database = {
       reopen_job_after_send_correction: {
         Args: { p_job_id: string }
         Returns: undefined
+      }
+      report_pdf_ready: {
+        Args: { p_job_id: string; p_user_id: string; path: string }
+        Returns: boolean
       }
       save_cost_estimate: {
         Args: { p_job_id: string; p_operation_id: string; p_payload: Json }
@@ -2073,6 +2189,8 @@ export type Database = {
           created_at: string
           id: string
           job_id: string | null
+          pdf_issued_at: string | null
+          pdf_path: string | null
           sent_at: string | null
           snapshot: Json | null
           status: string

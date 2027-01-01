@@ -568,7 +568,7 @@ export function ServiceCompletion({ job, onStatus }: { job: Job; onStatus: (s: s
   const vat = Math.round(subtotal * vatRate) / 100;
   const refresh = () => { qc.invalidateQueries({ queryKey: ["job", job.id] }); qc.invalidateQueries({ queryKey: ["jobs"] }); };
 
-  async function update(v: Partial<Job>) {
+  async function update(v: Partial<Omit<Job, "job_is_closed">>) {
     const { error } = await supabase.from("jobs").update(v).eq("id", job.id);
     if (error) return toast.error(error.message);
     refresh();
