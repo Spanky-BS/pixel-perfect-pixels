@@ -476,12 +476,8 @@ export type Database = {
           offer_rubric_texts: NonNullable<Json>
           offer_text_rows: NonNullable<Json>
           problem_description: string | null
-          report_content_hash: string | null
           report_created_at: string | null
-          report_issued_at: string | null
           report_number: string | null
-          report_pdf_history: string[]
-          report_pdf_path: string | null
           signature_path: string | null
           status: string
           street: string | null
@@ -513,12 +509,8 @@ export type Database = {
           offer_rubric_texts?: NonNullable<Json>
           offer_text_rows?: NonNullable<Json>
           problem_description?: string | null
-          report_content_hash?: string | null
           report_created_at?: string | null
-          report_issued_at?: string | null
           report_number?: string | null
-          report_pdf_history?: string[]
-          report_pdf_path?: string | null
           signature_path?: string | null
           status?: string
           street?: string | null
@@ -549,12 +541,8 @@ export type Database = {
           offer_rubric_texts?: NonNullable<Json>
           offer_text_rows?: NonNullable<Json>
           problem_description?: string | null
-          report_content_hash?: string | null
           report_created_at?: string | null
-          report_issued_at?: string | null
           report_number?: string | null
-          report_pdf_history?: string[]
-          report_pdf_path?: string | null
           signature_path?: string | null
           status?: string
           street?: string | null
@@ -1022,8 +1010,6 @@ export type Database = {
           created_at: string
           id: string
           job_id: string | null
-          pdf_issued_at: string | null
-          pdf_path: string | null
           sent_at: string | null
           snapshot: Json | null
           status: string
@@ -1037,8 +1023,6 @@ export type Database = {
           created_at?: string
           id?: string
           job_id?: string | null
-          pdf_issued_at?: string | null
-          pdf_path?: string | null
           sent_at?: string | null
           snapshot?: Json | null
           status?: string
@@ -1051,8 +1035,6 @@ export type Database = {
           created_at?: string
           id?: string
           job_id?: string | null
-          pdf_issued_at?: string | null
-          pdf_path?: string | null
           sent_at?: string | null
           snapshot?: Json | null
           status?: string
@@ -1864,12 +1846,8 @@ export type Database = {
           offer_rubric_texts: NonNullable<Json>
           offer_text_rows: NonNullable<Json>
           problem_description: string | null
-          report_content_hash: string | null
           report_created_at: string | null
-          report_issued_at: string | null
           report_number: string | null
-          report_pdf_history: string[]
-          report_pdf_path: string | null
           signature_path: string | null
           status: string
           street: string | null
@@ -1882,29 +1860,6 @@ export type Database = {
         SetofOptions: {
           from: "*"
           to: "jobs"
-          isOneToOne: true
-          isSetofReturn: false
-        }
-      }
-      complete_offer_pdf: {
-        Args: { p_pdf_path: string; p_quotation_id: string }
-        Returns: {
-          confirmed_at: string | null
-          created_at: string
-          id: string
-          job_id: string | null
-          pdf_issued_at: string | null
-          pdf_path: string | null
-          sent_at: string | null
-          snapshot: Json | null
-          status: string
-          total: number | null
-          user_id: string
-          version: number | null
-        }
-        SetofOptions: {
-          from: "*"
-          to: "quotations"
           isOneToOne: true
           isSetofReturn: false
         }
@@ -1951,51 +1906,6 @@ export type Database = {
       create_customer_invoice: {
         Args: { p_job_id: string; p_operation_id: string; p_payload: Json }
         Returns: boolean
-      }
-      issue_service_report_original: {
-        Args: { p_content_hash: string; p_job_id: string; p_pdf_path: string }
-        Returns: {
-          appointment_at: string | null
-          cancellation_reason: string | null
-          cancelled_at: string | null
-          city: string | null
-          completed_at: string | null
-          completion_notes: string | null
-          created_at: string
-          customer_id: string | null
-          customer_request: string | null
-          id: string
-          internal_notes: string | null
-          job_type: string
-          lifecycle_status: string
-          notes: string | null
-          offer_discount_percent: number
-          offer_exclusions: Json | null
-          offer_pricing_mode: string
-          offer_rubric_texts: NonNullable<Json>
-          offer_text_rows: NonNullable<Json>
-          problem_description: string | null
-          report_content_hash: string | null
-          report_created_at: string | null
-          report_issued_at: string | null
-          report_number: string | null
-          report_pdf_history: string[]
-          report_pdf_path: string | null
-          signature_path: string | null
-          status: string
-          street: string | null
-          title: string
-          updated_at: string
-          user_id: string
-          work_confirmed: boolean
-          zip: string | null
-        }
-        SetofOptions: {
-          from: "*"
-          to: "jobs"
-          isOneToOne: true
-          isSetofReturn: false
-        }
       }
       invoice_akonto_locked: {
         Args: {
@@ -2070,8 +1980,6 @@ export type Database = {
           created_at: string
           id: string
           job_id: string | null
-          pdf_issued_at: string | null
-          pdf_path: string | null
           sent_at: string | null
           snapshot: Json | null
           status: string
@@ -2165,8 +2073,6 @@ export type Database = {
           created_at: string
           id: string
           job_id: string | null
-          pdf_issued_at: string | null
-          pdf_path: string | null
           sent_at: string | null
           snapshot: Json | null
           status: string
